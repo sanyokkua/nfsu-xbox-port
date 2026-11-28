@@ -6,7 +6,8 @@
  * (src/recomp_manual.c), the host's sound volume and keyboard.
  *
  * Not here (they hook NFSU2's own code and have no NFSU1 version yet):
- * 120 fps, Draw Distance, Vibration.
+ * 120 fps, Draw Distance, Vibration, Motion Blur (the renderer skips the
+ * blur composite by NFSU2's surface addresses, which NFSU1 never samples).
  *
  * Live: everything but Frame Rate and Keyboard as Controller, which the game
  * reads at start (the flip interval wrapper, the keyboard pad).
@@ -30,7 +31,6 @@ void nfsu1_option_set(int which, int choice);
 void nv2a_mtl_post_reload(void);
 void xa2_set_master_volume(float v);
 extern volatile int nv2a_mtl_fps_overlay;
-extern volatile int nv2a_mtl_blur_off;
 
 enum { OPT_REFLECTIONS, OPT_SCALE, OPT_FXAA, OPT_ANISO, OPT_SQUARE };
 
@@ -101,14 +101,6 @@ static void apply_fx(int c, int at_start)
         nv2a_mtl_post_reload();
 }
 
-static const char *const k_blur_v[] = { "off", "on" };
-static void apply_blur(int c, int at_start)
-{
-    env("NFSU2_BLUR_OFF", c ? "0" : "1", at_start);
-    if (!at_start)
-        nv2a_mtl_blur_off = !c;
-}
-
 /* Audio */
 static const char *const k_pct[] = { "0%", "10%", "20%", "30%", "40%", "50%", "60%", "70%", "80%", "90%", "100%" };
 static const char *const k_pct_v[] = { "0", "10", "20", "30", "40", "50", "60", "70", "80", "90", "100" };
@@ -165,9 +157,6 @@ static const OverlayOption k_options[] = {
     { "Graphics", "Effects", "Bloom on bright lights; ambient occlusion darkens corners and contacts "
       "(costs GPU time at high scales).", "3D scenes (races, the garage): at once. Not the 2D menus or movies.",
       CHOICES(k_fx), 0, 0, "effects", k_fx_v, apply_fx },
-    { "Graphics", "Motion Blur", "The game's own blur at speed.",
-      "Races, at speed: at once.",
-      CHOICES(k_onoff), 0, 0, "blur", k_blur_v, apply_blur },
 
     { "Audio", "Master Volume", "The whole game's sound, before the Mac's volume. The game's own "
       "sliders are in Options > Audio.", "All the game's sound (music, engines, effects): at once.",

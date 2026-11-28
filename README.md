@@ -95,7 +95,6 @@ and, after a change, whether it was applied at once or needs a restart. At the b
 | Graphics | Anti-Aliasing, Anisotropic Filtering, Square Pixels, Car Reflections | On/Off, Off-16x | at once |
 | | Gamma | Original, Modern (brighter), Warm | at once |
 | | Effects | Bloom (default), Bloom + Ambient Occlusion, Off | at once |
-| | Motion Blur | Off (default), On | at once |
 | Audio | Master Volume | 0-100% (50% default) | at once |
 | Input | Keyboard as Controller | Without a controller (default), Always, Off | after a restart |
 | Advanced | Performance Overlay | frames per second and the slowest frame, top left | at once (also **Cmd+Option+F**) |

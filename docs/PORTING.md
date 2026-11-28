@@ -230,3 +230,32 @@ The release kit is the NFSU2 port's, renamed (app `NFS Underground.app`, executa
 - **A patch with Dear ImGui is 3.6 MB:** the publish check's 2 MB limit; the record leaves `third_party/` out.
 - **Renaming `NFSU2_` to `NFSU1_` by pattern** also renamed CMake's `-DNFSU2_GEN_DIR` in `build_release.sh`: the engine keeps
   `NFSU2_*` names (nfsu1-sw's shared glue), only regen's and the installer's are `NFSU1_*`.
+
+## 5. Overlay audit (2026-11-28)
+
+Every row the menu showed (15), on the dev build (M1 Pro, 4x), in a throwaway HOME, after the same audit in the NFSU2
+port (its `docs/PORTING.md` §16). `RECOMP_PAD_SCRIPT`: START x8, A every 2.5 s from 21 s to 65 s (Quick Race, Olympic
+Square, Golf GTI), START at 80 s pauses the race (the paused frame is static). Rows changed live by
+`NFSU2_OVERLAY_SCRIPT`; `RECOMP_GL_DUMP` every 30 frames, matched to each state by file time; PSNR against the paused
+baseline (noise floor 48-49 dB: the pause menu's highlight). Restart rows through `settings.ini`.
+
+| Row | How verified | Evidence | Verdict |
+|---|---|---|---|
+| Display | same host code as NFSU2 (`apple_main.c`, overlay byte-identical), proven there | Full Screen: `window over the whole panel` | works |
+| Resolution Scale | live 4x -> 2.5x -> 4x | `[options] resolution scale 250%`, back to 400% | works |
+| Picture | settings.ini `screen=fit` vs `crop`, 1440x900 window (16:10) | Fit: the top 60 rows black (mean 0.0); Fill: picture there (mean 19.5) | works |
+| Frame Rate | settings.ini `fps=30` vs 60 | 30: menus 51-55 fps, race 30.0; 60: race 59.7-60.0 | works |
+| Anti-Aliasing | live On -> Off -> On | FXAA frames (`_fxaa` dumps) only while On; plain frames identical (inf) | works |
+| Anisotropic Filtering | live 16x -> Off -> 16x | 37.0 dB | works |
+| Square Pixels | live | game frame 3413x1920 -> 2560x1920 -> 3413x1920 | works |
+| Car Reflections | live Off, On | 34.4 dB | works |
+| Gamma | live Original -> Modern -> Warm (menu shots, outside the panel) | luma 12.1 -> 14.5 -> 10.5 | works |
+| Effects | live Bloom + AO, Off | 35.3 dB, 32.8 dB; back to Bloom 53 dB | works |
+| Motion Blur | code + a temporary probe (not committed) on every 160-512 px surface a draw sampled, front end and 55 s of Quick Race with `NFSU2_BLUR_OFF=0` | the row skips draws that sample NFSU2's blur ring (`02EBA380`/`02F05400`); NFSU1 never samples those (its 320x240 surfaces are `02D87F80`, `02E1E080`, `02DD3000`, `02F98380`, each only into 320x240) | can't work: **hidden** |
+| Master Volume | live 50 % -> 100 % with `RECOMP_AUDIO_DUMP` | RMS per second 410-530 -> 1100-1980 | works |
+| Keyboard as Controller | settings.ini `keyboard=0` vs default | `[keyboard] on: ...` only with the default | works to SDL |
+| Performance Overlay | live On | counter top left in the menu shot | works |
+| Logs | code: opens `<cwd>/../logs` | checked in the installed app (release checks) | see below |
+
+Found: Motion Blur could not do anything in NFSU1 (NFSU2's surface addresses): removed from `nfsu1_options.c` and the
+README; an old `blur=` line in `settings.ini` is ignored.
