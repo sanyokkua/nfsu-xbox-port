@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.4 (2026-11-28)
+
+- Settings menu: removed the Motion Blur setting. It had no effect in this game.
+- Installed an earlier version? Open the new installer and choose **Rebuild**: it does not ask for the disc again, and
+  your saves and settings stay.
+
 ## 0.1.3 (2026-11-25)
 
 Renderer and build fixes found in the Harry Potter Prisoner of Azkaban port, brought over. For players:
