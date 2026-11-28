@@ -255,7 +255,12 @@ baseline (noise floor 48-49 dB: the pause menu's highlight). Restart rows throug
 | Master Volume | live 50 % -> 100 % with `RECOMP_AUDIO_DUMP` | RMS per second 410-530 -> 1100-1980 | works |
 | Keyboard as Controller | settings.ini `keyboard=0` vs default | `[keyboard] on: ...` only with the default | works to SDL |
 | Performance Overlay | live On | counter top left in the menu shot | works |
-| Logs | code: opens `<cwd>/../logs` | checked in the installed app (release checks) | see below |
+| Logs | live in the installed app (clean install, throwaway HOME) | Finder opened `<player folder>/logs/` | works |
 
 Found: Motion Blur could not do anything in NFSU1 (NFSU2's surface addresses): removed from `nfsu1_options.c` and the
 README; an old `blur=` line in `settings.ini` is ignored.
+
+Release 0.1.4 checks (2026-11-28): `tools/make_dmg.sh` (DMG 5.0 MB, `dmg_no_game_code: PASS`, 361 disc files, 64 code
+windows); headless clean install from the mounted DMG with the ISO into a throwaway HOME: 164 s, app 18 MB; the
+installed app: 60 s smoke (clean exit), the Graphics page without Motion Blur, menu Logs opened its folder;
+`tools/publish_check.sh`: PASS.
