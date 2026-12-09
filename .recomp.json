@@ -1,0 +1,35 @@
+{
+  "$schema": "https://recomp.fyi/schema/v1.json",
+  "game": "Need for Speed: Underground",
+  "system": "Xbox",
+  "type": "recomp",
+  "original": {
+    "region": "USA",
+    "serial": "0x45410047",
+    "sha1": "c0f8f0e9b4d0faa1c4f7ac91a2766be990b28f63"
+  },
+  "project": "NFS Underground for Mac",
+  "status": "playable",
+  "targets": [
+    "macOS"
+  ],
+  "toolchain": "Xboxrecomp",
+  "approach": "Static recompilation of the Xbox x86 code to C, Metal renderer",
+  "maintainers": [
+    {
+      "name": "sanyokkua",
+      "link": "https://github.com/sanyokkua"
+    }
+  ],
+  "links": [
+    {
+      "label": "Releases",
+      "url": "https://github.com/sanyokkua/nfsu-xbox-port/releases"
+    },
+    {
+      "label": "xboxrecomp",
+      "url": "https://github.com/sp00nznet/xboxrecomp"
+    }
+  ],
+  "notes": "macOS on Apple Silicon, USA disc only. Played about an hour without problems."
+}
