@@ -50,9 +50,10 @@ add_subdirectory(${XBOXRECOMP_DIR} ${CMAKE_BINARY_DIR}/xboxrecomp)
 file(GLOB RECOMP_GEN_SOURCES CONFIGURE_DEPENDS "${NFSU2_GEN_DIR}/*.c")
 
 set(GAME_SOURCES
-    src/main.c
-    src/nfsu1_extras.c
-    src/recomp_manual.c
+    src/nfsu1_main.c
+    src/nfsu1_host.c
+    src/nfsu1_options_game.c
+    src/nfsu1_hooks.c
 )
 
 if(WIN32)
@@ -181,7 +182,7 @@ else()
     set(NFSU2_GEN_FLAGS "${NFSU2_GEN_OPT};-w;-fno-strict-aliasing;-fwrapv;-ffp-contract=off")
     if(NFSU2_LTO)
         list(APPEND NFSU2_GEN_FLAGS "-flto=auto")
-        set_property(SOURCE src/recomp_manual.c APPEND PROPERTY
+        set_property(SOURCE src/nfsu1_hooks.c APPEND PROPERTY
             COMPILE_OPTIONS "-flto=auto;-fno-strict-aliasing;-fwrapv;-ffp-contract=off")
         target_link_options(${PROJECT_NAME} PRIVATE
             "-flto=${NFSU2_LTO_JOBS}" "-flto-partition=balanced" ${NFSU2_GEN_OPT})

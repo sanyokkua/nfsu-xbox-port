@@ -28,7 +28,7 @@ KIT_MUST_HAVE = ("kit/bin/probe", "kit/bin/install_steps.sh", "kit/mac/xdvdfs.py
 BAD_NAMES = ("*.xbe", "*.bin", "*.bun", "*.mad", "*.abk", "*.iso", "*.xiso", "*.icns", "*.pyc", "TRACKS", "FRONTEND",
              "recomp_dispatch*", "recomp_*.o", "nfsu1")
 LIFTED_C = "recomp_*.c"
-LIFTED_C_OK = "recomp_manual.c"   # the engine's hand-written file, in the kit's lift/com
+LIFTED_C_OK = "nfsu1_hooks.c"   # the engine's hand-written file, in the kit's lift/com
 
 failed = False
 
