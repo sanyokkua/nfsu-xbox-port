@@ -31,7 +31,7 @@ void xbox_input_rescan(void);   /* xinput_device.c */
 #if !TARGET_OS_IPHONE
 #include <SDL_syswm.h>
 #include "apple_menu.h"
-#include "../overlay/overlay.h"
+#include "overlay.h"
 extern void (*nv2a_mtl_overlay_hook)(void *command_buffer, void *texture);   /* nv2a_metal.m */
 void apple_player_setup(void);                 /* apple_player.c */
 int apple_player_has_game(void);
@@ -39,6 +39,9 @@ void apple_window_full_panel(void *nswindow);   /* apple_window.m */
 void apple_pads_background(void);              /* apple_window.m */
 void apple_window_restore(void);
 int apple_window_notch_on(void);
+void nv2a_mtl_wait_gpu(int timeout_ms);       /* nv2a_metal.m */
+void xa2_pause(int on);                       /* apu_xaudio2.c */
+extern volatile int xbox_input_blocked;       /* xinput_device.c: the game reads a neutral pad */
 static void full_panel(SDL_Window *w)
 {
     SDL_SysWMinfo i;
@@ -95,6 +98,21 @@ static SDL_Window   *s_win;
 /* the Settings window (apple_menu.m) */
 void apple_set_fullscreen(int on) { set_full(s_win, on); }
 int apple_is_fullscreen(void) { return s_full; }
+
+/* The one way out: Exit Game in the overlay, the window's close button, the smoke timer. The overlay has saved
+ * settings.ini at each change; here the sound stops and the GPU finishes its last frame before the process ends. */
+static void quit_app(const char *why)
+{
+    fprintf(stderr, "[apple] quit (%s)\n", why);
+    xa2_pause(1);
+    nv2a_mtl_wait_gpu(500);
+    fflush(stdout);
+    fflush(stderr);
+    _exit(0);
+}
+/* overlay.h hooks (main thread) */
+void overlay_host_quit(void) { quit_app("Exit Game"); }
+void overlay_host_fullscreen(int on) { set_full(s_win, on); }
 #endif
 #if !defined(NFSU2_VULKAN) && !defined(NFSU2_METAL)   /* OpenGL host (no GPU renderer of ours) */
 static SDL_GLContext s_ctx;
@@ -339,7 +357,7 @@ int main(int argc, char **argv)
                                  "and choose your disc image.", NULL);
         return 1;
     }
-    overlay_settings_load();                /* settings.ini: the overlay menu's values */
+    overlay_settings_load();                /* settings.ini: the overlay's values, before the window and the game */
 #endif
 #if TARGET_OS_IPHONE
     SDL_AddEventWatch(app_events, NULL);
@@ -404,7 +422,7 @@ int main(int argc, char **argv)
 #endif
 #if !TARGET_OS_IPHONE
     apple_menu_install(s_win);              /* NFS Underground > Settings... */
-    overlay_init(s_win);                    /* F1 / Back + Start: the settings menu */
+    overlay_init(s_win);                    /* F1 / Cmd+, / Back + Start: the settings overlay */
     nv2a_mtl_overlay_hook = overlay_present_metal;
     {
         const char *e = getenv("NFSU2_FULLSCREEN");
@@ -444,16 +462,21 @@ int main(int argc, char **argv)
         SDL_Event e;
         if (smoke_deadline && SDL_GetTicks64() >= smoke_deadline) {
             fprintf(stderr, "[apple] smoke time limit reached\n");
+#if TARGET_OS_IPHONE
             fflush(stdout);
             fflush(stderr);
             _exit(0);
+#else
+            quit_app("smoke timer");
+#endif
         }
 #if TARGET_OS_IPHONE
         int got_event = SDL_WaitEventTimeout(&e, 50);
         ios_touch_update_auto();
         if (!got_event) continue;
 #else
-        overlay_main_tick();                    /* the menu's requests, held keys, the pad's release */
+        overlay_main_tick();                    /* the overlay's pads and requests (Exit Game, full screen, folders) */
+        xbox_input_blocked = overlay_input_blocked();   /* the menu has the controllers: the game reads a neutral pad */
         {   /* Dev: NFSU2_PAD_HOTPLUG_TEST=<ms> attaches and detaches a virtual pad that often,
              * to test pad hotplug against the game's reads (the disconnect abort, 0.1.0). */
             static int every = -1; static Uint64 next; static int idx = -1;
@@ -474,7 +497,7 @@ int main(int argc, char **argv)
                 }
             }
         }
-        if (!SDL_WaitEventTimeout(&e, overlay_is_open() ? 16 : 50)) continue;
+        if (!SDL_WaitEventTimeout(&e, overlay_input_blocked() ? 16 : 50)) continue;
 #endif
 #if !TARGET_OS_IPHONE
         if (e.type == SDL_WINDOWEVENT && (e.window.event == SDL_WINDOWEVENT_FOCUS_GAINED ||
@@ -484,11 +507,19 @@ int main(int argc, char **argv)
         if (e.type == SDL_CONTROLLERDEVICEADDED || e.type == SDL_CONTROLLERDEVICEREMOVED)
             fprintf(stderr, "[apple] controller %s\n", e.type == SDL_CONTROLLERDEVICEADDED ? "added" : "removed");
 #endif
+#if !TARGET_OS_IPHONE
+        if (overlay_sdl_event(&e))              /* the overlay's keys, mouse and pads */
+            continue;
+#endif
         if (e.type == SDL_QUIT) {
             fprintf(stderr, "[apple] window closed\n");
+#if TARGET_OS_IPHONE
             fflush(stdout);
             fflush(stderr);
             _exit(0);
+#else
+            quit_app("window closed");
+#endif
         }
         if (e.type == s_done_event)
             return s_rc;
@@ -496,8 +527,6 @@ int main(int argc, char **argv)
         if (e.type == SDL_JOYDEVICEADDED || e.type == SDL_JOYDEVICEREMOVED)
             ios_touch_controllers_changed();
 #else
-        if (overlay_event(&e))                  /* the settings menu's keys and pads */
-            continue;
         if (e.type == SDL_KEYDOWN && e.key.keysym.scancode == SDL_SCANCODE_F11 && !e.key.repeat && s_win)
             set_full(s_win, !s_full);
         if (e.type == SDL_KEYDOWN && e.key.keysym.scancode == SDL_SCANCODE_F && !e.key.repeat &&

@@ -2460,7 +2460,7 @@ static int ready(void)
     if (s_layer) {
         s_layer.device = s_dev;
         s_layer.pixelFormat = MTLPixelFormatBGRA8Unorm;
-        s_layer.framebufferOnly = getenv("NFSU2_OVERLAY_SHOT") ? NO : YES;   /* overlay shots read it back */
+        s_layer.framebufferOnly = getenv("NFSU1_OVERLAY_SHOT") ? NO : YES;   /* overlay shots read it back */
         s_layer.maximumDrawableCount = 3;
 #if TARGET_OS_OSX
         /* The game paces itself (vblank emulation): presenting must not
@@ -3763,7 +3763,7 @@ static void skip_indicator(id<MTLTexture> dst)
  * frame of that second in ms, as 3x5 digits drawn with scissored clears. */
 volatile int nv2a_mtl_fps_overlay;
 volatile int nv2a_mtl_blur_off = -1;     /* NFSU2_BLUR_OFF, or the overlay's Motion Blur row */
-/* The overlay menu (src/overlay), drawn into the drawable after the frame. */
+/* The settings overlay (overlay/), drawn into the drawable after the frame. */
 void (*nv2a_mtl_overlay_hook)(void *command_buffer, void *texture);
 static void fps_overlay(id<MTLTexture> dst)
 {
@@ -3915,6 +3915,16 @@ static void present(MtSurf *s)
               xbox_vblank_period_us() < 16000 ? 1.0 / 120.0 : 1.0 / 60.0];   /* 120 fps: hold one 120 Hz refresh */
     else
         [s_cb presentDrawable:drawable];
+}
+
+/* Quit: wait until every frame the renderer committed has finished on the GPU (any thread), at most timeout_ms. */
+static uint64_t s_cb_sent, s_cb_done;
+void nv2a_mtl_wait_gpu(int timeout_ms)
+{
+    CFTimeInterval end = CACurrentMediaTime() + timeout_ms / 1000.0;
+    while (__atomic_load_n(&s_cb_done, __ATOMIC_RELAXED) < __atomic_load_n(&s_cb_sent, __ATOMIC_RELAXED) &&
+           CACurrentMediaTime() < end)
+        usleep(1000);
 }
 
 static void mtl_flip_inner(void)
@@ -4127,6 +4137,8 @@ static void mtl_flip_inner(void)
         [cb addCompletedHandler:done];
         upload_commit();
     }
+    __atomic_add_fetch(&s_cb_sent, 1, __ATOMIC_RELAXED);
+    [cb addCompletedHandler:^(id<MTLCommandBuffer> b) { (void)b; __atomic_add_fetch(&s_cb_done, 1, __ATOMIC_RELAXED); }];
     [cb commit];
     s_cb = nil;
     VT("flip %u: committed, waiting for frame slot\n", s_frame);

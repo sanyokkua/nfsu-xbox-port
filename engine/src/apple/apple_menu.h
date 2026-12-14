@@ -1,6 +1,6 @@
 /*
  * apple_menu.h -- the macOS menu bar's Settings... item (apple_menu.m): it
- * opens the overlay menu (src/overlay). Main thread.
+ * sends Cmd+, to the settings overlay (overlay/). Main thread.
  */
 #ifndef APPLE_MENU_H
 #define APPLE_MENU_H

@@ -1,0 +1,195 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 The porting kit authors and the NFS Underground (Xbox) port authors
+//
+// nfsu1_options.cpp: NFS Underground's table for the settings overlay (overlay/overlay_options.h; spec:
+// porting-kit docs/settings-overlay.md, sections 7 and 8). Rows are the port's own: the Metal renderer's picture
+// options, NFSU2Deadware's picture effects, the game's Options > Camera rows (src/recomp_manual.c), the host's sound
+// volume and the keyboard.
+//
+// Not here, because they hook NFSU2's own code and have no NFSU1 version yet: 120 fps, Draw Distance, Vibration and
+// Motion Blur.
+//
+// Live: every row except Picture, Frame Rate and Keyboard as Controller, which the game reads at start.
+#include <cstdlib>
+
+#include "overlay.h"
+#include "overlay_options.h"
+
+#ifndef NFSU2_PORT_VERSION
+#define NFSU2_PORT_VERSION "dev"
+#endif
+#ifndef NFSU2_PORT_COMMIT
+#define NFSU2_PORT_COMMIT "local"
+#endif
+
+using namespace ov;
+
+#define COUNT(a) ((int)(sizeof(a) / sizeof((a)[0])))
+
+// The game's Options rows (recomp_manual.c) and the renderer's switches.
+extern "C" {
+int nfsu1_option_get(int which);
+void nfsu1_option_set(int which, int choice);
+void nv2a_mtl_post_reload(void);
+void xa2_set_master_volume(float v);
+extern volatile int nv2a_mtl_fps_overlay;
+}
+
+enum { OPT_REFLECTIONS, OPT_SCALE, OPT_FXAA, OPT_ANISO, OPT_SQUARE };
+
+static const char *const k_off_on[] = {"Off", "On"};
+static const char *const k_01[] = {"0", "1"};
+
+// ---- Graphics ----
+static const char *const k_display[] = {"Window", "Full Screen"};
+static void apply_display(int choice, int at_start) {
+  if (!at_start) overlay_request(choice ? OVERLAY_REQ_FULLSCREEN_ON : OVERLAY_REQ_FULLSCREEN_OFF, "");   // the main thread does it
+}
+
+static const char *const k_scale[] = {"1x", "1.5x", "2x", "2.5x", "4x"};
+static int get_scale(void) { return nfsu1_option_get(OPT_SCALE); }
+static void set_scale(int choice) { nfsu1_option_set(OPT_SCALE, choice); }
+
+static const char *const k_screen[] = {"Fit", "Fill"};
+static const char *const k_screen_v[] = {"fit", "crop"};
+
+static const char *const k_fps[] = {"60", "30"};
+
+static void apply_fps_counter(int choice, int) { nv2a_mtl_fps_overlay = choice; }
+
+static int get_fxaa(void) { return nfsu1_option_get(OPT_FXAA); }
+static void set_fxaa(int choice) { nfsu1_option_set(OPT_FXAA, choice); }
+static const char *const k_aniso[] = {"Off", "2x", "4x", "8x", "16x"};
+static int get_aniso(void) { return nfsu1_option_get(OPT_ANISO); }
+static void set_aniso(int choice) { nfsu1_option_set(OPT_ANISO, choice); }
+static int get_square(void) { return nfsu1_option_get(OPT_SQUARE); }
+static void set_square(int choice) { nfsu1_option_set(OPT_SQUARE, choice); }
+static int get_refl(void) { return nfsu1_option_get(OPT_REFLECTIONS); }
+static void set_refl(int choice) { nfsu1_option_set(OPT_REFLECTIONS, choice); }
+
+static const char *const k_gamma[] = {"Original", "Modern", "Warm"};
+static const char *const k_gamma_v[] = {"original", "modern", "warm"};
+static void apply_gamma(int, int at_start) {          // the core has already set NFSU2_GAMMA
+  if (!at_start) nv2a_mtl_post_reload();
+}
+
+static const char *const k_fx[] = {"Bloom", "Bloom + AO", "Off"};
+static const char *const k_fx_v[] = {"bloom", "ssao", "off"};
+static void apply_fx(int choice, int at_start) {
+  // NFSU2_AO and NFSU2_BLOOM are what the renderer reads. At start a value set by hand wins; on a change always.
+  setenv("NFSU2_AO", choice == 1 ? "1" : "0", !at_start);
+  setenv("NFSU2_BLOOM", choice == 2 ? "0" : "0.35", !at_start);
+  if (!at_start) nv2a_mtl_post_reload();
+}
+
+// ---- Sound ----
+static const char *const k_pct[] = {"0%", "10%", "20%", "30%", "40%", "50%", "60%", "70%", "80%", "90%", "100%"};
+static const char *const k_pct_v[] = {"0", "10", "20", "30", "40", "50", "60", "70", "80", "90", "100"};
+static void apply_volume(int choice, int) { xa2_set_master_volume((float)choice / 10.0f); }
+
+// ---- Controls ----
+static const char *const k_kbd[] = {"Without a controller", "Always", "Off"};
+static const char *const k_kbd_v[] = {"1", "2", "0"};
+
+// ---- the table ----
+static const OverlayRow g_rows[] = {
+  // Graphics
+  {OV_GRAPHICS, "Display", "Display mode",
+   "Shows the game in a window or on the whole screen.", "Full Screen covers the whole display, also around the notch.",
+   "None. F11 also switches, for this run only.",
+   k_display, COUNT(k_display), 1, 0, 0, "NFSU2_FULLSCREEN", k_01, apply_display, 0, 0, 0, 0, 0},
+  {OV_GRAPHICS, 0, "Resolution Scale",
+   "Draws the game with more dots than the Xbox did.", "A sharper picture in races and menus. Movies stay as they were.",
+   "Bigger scales need a faster Mac. Also in the game: Options > Camera.",
+   k_scale, COUNT(k_scale), 4, 0, 0, 0, 0, 0, get_scale, set_scale, 0, 0, 0},
+  {OV_GRAPHICS, 0, "Picture",
+   "Chooses what happens on a screen that is not as wide as the game's picture.",
+   "Fit shows the whole picture with thin bars. Fill has no bars but cuts off the sides.",
+   "Fill hides the corners of the race display. Needs a restart.",
+   k_screen, COUNT(k_screen), 0, 1, 0, "NFSU2_SCREEN", k_screen_v, 0, 0, 0, 0, 0, 0},
+  {OV_GRAPHICS, 0, "Frame Rate",
+   "Sets how many pictures per second the races draw.", "60 looks smoother. 30 is how the Xbox ran.",
+   "Menus always run at 60. Needs a restart.",
+   k_fps, COUNT(k_fps), 0, 1, 0, "NFSU2_FPS_CAP", k_fps, 0, 0, 0, 0, 0, 0},
+  {OV_GRAPHICS, 0, "Show FPS",
+   "Shows the frames per second and the slowest frame in a corner.", "Two small green and white numbers at the top left.",
+   "None. Cmd+Option+F also switches it.",
+   k_off_on, COUNT(k_off_on), 0, 0, 0, "NFSU2_FPS_COUNTER", k_01, apply_fps_counter, 0, 0, 0, 0, 0},
+
+  {OV_GRAPHICS, "Quality", "Anti-Aliasing",
+   "Smooths the jagged edges of the picture.", "Cleaner edges on cars, buildings and menus.",
+   "A little slower on older Macs.",
+   k_off_on, COUNT(k_off_on), 1, 0, 0, 0, 0, 0, get_fxaa, set_fxaa, 0, 0, 0},
+  {OV_GRAPHICS, 0, "Anisotropic Filtering",
+   "Keeps roads and walls sharp when you see them at a slant.", "Clearer road markings far ahead.",
+   "16x costs a little speed on older Macs.",
+   k_aniso, COUNT(k_aniso), 4, 0, 0, 0, 0, 0, get_aniso, set_aniso, 0, 0, 0},
+  {OV_GRAPHICS, 0, "Square Pixels",
+   "Draws the wide picture with square dots instead of the Xbox's stretched ones.",
+   "More of the scene at the sides in races and the garage. The 2D menus do not change.",
+   "None.",
+   k_off_on, COUNT(k_off_on), 1, 0, 0, 0, 0, 0, get_square, set_square, 0, 0, 0},
+  {OV_GRAPHICS, 0, "Car Reflections",
+   "Lets car paint and glass reflect the city around them.", "Shiny cars in races, the garage and the menus.",
+   "A little slower when on.",
+   k_off_on, COUNT(k_off_on), 1, 0, 0, 0, 0, 0, get_refl, set_refl, 0, 0, 0},
+
+  {OV_GRAPHICS, "Look", "Gamma",
+   "Changes how bright the whole picture is.", "Original is the Xbox's look. Modern is brighter. Warm is a little yellower.",
+   "Movies and menus change too.",
+   k_gamma, COUNT(k_gamma), 0, 0, 0, "NFSU2_GAMMA", k_gamma_v, apply_gamma, 0, 0, 0, 0, 0},
+  {OV_GRAPHICS, 0, "Effects",
+   "Adds a glow to bright lights, and optionally soft shadows in corners and under objects.",
+   "Races and the garage look softer and deeper. The 2D menus and movies do not change.",
+   "Bloom + AO costs the most speed, mostly at big scales.",
+   k_fx, COUNT(k_fx), 0, 0, 0, "NFSU2_EFFECTS", k_fx_v, apply_fx, 0, 0, 0, 0, 0},
+
+  // Sound
+  {OV_SOUND, 0, "Master Volume",
+   "Sets how loud the whole game is.", "Music, engines and effects all change together.",
+   "None. The game's own sliders in Options > Audio still work on top.",
+   k_pct, COUNT(k_pct), 5, 0, 0, "NFSU2_VOLUME", k_pct_v, apply_volume, 0, 0, 0, 0, 0},
+
+  // Controls (the diagram, the test and the key table come from the core)
+  {OV_CONTROLS, 0, "Keyboard as Controller",
+   "Lets the keyboard play the game like a controller.", "Arrows or WASD drive, and Enter, Esc and Space act as buttons.",
+   "Always keeps it on next to a controller. Needs a restart.",
+   k_kbd, COUNT(k_kbd), 0, 1, 0, "NFSU2_KEYBOARD", k_kbd_v, 0, 0, 0, 0, 0, 0},
+};
+
+static const OverlayGameInfo g_info = {"NFS Underground", "Xbox", OV_PAD_XBOX};
+
+// What each button does in the game and its default key (same as the keyboard that plays the game: arrows, Enter,
+// Esc, Space, Left Shift, Q and E, Tab and P). The wording is the port's best knowledge, not yet checked against the
+// game's own controls screen. The sticks have no key here: the keyboard steers with the arrows.
+static const OverlayControl g_controls[] = {
+  {XB_R, "Accelerate", "W"},
+  {XB_L, "Brake, reverse", "S"},
+  {XB_A, "Nitrous; accept in menus", "Return"},
+  {XB_B, "Look back; back in menus", "Escape"},
+  {XB_X, "Handbrake", "Space"},
+  {XB_Y, "Change camera", "Left Shift"},
+  {XB_BLACK, "Shift up", "E"},
+  {XB_WHITE, "Shift down", "Q"},
+  {XB_START, "Pause", "P"},
+  {XB_BACK, "Back (some menus)", "Tab"},
+  {XB_UP, "Up in menus", "Up"},
+  {XB_DOWN, "Down in menus", "Down"},
+  {XB_LEFT, "Steer left; menu left", "Left"},
+  {XB_RIGHT, "Steer right; menu right", "Right"},
+};
+
+static const char *const g_about[] = {
+  "NFS Underground for Mac v" NFSU2_PORT_VERSION " (" NFSU2_PORT_COMMIT "), macOS arm64, Metal.",
+  "Built on xboxrecomp (sp00nz, MIT), parts of xemu (LGPL-2.1), nfsu1-sw (antoxa2584x), nfsu2-ios (myUdav4iik)"
+  " and the picture effects of NFSU2Deadware (LeoDeadware, MIT; being rewritten).",
+  "Not affiliated with Electronic Arts or Microsoft.",
+  nullptr,
+};
+
+extern "C" {
+const OverlayRow *overlay_game_rows(int *count) { *count = COUNT(g_rows); return g_rows; }
+const OverlayGameInfo *overlay_game_info(void) { return &g_info; }
+const OverlayControl *overlay_game_controls(int *count) { *count = COUNT(g_controls); return g_controls; }
+const char *const *overlay_game_about(void) { return g_about; }
+}

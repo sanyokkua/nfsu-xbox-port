@@ -1,0 +1,500 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 The porting kit authors
+//
+// The core and the layout, headless: a test table, the recording draw backend, no SDL, no GPU.
+#include <cstdio>
+#include <cstdlib>
+#include <fstream>
+#include <sstream>
+#include <string>
+#include <unistd.h>
+
+#include "../core/overlay_core.h"
+#include "null_draw.h"
+#include "test.h"
+
+using namespace ov;
+
+// ---- the test table ----
+static int g_apply_choice = -1, g_apply_start = -1, g_apply_calls = 0;
+static int g_debug = 0, g_hidden_visible = 0, g_action_runs = 0;
+static void apply_rec(int c, int at_start) { g_apply_choice = c; g_apply_start = at_start; g_apply_calls++; }
+static int get_debug() { return g_debug; }
+static void set_debug(int c) { g_debug = c; }
+static void run_action() { g_action_runs++; }
+static int hidden_visible() { return g_hidden_visible; }
+
+static const char *const kOnOff[] = {"Off", "On"};
+static const char *const kOnOffV[] = {"0", "1"};
+static const char *const kMode[] = {"Window", "Fullscreen", "Borderless"};
+static const char *const kModeV[] = {"w", "f", "b"};
+
+static const OverlayRow kRows[] = {
+  {OV_GRAPHICS, "Display", "Display mode", "Shows the game in a window or on the whole screen.", "A window or the full screen.", "None.",
+   kMode, 3, 0, 0, 0, "T_MODE", kModeV, apply_rec, 0, 0, 0, 0, 0},
+  {OV_GRAPHICS, "Quality", "Aspect ratio", "Sets the shape of the picture.", "Black bars or a wide picture.", "Needs a restart.",
+   kOnOff, 2, 0, 1, 0, "T_ASPECT", kOnOffV, 0, 0, 0, 0, 0, 0},
+  {OV_GRAPHICS, 0, "Hidden row", "Never shown here.", "Nothing.", "None.", kOnOff, 2, 0, 0, 0, "T_HIDE", kOnOffV, 0, 0, 0, 0, 0, hidden_visible},
+  {OV_CONTROLS, 0, "Vibration", "Lets the pad rumble.", "You feel hits.", "Uses more battery.", kOnOff, 2, 1, 0, 0, "T_VIB", kOnOffV, 0, 0, 0, 0, 0, 0},
+  {OV_TWEAKS, 0, "Skip intro", "Jumps over the logos.", "The menu shows sooner.", "Changes the original game.", kOnOff, 2, 0, 0, 1, "T_INTRO", kOnOffV, 0, 0, 0, 0, 0, 0},
+  {OV_OTHER, 0, "Debug logging", "Writes more to the logs.", "Nothing changes.", "Logs grow.", kOnOff, 2, 0, 0, 0, 0, 0, 0, get_debug, set_debug, 0, 0, 0},
+  {OV_OTHER, 0, "Cache", "Clears saved shaders.", "A short pause.", "None.", 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, run_action, "Clear", 0},
+};
+static const OverlayGameInfo kInfo = {"Test Racer", "PlayStation 2", OV_PAD_PS};
+static const OverlayControl kControls[] = {
+  {PS_CROSS, "Accelerate", "W"}, {PS_SQUARE, "Brake", "S"}, {PS_CIRCLE, "Handbrake", "Space"}, {PS_START, "Pause", "Return"},
+};
+extern "C" {
+const OverlayRow *overlay_game_rows(int *n) { *n = (int)(sizeof kRows / sizeof kRows[0]); return kRows; }
+const OverlayGameInfo *overlay_game_info(void) { return &kInfo; }
+const OverlayControl *overlay_game_controls(int *n) { *n = (int)(sizeof kControls / sizeof kControls[0]); return kControls; }
+const char *const *overlay_game_about(void) { return nullptr; }
+}
+
+// ---- helpers ----
+static std::string g_dir;
+static void clear_env() {
+  for (const char *k : {"T_MODE", "T_ASPECT", "T_HIDE", "T_VIB", "T_INTRO", "TEST_OVERLAY_SCRIPT", "TEST_OVERLAY_PAD", "TEST_OVERLAY_SHOT"}) unsetenv(k);
+}
+static void fresh(bool wipe_dir = true) {
+  clear_env();
+  if (wipe_dir) { std::string c = "rm -rf '" + g_dir + "'"; if (system(c.c_str())) {} }
+  g_apply_calls = 0; g_debug = 0; g_hidden_visible = 0; g_action_runs = 0;
+  core_reset();
+  core_set_player_dir(g_dir);
+  core_load();
+  core_init(0);
+}
+static std::string slurp(const std::string &p) { std::ifstream f(p); std::stringstream s; s << f.rdbuf(); return s.str(); }
+static const OverlayRow &row(int i) { return kRows[i]; }
+static void times(Act a, int n) { for (int i = 0; i < n; i++) act(a); }
+
+// ---- tests ----
+static void test_sections_and_items() {
+  fresh();
+  std::vector<int> s = visible_sections();
+  CHECK(s.size() == 4);                                    // Sound has no rows: hidden
+  CHECK(s[0] == OV_GRAPHICS && s[1] == OV_CONTROLS && s[2] == OV_TWEAKS && s[3] == OV_OTHER);
+  CHECK(items(OV_SOUND).empty());
+  CHECK(items(OV_GRAPHICS).size() == 2);                   // the row with visible() == 0 is not there
+  g_hidden_visible = 1;
+  CHECK(items(OV_GRAPHICS).size() == 3);
+  std::vector<Item> c = items(OV_CONTROLS);                // diagram, Test, game row, keys reset
+  CHECK(c.size() == 4 && c[0].pad && std::string(c[1].row->label) == "Test controller and keys");
+  CHECK(std::string(c[3].row->label) == "Keyboard keys");
+  std::vector<Item> o = items(OV_OTHER);                   // game rows, folders, About, reset
+  CHECK(o.size() == 2 + 3 + 1 + 1);
+  CHECK(std::string(o.back().row->label) == "All settings");
+}
+
+static void test_navigation() {
+  fresh();
+  menu_open();
+  CHECK(core().open && core().sec == OV_GRAPHICS && core().zone == ZONE_ROWS && core().item == 0);
+  act(ACT_UP); CHECK(core().item == 0);                    // the first row: stays
+  act(ACT_DOWN); CHECK(core().item == 1);
+  act(ACT_DOWN); CHECK(core().zone == ZONE_BAR && core().bar == 1);   // below the last row: the bar, Close Menu
+  act(ACT_LEFT); CHECK(core().bar == 0);
+  act(ACT_RIGHT); CHECK(core().bar == 1);
+  act(ACT_RIGHT); CHECK(core().bar == 1);
+  act(ACT_UP); CHECK(core().zone == ZONE_ROWS && core().item == 1);   // back to the last row
+  act(ACT_NEXT); CHECK(core().sec == OV_CONTROLS && core().item == 0);   // Sound is skipped
+  act(ACT_NEXT); CHECK(core().sec == OV_TWEAKS);
+  act(ACT_PREV); act(ACT_PREV); CHECK(core().sec == OV_GRAPHICS);
+  act(ACT_PREV); CHECK(core().sec == OV_OTHER);            // wraps
+  act(ACT_NEXT); CHECK(core().sec == OV_GRAPHICS);
+
+  // sections column: Up/Down change the section, Right or Accept enter the rows
+  core().zone = ZONE_SECTIONS;
+  act(ACT_DOWN); CHECK(core().sec == OV_CONTROLS);
+  act(ACT_UP); act(ACT_UP); CHECK(core().sec == OV_OTHER);
+  act(ACT_RIGHT); CHECK(core().zone == ZONE_ROWS && core().item == 0);
+  core().zone = ZONE_SECTIONS;
+  act(ACT_ACCEPT); CHECK(core().zone == ZONE_ROWS);
+  // an action row has nothing to change: Left leads back to the sections column
+  core().sec = OV_OTHER; core().item = 1;                  // "Cache" is an action row
+  act(ACT_RIGHT); CHECK(core().zone == ZONE_ROWS);
+  act(ACT_LEFT); CHECK(core().zone == ZONE_SECTIONS);
+  // the bar: Accept on Close Menu closes
+  core().zone = ZONE_BAR; core().bar = 1;
+  act(ACT_ACCEPT); CHECK(!core().open);
+  // Back closes from every zone
+  for (int z : {ZONE_SECTIONS, ZONE_ROWS, ZONE_BAR}) {
+    menu_open(); core().zone = z; act(ACT_BACK); CHECK(!core().open);
+  }
+  // mapping table: Up/Down walk its lines, then leave it
+  menu_open(); core().sec = OV_CONTROLS; core().item = 0; core().mapi = 0;
+  act(ACT_DOWN); CHECK(core().item == 0 && core().mapi == 1);
+  times(ACT_DOWN, 2); CHECK(core().item == 0 && core().mapi == 3);
+  act(ACT_DOWN); CHECK(core().item == 1);                  // Test controller and keys
+  act(ACT_UP); CHECK(core().item == 0 && core().mapi == 3);
+}
+
+static void test_values_and_restart() {
+  fresh();
+  menu_open();
+  CHECK(row_value(&row(0)) == 0);
+  act(ACT_RIGHT);
+  CHECK(row_value(&row(0)) == 1 && g_apply_choice == 1 && g_apply_start == 0);
+  CHECK(std::string(getenv("T_MODE")) == "f");             // a keyed row also sets its environment variable
+  act(ACT_RIGHT); act(ACT_RIGHT);
+  CHECK(row_value(&row(0)) == 2);                          // stops at the end
+  act(ACT_ACCEPT); CHECK(row_value(&row(0)) == 0);         // Accept cycles
+  act(ACT_LEFT); CHECK(row_value(&row(0)) == 0);
+
+  core().item = 1;                                         // the restart row
+  CHECK(!row_restart_tag(&row(1)));
+  act(ACT_RIGHT);
+  CHECK(row_value(&row(1)) == 1 && row_restart_tag(&row(1)));
+  act(ACT_LEFT);
+  CHECK(!row_restart_tag(&row(1)));                        // back to the running value: no tag
+  CHECK(!row_restart_tag(&row(0)));                        // other rows never carry it
+
+  core().sec = OV_OTHER; core().item = 0;                  // a game-owned row: the game keeps the value
+  act(ACT_ACCEPT);
+  CHECK(g_debug == 1 && row_value(&row(5)) == 1);
+  g_debug = 0; CHECK(row_value(&row(5)) == 0);             // read again every time
+  core().item = 1; act(ACT_ACCEPT); CHECK(g_action_runs == 1);
+}
+
+static void test_settings_file() {
+  fresh();
+  menu_open();
+  act(ACT_RIGHT); act(ACT_RIGHT);                          // mode = 2
+  core().sec = OV_TWEAKS; core().item = 0; act(ACT_ACCEPT);   // intro = 1
+  input_map_bind(core().map, PS_CROSS, "X");
+  settings_save();
+  std::string ini = slurp(settings_path());
+  CHECK(ini.compare(0, 13, "; Test Racer\n") == 0);
+  CHECK(ini.find("T_MODE=b\n") != std::string::npos && ini.find("T_INTRO=1\n") != std::string::npos);
+  CHECK(ini.find("key.cross=X\n") != std::string::npos && ini.find("key.square=S\n") != std::string::npos);
+  CHECK(access((settings_path() + ".tmp").c_str(), F_OK) != 0);   // the temporary file was renamed away
+
+  fresh(false);                                            // a new run reads it
+  CHECK(row_value(&row(0)) == 2 && row_value(&row(4)) == 1 && row_value(&row(1)) == 0);
+  CHECK(g_apply_calls >= 1 && g_apply_start == 1);         // apply(value, at_start = 1)
+  CHECK(std::string(getenv("T_MODE")) == "b");
+  CHECK(core().map.key[PS_CROSS] == "X" && core().map.key[PS_SQUARE] == "S");
+  CHECK(!row_restart_tag(&row(1)));
+
+  clear_env();                                             // a variable set by hand wins for this run
+  setenv("T_MODE", "f", 1);
+  core_reset(); core_set_player_dir(g_dir); core_load();
+  CHECK(row_value(&row(0)) == 1 && std::string(getenv("T_MODE")) == "f");
+  act(ACT_OPEN); core().item = 0; act(ACT_LEFT);           // a live change overwrites it
+  CHECK(std::string(getenv("T_MODE")) == "w");
+
+  // a defaults run: no file, the table's defaults and their environment
+  fresh();
+  CHECK(row_value(&row(3)) == 1 && std::string(getenv("T_VIB")) == "1");
+}
+
+static void test_reset_and_keys() {
+  fresh();
+  menu_open();
+  act(ACT_RIGHT);
+  input_map_bind(core().map, PS_CROSS, "X");
+  core().sec = OV_CONTROLS;
+  std::vector<Item> c = items(OV_CONTROLS);
+  core().item = 3; act(ACT_ACCEPT);                        // Keyboard keys: Reset to default
+  CHECK(core().map.key[PS_CROSS] == "W");
+  CHECK(row_value(&row(0)) == 1);                          // values were not touched
+  core().sec = OV_OTHER;
+  core().item = (int)items(OV_OTHER).size() - 1; act(ACT_ACCEPT);   // All settings: Reset to default
+  CHECK(row_value(&row(0)) == 0 && row_value(&row(3)) == 1);
+  CHECK(std::string(getenv("T_MODE")) == "w");
+
+  // remap in the mapping table: Accept, then a key
+  core().sec = OV_CONTROLS; core().item = 0; core().mapi = 1;   // Brake (Square)
+  act(ACT_ACCEPT); CHECK(core().wait_key);
+  post_key("W", true, 0); drain(10);                       // W is Cross's: they swap
+  CHECK(!core().wait_key && core().map.key[PS_SQUARE] == "W" && core().map.key[PS_CROSS] == "S");
+  core().mapi = 0; act(ACT_ACCEPT);
+  post_key("Escape", true, 0); drain(20);                  // Escape cancels the capture
+  CHECK(!core().wait_key && core().map.key[PS_CROSS] == "S" && core().open);
+  CHECK(slurp(settings_path()).find("key.square=W\n") != std::string::npos);
+}
+
+static void test_script_parsers() {
+  std::vector<ScriptStep> s = parse_script("5:shot,1:open, 2.5:down ,3:accept,bogus,4:nope,x:open,6:test,7:prev,8:next,9:back,10:left,11:right,12:up,13:close");
+  CHECK(s.size() == 12);
+  CHECK(s[0].act == ACT_OPEN && s[0].t == 1.0 && s[1].act == ACT_DOWN && s[1].t == 2.5);
+  CHECK(s[3].act == ACT_SHOT && s[3].t == 5.0);            // sorted by time
+  CHECK(parse_script("").empty() && parse_script(nullptr).empty());
+  std::vector<PadStep> p = parse_pad_script("2:lx=0.5,1:south=1,3:lt=1,4:nothing=1,bad,5:south=0,6:dpad_up=1");
+  CHECK(p.size() == 5);
+  CHECK(p[0].pos == POS_SOUTH && p[0].value == 1.0f && p[1].pos == POS_LX && p[1].value == 0.5f);
+  CHECK(p[4].pos == POS_DPAD_UP);
+}
+
+static void test_script_runs() {
+  fresh();
+  setenv("TEST_OVERLAY_SCRIPT", "1:open,2:down,3:next,4:shot,6:close", 1);
+  setenv("TEST_OVERLAY_PAD", "1:south=1,3:south=0,3:lx=0.3", 1);
+  setenv("TEST_OVERLAY_SHOT", "/tmp/test_shot", 1);
+  core_init(10000);                                        // times count from overlay_init
+  drain(10500); CHECK(!core().open);
+  drain(11000); CHECK(core().open);
+  drain(12000); CHECK(core().item == 1);
+  CHECK(core().pad_eff.v[POS_SOUTH] == 1.0f);              // injected pad input reaches the game's view
+  drain(13000); CHECK(core().sec == OV_CONTROLS);
+  CHECK(core().pad_eff.v[POS_SOUTH] == 0.0f && core().pad_eff.v[POS_LX] == 0.3f);
+  drain(14000);
+  std::string path;
+  CHECK(take_shot(path) && path == "/tmp/test_shot0.bmp");
+  CHECK(!take_shot(path));
+  drain(16000); CHECK(!core().open);
+  clear_env();
+}
+
+static void test_input_block() {
+  fresh();
+  CHECK(!input_blocked());
+  menu_open(); CHECK(input_blocked());
+  post_key("Escape", true, 0); drain(10);                  // closes; Escape is still down
+  CHECK(!core().open && input_blocked());
+  post_key("Escape", false, 0); drain(20);
+  CHECK(!input_blocked());
+
+  menu_open();
+  InputPad p; p.connected = true; p.v[POS_SOUTH] = 1;
+  post_pad(p); drain(30);                                  // a pad button is held while the menu closes
+  menu_close(); drain(40);
+  CHECK(input_blocked());
+  p.v[POS_SOUTH] = 0; p.v[POS_LX] = 0.9f;                  // a stick direction counts too
+  post_pad(p); drain(50); CHECK(input_blocked());
+  p.v[POS_LX] = 0; p.v[POS_RT] = 0.8f;
+  post_pad(p); drain(60); CHECK(input_blocked());
+  p.v[POS_RT] = 0;
+  post_pad(p); drain(70); CHECK(!input_blocked());
+
+  menu_open(); post_key("W", true, 0); drain(80);          // a key held across the close, and the game's read
+  menu_close(); drain(90); CHECK(input_blocked());
+  ConsoleValue out[PS_COUNT];
+  CHECK(overlay_input_read(out) == PS_COUNT && out[PS_CROSS].down == 0);   // neutral while blocked
+  post_key("W", false, 0); drain(100); CHECK(!input_blocked());
+  post_key("W", true, 0); drain(110);
+  CHECK(overlay_input_read(out) == PS_COUNT && out[PS_CROSS].down == 1 && out[PS_CROSS].value == 255);
+  overlay_set_dead_zone(0.25f); CHECK(overlay_input_map()->dead_zone == 0.25f);
+  CHECK(overlay_input_map()->console == CONSOLE_PS && out[PS_LSTICK_X].value == 128);
+}
+
+static void test_open_keys_and_combo() {
+  fresh();
+  CHECK(key_would_be_used("F1", true, 0) && !key_would_be_used("F1", false, 0));   // key-ups never
+  CHECK(!key_would_be_used("W", true, 0));                 // closed: the game gets its keys
+  CHECK(key_would_be_used(",", true, MOD_GUI) && !key_would_be_used(",", true, 0));
+  post_key("F1", true, 0); drain(1); CHECK(core().open);
+  post_key("F1", false, 0); post_key("F1", true, 0); drain(2); CHECK(!core().open);
+  post_key("F1", false, 0); drain(3);
+  post_key(",", true, MOD_GUI); drain(4); CHECK(core().open);
+  post_key(",", false, 0); post_key(",", true, MOD_GUI); drain(5); CHECK(!core().open);
+  post_key(",", false, 0); drain(6);
+
+  InputPad p; p.connected = true;                          // Back + Start opens and closes
+  p.v[POS_BACK] = 1; post_pad(p); drain(10); CHECK(!core().open);
+  p.v[POS_START] = 1; post_pad(p); drain(20); CHECK(core().open);
+  post_pad(p); drain(30); CHECK(core().open);              // still held: no second toggle
+  p.v[POS_BACK] = p.v[POS_START] = 0; post_pad(p); drain(40);
+  p.v[POS_BACK] = p.v[POS_START] = 1; post_pad(p); drain(50); CHECK(!core().open);
+  p.v[POS_BACK] = p.v[POS_START] = 0; post_pad(p); drain(60);
+
+  // pad navigation: D-pad, accept, back, shoulders
+  menu_open(); post_pad(p); drain(70);
+  p.v[POS_DPAD_DOWN] = 1; post_pad(p); drain(80); CHECK(core().item == 1);
+  p.v[POS_DPAD_DOWN] = 0; post_pad(p); drain(90);
+  p.v[POS_R1] = 1; post_pad(p); drain(100); CHECK(core().sec == OV_CONTROLS);
+  p.v[POS_R1] = 0; p.v[POS_L1] = 1; post_pad(p); drain(110); CHECK(core().sec == OV_GRAPHICS);
+  p.v[POS_L1] = 0; core().item = 0; p.v[POS_DPAD_RIGHT] = 1; post_pad(p); drain(120);
+  CHECK(row_value(&row(0)) == 1);
+  p.v[POS_DPAD_RIGHT] = 0; p.v[POS_SOUTH] = 1; post_pad(p); drain(130); CHECK(row_value(&row(0)) == 2);
+  p.v[POS_SOUTH] = 0; p.v[POS_EAST] = 1; post_pad(p); drain(140); CHECK(!core().open);   // east = Back
+  p.v[POS_EAST] = 0; post_pad(p); drain(150);
+  menu_open(); p.v[POS_LY] = -0.9f; core().item = 1; post_pad(p); drain(160); CHECK(core().item == 0);   // left stick up
+}
+
+static void test_key_repeat() {
+  fresh();
+  menu_open(); core().sec = OV_OTHER; core().item = 0;     // seven rows to walk
+  post_key("Down", true, 0); drain(1000);
+  CHECK(core().item == 1);                                 // at once
+  drain(1379); CHECK(core().item == 1);
+  drain(1380); CHECK(core().item == 2);                    // after 380 ms
+  drain(1489); CHECK(core().item == 2);
+  drain(1490); CHECK(core().item == 3);                    // then every 110 ms
+  drain(1600); CHECK(core().item == 4);
+  post_key("Down", false, 0); drain(1610);
+  drain(3000); CHECK(core().item == 4);                    // released: it stops
+  post_key("Up", true, 0); drain(3100); CHECK(core().item == 3);
+  post_key("Down", true, 0); drain(3110); CHECK(core().item == 4);   // a second key takes over
+  post_key("Up", false, 0); drain(3120);
+  drain(3489); CHECK(core().item == 4);                    // the first key's release does not stop the second
+  drain(3490); CHECK(core().item == 5);
+}
+
+static void test_exit_modal() {
+  fresh();
+  menu_open();
+  core().zone = ZONE_BAR; core().bar = 0;
+  act(ACT_ACCEPT);
+  CHECK(core().modal && core().modal_btn == 0);            // Cancel is the default
+  act(ACT_ACCEPT); CHECK(!core().modal && core().open);
+  Request r;
+  CHECK(!pop_request(r));
+  core().zone = ZONE_BAR; core().bar = 0; act(ACT_ACCEPT);
+  act(ACT_BACK); CHECK(!core().modal && core().open);      // Back cancels too
+  act(ACT_ACCEPT); act(ACT_RIGHT); CHECK(core().modal_btn == 1);
+  act(ACT_LEFT); CHECK(core().modal_btn == 0); act(ACT_RIGHT);
+  act(ACT_ACCEPT);
+  CHECK(pop_request(r) && r.what == OVERLAY_REQ_QUIT && !pop_request(r));
+  CHECK(access(settings_path().c_str(), F_OK) == 0);       // the settings were saved on the way
+  // while the modal is open, other keys do nothing
+  fresh(); menu_open(); core().zone = ZONE_BAR; core().bar = 0; act(ACT_ACCEPT);
+  int item = core().item; act(ACT_NEXT); act(ACT_DOWN); CHECK(core().item == item && core().sec == OV_GRAPHICS && core().modal);
+}
+
+static void test_test_mode() {
+  fresh();
+  menu_open(); core().sec = OV_CONTROLS; core().item = 1; act(ACT_ACCEPT);   // Test controller and keys
+  CHECK(core().test && core().open);
+  act(ACT_DOWN); act(ACT_NEXT); CHECK(core().sec == OV_CONTROLS && core().test);   // the menu is frozen
+  InputPad p; p.connected = true; p.v[POS_EAST] = 1; post_pad(p); drain(10);
+  CHECK(core().test && core().open);                       // east is a game button: it must stay testable
+  post_key("W", true, 0); drain(20); CHECK(core().test);   // keys are swallowed and reach the map
+  CHECK(input_map_key_is_down(core().map, "W"));
+  post_key("Escape", true, 0); drain(30); CHECK(!core().test && core().open);   // Escape ends it
+  post_key("Escape", false, 0); drain(35);
+  act(ACT_TEST); CHECK(core().test);
+  p.v[POS_EAST] = 0; p.v[POS_BACK] = p.v[POS_START] = 1; post_pad(p); drain(40);
+  CHECK(!core().test && !core().open);                     // Back + Start leaves the test and the menu
+}
+
+static void test_jobs() {
+  static int ran = 0; ran = 0;
+  static int five = 5;
+  overlay_post_game_job([](void *a) { ran += *(int *)a; }, &five);
+  CHECK(ran == 0);
+  overlay_drain_game_jobs(); CHECK(ran == 5);
+  overlay_drain_game_jobs(); CHECK(ran == 5);              // once
+  fresh();
+  overlay_request(OVERLAY_REQ_OPEN_FOLDER, "/tmp");
+  Request r; CHECK(pop_request(r) && r.what == OVERLAY_REQ_OPEN_FOLDER && r.arg == "/tmp");
+  // the Open rows ask for their folder
+  menu_open(); core().sec = OV_OTHER; core().item = 2; act(ACT_ACCEPT);
+  CHECK(pop_request(r) && r.what == OVERLAY_REQ_OPEN_FOLDER && r.arg == g_dir + "/game");
+}
+
+static void test_event_queue_cap() {
+  fresh();
+  for (int i = 0; i < 1000; i++) post_wheel(1);
+  size_t n; { std::lock_guard<std::mutex> g(core().lock); n = core().events.size(); }
+  CHECK(n == EVENT_QUEUE_MAX);                             // the queue holds at most 256 events
+  for (int i = 0; i < 300; i++) post_key("Left", i % 2 == 0, 0);
+  { std::lock_guard<std::mutex> g(core().lock); n = core().events.size(); }
+  CHECK(n == EVENT_QUEUE_MAX + 300);                       // a key event is never dropped: a key-up must arrive
+  drain(10);
+  CHECK(!input_map_key_is_down(core().map, "Left"));       // the last key-up arrived
+}
+
+static void test_draw_and_mouse() {
+  fresh();
+  RecordingDraw d;
+  menu_open();
+  draw_menu(d, 1280, 720);
+  CHECK(d.shapes > 10 && d.clips == 0);                    // clips are balanced
+  CHECK(d.has_text("Test Racer") && d.has_text("Graphics") && d.has_text("Controls") && d.has_text("Other"));
+  CHECK(!d.has_text("Sound"));                             // an empty section is not drawn
+  CHECK(d.has_text("Display mode") && d.has_text("Aspect ratio") && d.has_text("Quality"));
+  CHECK(d.has_text("Exit Game") && d.has_text("Close Menu"));
+  CHECK(d.has_text("What it does") && d.has_text("What you will see") && d.has_text("Watch out"));
+  CHECK(d.max_x <= 1280.5f && d.max_y <= 720.5f);
+
+  // every section, on a small and a big drawable, with the focus on every item
+  for (float w : {640.0f, 1280.0f, 2560.0f}) {
+    float h = w * 9 / 16;
+    for (int s : visible_sections()) {
+      core().sec = s;
+      int n = (int)items(s).size();
+      for (int i = 0; i < n; i++) {
+        core().item = i; core().mapi = i % 4;
+        d.clear(); draw_menu(d, w, h);
+        CHECK(d.shapes > 10 && d.clips == 0 && d.max_x <= w + 0.5f && d.max_y <= h + 0.5f);
+        CHECK(d.has_text("What it does"));
+      }
+    }
+  }
+  core().sec = OV_CONTROLS; core().item = 0;
+  d.clear(); draw_menu(d, 1280, 720);
+  CHECK(d.has_text("Accelerate") && d.has_text("Cross") && d.has_text("Handbrake"));
+
+  core().test = true; d.clear(); draw_menu(d, 1280, 720);  // the test and the exit box draw too
+  CHECK(d.has_text_containing("Esc"));
+  core().test = false; core().modal = true; d.clear(); draw_menu(d, 1280, 720);
+  CHECK(d.has_text_containing("Exit Test Racer?") && d.has_text("Cancel"));
+  core().modal = false; core().wait_key = true; core().mapi = 1; d.clear(); draw_menu(d, 1280, 720);
+  CHECK(d.has_text_containing("press a key"));
+  core().wait_key = false;
+
+  // mouse: click a section, an arrow, a button
+  core().sec = OV_GRAPHICS; core().item = 0; core().zone = ZONE_ROWS;
+  d.clear(); draw_menu(d, 1280, 720);
+  auto find = [&](int kind, int a, int b = -1) -> const Hit * {
+    for (const Hit &h : core().hits) if (h.kind == kind && h.a == a && (b < 0 || h.b == b)) return &h;
+    return nullptr;
+  };
+  const Hit *hs = find(HIT_SECTION, OV_TWEAKS);
+  CHECK(hs != nullptr);
+  if (hs) { post_mouse_button((hs->x + 5) / 1280, (hs->y + 5) / 720, true); drain(10); CHECK(core().sec == OV_TWEAKS); }
+  core().sec = OV_GRAPHICS; d.clear(); draw_menu(d, 1280, 720);
+  const Hit *ha = find(HIT_ARROW, 0, 1);                   // item 0, the right arrow
+  CHECK(ha != nullptr);
+  if (ha) { post_mouse_button((ha->x + 2) / 1280, (ha->y + 2) / 720, true); drain(20); CHECK(row_value(&row(0)) == 1 && core().item == 0); }
+  const Hit *hr = find(HIT_ROW, 1);
+  CHECK(hr != nullptr);
+  if (hr) { post_mouse_button((hr->x + 3) / 1280, (hr->y + 3) / 720, true); drain(30); CHECK(core().item == 1 && row_value(&row(1)) == 1); }
+  const Hit *hb = find(HIT_BAR, 1);
+  CHECK(hb != nullptr);
+  if (hb) { post_mouse_button((hb->x + 3) / 1280, (hb->y + 3) / 720, true); drain(40); CHECK(!core().open); }
+  menu_open(); d.clear(); draw_menu(d, 1280, 720);
+  hb = find(HIT_BAR, 0);
+  if (hb) { post_mouse_button((hb->x + 3) / 1280, (hb->y + 3) / 720, true); drain(50); CHECK(core().modal); }
+  d.clear(); draw_menu(d, 1280, 720);
+  const Hit *hm = find(HIT_MODAL, 0);                      // Cancel
+  CHECK(hm != nullptr);
+  if (hm) { post_mouse_button((hm->x + 3) / 1280, (hm->y + 3) / 720, true); drain(60); CHECK(!core().modal && core().open); }
+  // a click on a mapping line starts the capture
+  core().sec = OV_CONTROLS; core().item = 1; d.clear(); draw_menu(d, 1280, 720);
+  const Hit *hmap = find(HIT_MAP, 2);
+  CHECK(hmap != nullptr);
+  if (hmap) { post_mouse_button((hmap->x + 3) / 1280, (hmap->y + 3) / 720, true); drain(70); CHECK(core().wait_key && core().mapi == 2 && core().item == 0); }
+  core().wait_key = false;
+  // wheel: scrolls the rows, never below zero
+  core().sec = OV_OTHER; core().item = 0; d.clear(); draw_menu(d, 640, 360);
+  post_wheel(-3); drain(80); d.clear(); draw_menu(d, 640, 360);
+  CHECK(core().scroll >= 0);
+}
+
+int main() {
+  char tmpl[] = "/tmp/overlay_core_test_XXXXXX";
+  if (!mkdtemp(tmpl)) return 2;
+  g_dir = std::string(tmpl) + "/Test Racer";
+  setenv("HOME", tmpl, 1);                                 // never the real home
+  test_sections_and_items();
+  test_navigation();
+  test_values_and_restart();
+  test_settings_file();
+  test_reset_and_keys();
+  test_script_parsers();
+  test_script_runs();
+  test_input_block();
+  test_open_keys_and_combo();
+  test_key_repeat();
+  test_exit_modal();
+  test_test_mode();
+  test_jobs();
+  test_event_queue_cap();
+  test_draw_and_mouse();
+  std::string c = std::string("rm -rf '") + tmpl + "'";
+  if (system(c.c_str())) {}
+  return TEST_RESULT();
+}

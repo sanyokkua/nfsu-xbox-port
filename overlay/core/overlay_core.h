@@ -1,0 +1,144 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 The porting kit authors
+//
+// overlay_core: the menu's state and rules. No SDL, no GPU, no ImGui: the tests run it headless.
+//
+// Threads: the main thread posts events (post_*). The render thread calls drain(), which runs them, the key repeat and
+// the test script, and calls the game table's callbacks. overlay_draw.cpp lays out and draws from this state.
+#ifndef OVERLAY_CORE_H
+#define OVERLAY_CORE_H
+
+#include <atomic>
+#include <deque>
+#include <mutex>
+#include <string>
+#include <vector>
+
+#include "../input/input_map.h"
+#include "../overlay.h"
+#include "../overlay_options.h"
+#include "draw.h"
+
+namespace ov {
+
+enum Act { ACT_NONE, ACT_OPEN, ACT_CLOSE, ACT_UP, ACT_DOWN, ACT_LEFT, ACT_RIGHT, ACT_ACCEPT, ACT_BACK, ACT_PREV, ACT_NEXT,
+           ACT_TEST, ACT_SHOT };
+enum Zone { ZONE_SECTIONS, ZONE_ROWS, ZONE_BAR };
+enum { MOD_SHIFT = 1, MOD_GUI = 2 };
+enum { REPEAT_FIRST_MS = 380, REPEAT_NEXT_MS = 110, EVENT_QUEUE_MAX = 256 };
+
+// What the last drawn frame put where, so a click can be turned into an action.
+enum HitKind { HIT_SECTION, HIT_ROW, HIT_ARROW, HIT_MAP, HIT_BAR, HIT_MODAL, HIT_PANEL };
+struct Hit { float x, y, w, h; int kind, a, b; };
+
+// One line of a section: a table row, or the controller diagram with its mapping table.
+struct Item { const OverlayRow *row; bool pad; };
+
+struct Event {
+  enum Kind { KEY, MOUSE_BUTTON, WHEEL } kind = KEY;
+  char name[32] = {};
+  bool down = false;
+  int mods = 0;
+  float x = 0, y = 0;   // mouse: 0..1 of the window
+  float wheel = 0;
+};
+
+struct Request { int what; std::string arg; };
+struct ScriptStep { double t; Act act; };
+struct PadStep { double t; int pos; float value; };
+
+struct Core {
+  // the game's table and what was learned at load
+  const OverlayRow *rows = nullptr; int nrows = 0;
+  const OverlayGameInfo *info = nullptr;
+  const OverlayControl *controls = nullptr; int ncontrols = 0;
+  std::vector<int> cur, start;                // per game row: the chosen value and the one this run started with
+  std::vector<OverlayRow> builtin;            // the rows the core adds
+  std::string text[8];                        // what the built-in rows point at
+  std::string player_dir, port_version, installer_version, installed, game_dir, saves_dir, logs_dir;
+  bool loaded = false;
+  bool default_pause_used = false;
+
+  // menu state (render thread)
+  bool open = false, test = false, modal = false, wait_key = false, follow = true;
+  int modal_btn = 0;                          // 0 Cancel, 1 Exit Game
+  int sec = OV_GRAPHICS, zone = ZONE_ROWS, item = 0, mapi = 0, bar = 1;   // bar: 0 Exit Game, 1 Close Menu
+  float scroll = 0;
+  float width = 0, height = 0;                // of the last drawn frame
+  std::vector<Hit> hits;
+
+  // key repeat
+  int hold_act = ACT_NONE; std::string hold_src; double hold_next = 0;
+  double now = 0, t0 = 0;
+  bool combo_down = false;                    // Back+Start was down at the last pad update
+
+  // test script
+  std::vector<ScriptStep> script; size_t script_next = 0;
+  std::vector<PadStep> pad_script; size_t pad_next = 0;
+  InputPad inject; bool inject_used = false;
+  int shot_pending = 0, shot_n = 0;
+
+  // shared with other threads (under `lock`)
+  std::mutex lock;
+  std::deque<Event> events;
+  InputPad pad_real, pad_eff;
+  InputMap map;
+  std::vector<Request> requests;
+  std::vector<std::pair<void (*)(void *), void *>> jobs;
+  std::atomic<int> blocked{0}, open_mirror{0};   // read by other threads without the lock
+  bool pending_release = false;
+  InputPad prev_pad;
+};
+
+Core &core();
+void core_reset();                            // a fresh state (the tests); keeps nothing
+
+// ---- setup ----
+void core_set_player_dir(const std::string &dir);   // else <PREFIX>_PLAYER_DIR, else ~/Library/Application Support/<title>
+void core_load();                             // overlay_settings_load
+void core_init(double now_ms);                // overlay_init: starts the script clock, reads the test variables
+std::string settings_path();
+bool settings_save();                         // atomic: a temporary file, then rename
+
+// ---- the main thread posts, the render thread drains ----
+void post_key(const char *name, bool down, int mods);
+void post_mouse_button(float fx, float fy, bool down);
+void post_wheel(float dy);
+void post_pad(const InputPad &pad);
+void post_release_all();                      // the window lost focus: no key stays held
+bool key_would_be_used(const char *name, bool down, int mods);   // for overlay_sdl_event's return value
+void drain(double now_ms);
+
+// ---- the menu ----
+void act(Act a);
+std::vector<int> visible_sections();
+std::vector<Item> items(int section);
+int row_n(const OverlayRow *r);               // the number of choices now (a dynamic row can change it)
+int row_value(const OverlayRow *r);
+bool row_restart_tag(const OverlayRow *r);
+bool row_is_action(const OverlayRow *r);
+bool row_is_info(const OverlayRow *r);
+void row_choose(const OverlayRow *r, int choice);   // keyed: store, environment, apply, save. Game-owned: set()
+const OverlayControl *control_at(int i);
+int pad_console();                            // the console of the game's pad
+void menu_open();
+void menu_close();
+bool input_blocked();
+double core_now_ms();                         // a steady clock, for the adapters
+
+// ---- test script ----
+std::vector<ScriptStep> parse_script(const char *s);
+std::vector<PadStep> parse_pad_script(const char *s);
+
+// ---- the rest ----
+bool pop_request(Request &r);
+void run_game_jobs();
+bool take_shot(std::string &path);            // a "shot" was asked for: the BMP path to write
+bool write_bmp(const char *path, int w, int h, const uint8_t *pixels, bool rgba);   // 32-bit, top-down
+
+// overlay_draw.cpp
+void draw_menu(Draw &d, float width, float height);
+
+}  // namespace ov
+
+#endif
