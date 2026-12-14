@@ -30,6 +30,19 @@ const char *nfsu1_game_dir(void)
     return d && *d ? d : "game";
 }
 
+/* Where the runtime keeps the title's saves (UDATA, TDATA): <XDG_DATA_HOME or ~/.local/share>/xboxrecomp, which
+ * xbox_path_init(dir, NULL) chose (kernel_path.c). The Mac app sets XDG_DATA_HOME to its player folder's saves/. */
+static const char *save_dir(void)
+{
+    static char path[1024];
+    const char *xdg = getenv("XDG_DATA_HOME"), *home = getenv("HOME");
+    if (xdg && *xdg)
+        snprintf(path, sizeof path, "%s/xboxrecomp", xdg);
+    else
+        snprintf(path, sizeof path, "%s/.local/share/xboxrecomp", home && *home ? home : ".");
+    return path;
+}
+
 /* ---- save search --------------------------------------------------------------------------------------------- */
 
 static int has_nfs_suffix(const char *name, size_t len)
@@ -37,12 +50,13 @@ static int has_nfs_suffix(const char *name, size_t len)
     return len >= 5 && !strcasecmp(name + len - 4, ".nfs");
 }
 
-/* Scans <dir>/UDATA/45410047/<folder>/<stem>.nfs. Returns how many saves exist; *stem gets the newest one. */
-int nfsu1_newest_save(const char *game_dir, char *stem, size_t cap)
+/* Scans <save dir>/UDATA/45410047/<folder>/<stem>.nfs. Returns how many saves exist; stem gets the newest one. */
+int nfsu1_newest_save(char *stem, size_t cap)
 {
+    const char *root = save_dir();
     int count = 0;
     time_t newest = 0;
-    DIR *top = opendir(game_dir);
+    DIR *top = opendir(root);
     struct dirent *e;
 
     if (cap)
@@ -55,7 +69,7 @@ int nfsu1_newest_save(const char *game_dir, char *stem, size_t cap)
         struct dirent *f;
         if (strcasecmp(e->d_name, "UDATA"))
             continue;
-        snprintf(title, sizeof title, "%s/%s/45410047", game_dir, e->d_name);
+        snprintf(title, sizeof title, "%s/%s/45410047", root, e->d_name);
         if (!(tid = opendir(title)))
             continue;
         while ((f = readdir(tid))) {

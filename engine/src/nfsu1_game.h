@@ -26,7 +26,7 @@ int  nfsu1_reflections_on(void);
 
 /* ---- host helpers (nfsu1_host.c) ---- */
 const char *nfsu1_game_dir(void);        /* NFSU2_GAME_DIR, else "game" */
-int  nfsu1_newest_save(const char *game_dir, char *stem, size_t cap);   /* count; stem of the newest */
+int  nfsu1_newest_save(char *stem, size_t cap);   /* saves on disk; stem of the newest */
 void nfsu1_host_init(void);              /* timer watchdog, R3 hook */
 
 #endif

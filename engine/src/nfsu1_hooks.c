@@ -718,7 +718,7 @@ void sub_000AB510(void)
     if (!checked && MEM8(LOGIN_PENDING) == 1) {
         checked = 1;
         if (env_starts_with("NFSU1_AUTOLOAD", '1')) {
-            int n = nfsu1_newest_save(nfsu1_game_dir(), s_newest, sizeof s_newest);
+            int n = nfsu1_newest_save(s_newest, sizeof s_newest);
             fprintf(stderr, n ? "[autoload] %d save(s), newest %s\n" : "[autoload] %d save(s)\n", n, s_newest);
             if (n > 0) {
                 MEM8(LOGIN_PENDING) = 0;        /* so the constructor does not open the question */
