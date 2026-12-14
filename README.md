@@ -16,7 +16,7 @@ Almost everything here is other people's work, and this is their port as much as
   Xbox's hardware and system.
 - [nfsu2-ios](https://github.com/myUdav4iik/nfsu2-ios) by **myUdav4iik** brought the same engine to Apple devices, with a Metal
   renderer; NFS Underground uses its Apple host and renderer.
-- [NFSU2Deadware](https://github.com/LeoDeadware/NFSU2Deadware) by **LeoDeadware** started the Mac engine work (parts of the Metal renderer, being replaced: the vertex coverage snap, the polygon offset and a few others, are theirs) and had the idea
+- [NFSU2Deadware](https://github.com/LeoDeadware/NFSU2Deadware) by **LeoDeadware** started the Mac engine work (a few small renderer parts are still theirs: diagnostics, the motion-blur skip, the batch screen box) and had the idea
   of building the game on the player's own Mac.
 
 This project puts them together without changing the game's look (no HD texture packs, no translation), and shares the settings
@@ -237,7 +237,7 @@ To everyone whose work this is built on:
 | [nfsu2-ios](https://github.com/myUdav4iik/nfsu2-ios) | myUdav4iik | the Apple host and the Metal renderer | no license file; as above |
 | [xboxrecomp](https://github.com/sp00nznet/xboxrecomp) | sp00nz | the Xbox translator and runtime | MIT |
 | [xemu](https://github.com/xemu-project/xemu) | xemu team | the audio chip and graphics parts in xboxrecomp | LGPL-2.1-or-later |
-| [NFSU2Deadware](https://github.com/LeoDeadware/NFSU2Deadware) | LeoDeadware | parts of the Metal renderer (being replaced: vertex snap, polygon offset, cube refresh) and the idea of building the game on the player's Mac | MIT |
+| [NFSU2Deadware](https://github.com/LeoDeadware/NFSU2Deadware) | LeoDeadware | small renderer parts (diagnostics, motion-blur skip, batch screen box) and the idea of building the game on the player's Mac | MIT |
 | [reUndr-ps5](https://github.com/bystritskiy/reUndr-ps5) | bystritskiy | the disc check by the executable's section digests | MIT |
 | [Dear ImGui](https://github.com/ocornut/imgui) | Omar Cornut | draws the settings overlay | MIT |
 | [Roboto](https://fonts.google.com/specimen/Roboto) | Google | the settings overlay's font | Apache-2.0 |

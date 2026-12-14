@@ -27,9 +27,11 @@ The Switch-only code of nfsu1-sw (libnx glue, SaltyNX, the loading screen, the p
 
 ## The picture effects were replaced (2026-12-14)
 
-The Metal picture effects that `0007` carried from NFSU2Deadware (gamma, bloom, ambient occlusion, FXAA, render scale and
-square pixels, mip chains and anisotropy, the 16:10 crop, the FPS counter, present pacing with the fine timer wait and the
-phase lock) were removed from the tree and written again from a description of their behaviour: `xboxrecomp/src/nv2a_metal/nv2a_post.m`
-(MIT, our own). The hunks of `0007` for those parts no longer match the code and are kept only as history. What is still
-derived from NFSU2Deadware's patches: the vertex coverage snap in `nv2a_metal_msl.c`, the polygon offset, the early cube-face
-refresh, the texture replacement hook, the frame-time metric and the opt-in depth/upload/lazy-depth switches in `nv2a_metal.m`.
+History: the Metal picture effects and renderer parts that `0007` carried from NFSU2Deadware (gamma, bloom, ambient
+occlusion, FXAA, render scale and square pixels, the DXT mip upload, the 16:10 crop, present pacing with the fine timer wait and
+the phase lock, the vblank period, the vertex coverage snap, the polygon offset, the early cube-face refresh, the invariant
+positions and the frame-time metric) were removed and written again, clean-room, from a description of their behaviour
+(`nv2a_post.m`, `nv2a_frametime.c`, parts of `nv2a_metal.m`, `nv2a_metal_msl.c` and `kernel_bridge.c`; MIT, our own). The
+texture replacement hook and the opt-in depth/upload/lazy-depth switches were dropped. The hunks of `0007` for those parts no
+longer match the code and are kept only as history. Still from NFSU2Deadware's patches: the diagnostics (`RECOMP_DRAW_STATS`
+pass statistics, `RECOMP_PASS_TRACE`, `NFSU2_TEXFLIP`), the motion-blur skip, the batch screen box and the after-vblank DPC hook.

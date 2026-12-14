@@ -301,50 +301,48 @@ shot), Exit Game -> confirm -> `[apple] quit (Exit Game)` with exit 0, `tools/sm
 
 ## Own picture effects (2026-12-14)
 
-Status: in progress: parts being rewritten. The shader source, render scale / square pixels / stored size and the pacing
-phase adjustment were removed again and are stubs (effects off, scale 1, no phase adjustment) until the rewrite; the text below
-describes the earlier state and its evidence no longer applies to those parts.
+The Metal picture effects and renderer parts that came with patch 0007 from NFSU2Deadware (MIT) were removed and written
+again, clean-room, from a behaviour description only (formulas, constants, value ranges, env names, log formats, order of
+passes) and the public FXAA 3.11 description; the old code was not read. Code (MIT, ours):
 
-The Metal picture effects that came with patch 0007 from NFSU2Deadware (MIT) were removed (commit "Remove the borrowed picture
-effects; hook points kept": the renderer then built and ran with every effect off) and written again from a behaviour
-description: formulas, constants, order of passes, and the public FXAA 3.11 description. The code is
-`engine/xboxrecomp/src/nv2a_metal/nv2a_post.m` and `nv2a_post.h` (MIT, ours); `nv2a_metal.m` only calls it at fixed hook points
-(scene hook per draw, flip, present copy, sampler, stored size, mip levels, pacing). Vblank period and fine timer wait are in
-`kernel_bridge.c`. Period is a fixed 16667 us stub (`RECOMP_VBLANK_US` still overrides); the wait is a plain 1 ms sleep (`TODO(rewrite)`).
+- `engine/xboxrecomp/src/nv2a_metal/nv2a_post.m` (+ `nv2a_post.h`): gamma Original/Modern/Warm, FXAA 3.11 quality path,
+  bloom (bright pass, 4-pass 9-tap blur), ambient occlusion (12-sample spiral, depth-aware 4x4 blur) with the scene detection
+  (150/60-draw hysteresis) and the 20-frame fade-in, composite, render scale (Options/env/native), square pixels, per-surface
+  scale (offscreen scale, 320x240 blur ring), the 16:10 crop, the present modes and the vblank phase lock. The FPS counter,
+  the mip-level and sampler policy and the "effects off on a shader failure" path were kept.
+- `nv2a_frametime.c`: the `[ftime]` / `[present]` histograms (0.1 ms bins).
+- `nv2a_metal.m`: polygon offset (`RECOMP_MTL_ZBIAS`), invariant positions (`RECOMP_MTL_INVARIANT`), early cube-face refresh
+  (`RECOMP_MTL_CUBE_EARLY`), DXT mip chains (each title level uploaded from guest memory).
+- `nv2a_metal_msl.c`: the per-axis vertex grid snap (1/16 pixel, pull to a stored pixel edge only for vertices on the 1/32 grid).
+- `kernel_bridge.c`: vblank period (16667 us; 16683 with `NFSU2_PRESENT=free`; halved by `RECOMP_VBLANK_HZ=120`;
+  `RECOMP_VBLANK_US` 4000..40000) and the exact final sleep (1500 us margin).
 
-Changes on purpose:
-- A post shader or pipeline that fails to compile turns the effects off with `[MTL] post shaders: ...` or
-  `[MTL] post pipeline <name>: ...`; the renderer keeps running with the plain copy.
-- Anisotropic filtering is set only where the sampler reads mips (more than one level, mip filter on, no nearest filter, not the
-  "title no-mip" case). Before, a no-mip texture could get an anisotropy value.
+Switches: every effect is off on its own (`NFSU2_GAMMA=original`, `nv2a_vk_fxaa` 0 or `RECOMP_VK_FXAA=0`, Effects Off =
+`NFSU2_BLOOM=0 NFSU2_AO=0`). With all three off the present is the plain copy, and no effect pass, copy or work texture is
+made. All effect pipelines are built at renderer start.
 
-Evidence. The game paces on real time, so moving frames differ from run to run (baseline against baseline: 10-25 dB). Only static
-frames and an offline harness are exact.
+Changes on purpose: a post shader or pipeline that fails to compile turns the effects off (`[MTL] post shaders: ...`,
+`[MTL] post pipeline <name>: ...`) instead of stopping the renderer. Anisotropy only where the sampler reads mips (not on
+"title no-mip" textures).
 
-| Effect | Method | Result |
+Evidence (2026-12-14, M1 Pro, 3456x2234 window, 400 %, baseline binary `baseline2`). Moving frames differ between any two runs
+(the game paces on real time), so only static frames, logs and the offline harness are compared.
+
+| Part | Method | Result |
 |---|---|---|
-| Gamma Modern, Warm | `tests/post/run.sh <plain dump>`: the real present pass on a dumped 2048 x 1024 frame against plain C (`powf`, tint) | max difference 0 LSB (both) |
-| FXAA 3.11 + gamma | same harness, oracle written from the formulas; and in-game `_fxaa` dumps of the static frame f00900 (and f00600/f01200 where the baseline run repeats), new build against baseline build `ae3d847` | harness: 0 pixels over 1 LSB (original and modern); in-game: identical (99 dB, max 0) in 3 of 3 new runs |
-| Bloom | harness: bright pass, 9-tap blur (4 passes), composite against plain C with RGBA16F rounding; route run counters | max difference 0 LSB; `scene effects ran in N of 600` same shape as baseline (0, 0, ~430, ~210, ~410, 600, 600, 600; baseline 434/224/403) |
-| Ambient occlusion + fade | harness with a synthetic depth buffer (ramp, box, sky), AO with bloom, AO alone, `NFSU2_POST_DEBUG=1` | max difference 0 (1 LSB once in debug), 0 pixels over 1 LSB |
-| Render scale, square pixels, offscreen scale | route runs at 400 %: log `rendering at 4x (Options -> Video)`, surface sizes (not compared with `RECOMP_SURF_LOG`) | runs; sizes **not proven** against the baseline list |
-| Mip chains, anisotropy | static title/menu frames identical to baseline (f00900, 99 dB); no frame with distance textures compared | **not proven** on moving frames |
-| 16:10 crop, drawable log | not run on a 16:10 window | **not proven** |
-| FPS counter | not run | **not proven** |
-| Pacing (fine wait, phase lock) | `[present]` lines in the 3 + 3 perf runs below; 60.00 Hz default checked in the code path | runs normally; no frame-pacing A/B (`NFSU2_PRESENT=free`) made |
-| Route | scripted Quick Race, new build | `route OK` in 6 of 6 runs with effects, reaches the race |
+| Gamma Modern/Warm, FXAA (+gamma Original/Modern/Warm) | `tests/post/run.sh` on dumps f00300 and f00900 (2048 x 1024 window), real Metal passes against plain C | 0 pixels over 1 LSB, max difference 0 |
+| Bloom, AO, AO + bloom, AO debug, bloom 1.0 | same harness, synthetic depth (ramp, box, sky) | 0 pixels over 1 LSB (max 1 LSB in AO debug) |
+| Static in-game frames | route (scripted Quick Race, 95 s), new vs baseline run 1 (baseline r1 = r2 for these frames) | f00900 and f00900_fxaa identical in 2 of 2 runs; f01200 identical and f01200_fxaa max 1 LSB (2 channels) in run 2; run 1 reached the title prompt earlier (boot timing), as baseline r2 does at f00300/f00600 |
+| Scene detection | `[post] scene effects ran in N of the last 600 frames` | new 0/0/440/216/420/600/600/600, baseline 0/0/434/224/403/600/600/600 (run-to-run spread of the same size) |
+| Render scale, square pixels, offscreen scale, blur ring | `RECOMP_SURF_LOG=1` lists, 50 s route, new vs baseline: default (4x, square on), `NFSU2_SQUARE=0`, `RECOMP_GL_SCALE=2`, `NFSU2_OFFSCREEN_SCALE=0.5`, `NFSU2_BLUR_SCALE=1.5` | identical lists (13 surfaces each, e.g. 640x480 -> 3413x1920 / 2560x1920 / 1707x960, 320x240 -> 853x480 / 640x360, 128x128 -> 171x128 / 85x64); harness size table passes |
+| 16:10 crop, FPS counter | `NFSU2_SCREEN=crop NFSU2_FPS_COUNTER=1`, overlay drawable shots in a race | both: sides cut, full height, counter top left with the same layout and colours |
+| Log lines | smoke and route logs | `[post] gamma ...`, `rendering at 4x (Options -> Video), surfaces up to 16384`, `invariant positions on`, `[metal] drawable 3456x2234 (1.547)` as in the baseline |
+| Gates | `tools/build_release.sh`, CTest (8/8), `tools/smoke.sh` | pass |
+| Pacing, `[ftime]` p99, flip rate, dumps in 95 s | deferred: timing runs on a quiet machine, per ladder stage | **not yet measured** |
 
-Performance, route with `NFSU2_AO=1 RECOMP_FPS_LOG=1 RECOMP_DRAW_STATS=1` at 400 %, bloom + AO, 95 s, 3 runs each, mean over the
-nine `[fps]` windows of a run (flip fps) and mean of the `[ftime]` gpu p50 (ms):
+Not proven: the polygon offset (the route logs no `polygon offset in use`; NFSU1's route does not use it), DXT mip chains on
+distance textures in a moving frame, `RECOMP_VBLANK_HZ=120`, the phase lock's effect, AO on a real depth buffer against the
+baseline (harness uses synthetic depth).
 
-| Build | flip fps, run 1 / 2 / 3 | gpu p50 ms, run 1 / 2 / 3 |
-|---|---|---|
-| baseline `ae3d847` | 50.4 / 49.9 / 53.6 | 12.5 / 13.6 / 11.8 |
-| own effects | 52.3 / 53.3 / 53.3 | 10.0 / 10.6 / 9.8 |
-
-Not worse than noise (the route's scene mix varies from run to run).
-
-Not rewritten, still derived from NFSU2Deadware's patches (credit kept for them): the vertex coverage snap
-(`nv2a_metal_msl.c`), the polygon offset, the early cube-face refresh, the frame-time metric and the invariant positions
-(`RECOMP_MTL_INVARIANT`). They are marked `TODO(rewrite)` in the source. The texture replacement hook, the opt-in depth /
-upload-buffer / lazy-depth switches and the DXT mip upload were removed (DXT uploads level 0 only).
+Still from NFSU2Deadware's patches (credit kept): the diagnostics (`RECOMP_DRAW_STATS`, `RECOMP_PASS_TRACE`, `NFSU2_TEXFLIP`),
+the motion-blur skip (dead in NFSU1), the batch screen box (no caller) and the after-vblank DPC hook (weak no-op).
