@@ -27,6 +27,7 @@
 #include <sys/statvfs.h>
 #include <dirent.h>
 #include <fnmatch.h>
+#include <time.h>
 #endif
 
 /* Get the ANSI path from OBJECT_ATTRIBUTES (platform-independent). */
@@ -791,6 +792,30 @@ static NTSTATUS errno_to_status(int e)
  * the stuck report prints the number when it moves. */
 volatile LONG xbox_open_files;
 
+/* Quit safety (xbox_file_wait_writes): the monotonic time of the last guest file write. */
+static volatile long long s_last_write_us;
+
+static long long file_clock_us(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (long long)ts.tv_sec * 1000000 + ts.tv_nsec / 1000;
+}
+
+int xbox_file_wait_writes(int quiet_ms, int max_ms)
+{
+    long long start = file_clock_us();
+    for (;;) {
+        long long now = file_clock_us(), last = __atomic_load_n(&s_last_write_us, __ATOMIC_RELAXED);
+        struct timespec nap = { 0, 10 * 1000000 };
+        if (!last || now - last >= (long long)quiet_ms * 1000)
+            return 1;
+        if (now - start >= (long long)max_ms * 1000)
+            return 0;
+        nanosleep(&nap, NULL);
+    }
+}
+
 /* A host file operation that failed for a reason other than "not there":
  * on the console a full or read-only SD card, or too many open files. The
  * first 64 are logged. */
@@ -956,6 +981,7 @@ NTSTATUS __stdcall xbox_NtWriteFile(
         return STATUS_UNSUCCESSFUL;
     }
 
+    __atomic_store_n(&s_last_write_us, file_clock_us(), __ATOMIC_RELAXED);
     IoStatusBlock->Status = STATUS_SUCCESS;
     IoStatusBlock->Information = (ULONG_PTR)n;
     if (Event) SetEvent(Event);

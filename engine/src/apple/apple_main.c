@@ -27,14 +27,15 @@
 #include <SDL_syswm.h>
 #include "apple_menu.h"
 #include "overlay.h"
-extern void (*nv2a_mtl_overlay_hook)(void *command_buffer, void *texture);   /* nv2a_metal.m */
+extern void (*nv2a_mtl_overlay_hook)(void *command_buffer, void *texture);   /* mtl_render.m */
 void apple_player_setup(void);                 /* apple_player.c */
 int apple_player_has_game(void);
 void apple_window_full_panel(void *nswindow);   /* apple_window.m */
 void apple_pads_background(void);              /* apple_window.m */
 void apple_window_restore(void);
 int apple_window_notch_on(void);
-void nv2a_mtl_wait_gpu(int timeout_ms);       /* nv2a_metal.m */
+void nv2a_mtl_wait_gpu(int timeout_ms);       /* mtl_render.m */
+int xbox_file_wait_writes(int quiet_ms, int max_ms);   /* kernel_file.c */
 void xa2_pause(int on);                       /* apu_xaudio2.c */
 void nfsu1_pad_setup(void);                   /* src/overlay/nfsu1_pad.cpp */
 static void full_panel(SDL_Window *w)
@@ -90,11 +91,15 @@ void apple_set_fullscreen(int on) { set_full(s_win, on); }
 int apple_is_fullscreen(void) { return s_full; }
 
 /* The one way out: Exit Game in the overlay, the window's close button, the smoke timer. The overlay has saved
- * settings.ini at each change; here the sound stops and the GPU finishes its last frame before the process ends. */
+ * settings.ini at each change; here the sound stops, a save the game is writing finishes (the game keeps running
+ * until its file writes have been quiet for half a second, at most 5 s) and the GPU finishes its last frame
+ * before the process ends. */
 static void quit_app(const char *why)
 {
     fprintf(stderr, "[apple] quit (%s)\n", why);
     xa2_pause(1);
+    if (!xbox_file_wait_writes(500, 5000))
+        fprintf(stderr, "[apple] quit: the game was still writing files after 5 s\n");
     nv2a_mtl_wait_gpu(500);
     fflush(stdout);
     fflush(stderr);
@@ -112,9 +117,9 @@ static Uint32        s_done_event;
 #include <dispatch/dispatch.h>
 
 /* The in-game video options (nfsu1_options_game.c) set the renderer knobs
- * nv2a_vk_*; nv2a_metal.m holds them (weak copies). */
+ * nv2a_vk_*; mtl_render.m holds them (weak copies). */
 
-/* nv2a_metal.m: the window's CAMetalLayer, from a Metal view SDL adds on the
+/* mtl_render.m: the window's CAMetalLayer, from a Metal view SDL adds on the
  * main thread. */
 static void *s_layer;
 
