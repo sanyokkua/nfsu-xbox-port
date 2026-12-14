@@ -9,7 +9,7 @@
 // Not here, because they hook NFSU2's own code and have no NFSU1 version yet: 120 fps, Draw Distance, Vibration and
 // Motion Blur.
 //
-// Live: every row except Picture, Frame Rate and Keyboard as Controller, which the game reads at start.
+// Live: every row except Picture and Frame Rate, which the game reads at start.
 #include <cstdlib>
 
 #include "overlay.h"
@@ -90,6 +90,10 @@ static void apply_volume(int choice, int) { xa2_set_master_volume((float)choice 
 // ---- Controls ----
 static const char *const k_kbd[] = {"Without a controller", "Always", "Off"};
 static const char *const k_kbd_v[] = {"1", "2", "0"};
+static void apply_keyboard(int choice, int) {        // the choice's value, as the kit's keys mode (NFSU2_KEYBOARD: 1, 2, 0)
+  static const int mode[] = {KEYS_NO_PAD, KEYS_ALWAYS, KEYS_OFF};
+  overlay_set_keys_mode(mode[choice]);
+}
 
 // ---- the table ----
 static const OverlayRow g_rows[] = {
@@ -153,30 +157,35 @@ static const OverlayRow g_rows[] = {
   // Controls (the diagram, the test and the key table come from the core)
   {OV_CONTROLS, 0, "Keyboard as Controller",
    "Lets the keyboard play the game like a controller.", "Arrows or WASD drive, and Enter, Esc and Space act as buttons.",
-   "Always keeps it on next to a controller. Needs a restart.",
-   k_kbd, COUNT(k_kbd), 0, 1, 0, "NFSU2_KEYBOARD", k_kbd_v, 0, 0, 0, 0, 0, 0},
+   "Always keeps it on next to a controller, as a second controller: player 2 can use the keyboard.",
+   k_kbd, COUNT(k_kbd), 0, 0, 0, "NFSU2_KEYBOARD", k_kbd_v, apply_keyboard, 0, 0, 0, 0, 0},
 };
 
 static const OverlayGameInfo g_info = {"NFS Underground", "Xbox", OV_PAD_XBOX};
 
-// What each button does in the game and its default key (same as the keyboard that plays the game: arrows, Enter,
-// Esc, Space, Left Shift, Q and E, Tab and P). The wording is the port's best knowledge, not yet checked against the
-// game's own controls screen. The sticks have no key here: the keyboard steers with the arrows.
+// What each control does in the game (the manual's "Complete Controls", 2003) and its default keys. The keys are the ones
+// the keyboard-as-controller always had (arrows, A/D, W/S, Enter, Esc, Space, Left Shift, Q/E, Tab, P, I/J/K/L), tied to the
+// pad's positions: they act as that pad button, whatever the label here says. "|" separates several keys; Return is on A and
+// Start, as it always was ("press START", select, pause). An axis lists its negative keys second (left, down on a Y that is up).
 static const OverlayControl g_controls[] = {
-  {XB_R, "Accelerate", "W"},
-  {XB_L, "Brake, reverse", "S"},
-  {XB_A, "Nitrous; accept in menus", "Return"},
-  {XB_B, "Look back; back in menus", "Escape"},
-  {XB_X, "Handbrake", "Space"},
-  {XB_Y, "Change camera", "Left Shift"},
-  {XB_BLACK, "Shift up", "E"},
-  {XB_WHITE, "Shift down", "Q"},
-  {XB_START, "Pause", "P"},
-  {XB_BACK, "Back (some menus)", "Tab"},
-  {XB_UP, "Up in menus", "Up"},
-  {XB_DOWN, "Down in menus", "Down"},
-  {XB_LEFT, "Steer left; menu left", "Left"},
-  {XB_RIGHT, "Steer right; menu right", "Right"},
+  {XB_R, "Throttle", "W", nullptr},
+  {XB_L, "Brake, reverse", "S", nullptr},
+  {XB_A, "E-brake (handbrake); select in menus", "Return|Keypad Enter", nullptr},
+  {XB_B, "Nitrous; back in menus", "Escape|Backspace", nullptr},
+  {XB_X, "Shift up", "Space", nullptr},
+  {XB_Y, "Shift down; help in menus", "Left Shift", nullptr},
+  {XB_BLACK, "Look back", "E", nullptr},
+  {XB_WHITE, "Change camera", "Q", nullptr},
+  {XB_START, "Pause", "Return|Keypad Enter|P", nullptr},
+  {XB_BACK, "Reset car", "Tab", nullptr},
+  {XB_UP, "Menus: highlight an item", "Up", nullptr},
+  {XB_DOWN, "Menus: highlight an item", "Down", nullptr},
+  {XB_LEFT, "Steer; menus: change a value", "Left", nullptr},
+  {XB_RIGHT, "Steer; menus: change a value", "Right", nullptr},
+  {XB_LSTICK_X, "Steer; menus", "Right|D", "Left|A"},
+  {XB_LSTICK_Y, "Menus", "Up", "Down"},
+  {XB_RSTICK_X, "Not used", "L", "J"},
+  {XB_RSTICK_Y, "Not used", "I", "K"},
 };
 
 static const char *const g_about[] = {

@@ -43,6 +43,10 @@ else()
 endif()
 set(XBOXRECOMP_METAL ${NFSU2_METAL} CACHE BOOL "" FORCE)
 
+# macOS: the pads and the keyboard go through the porting kit's input map (overlay/), not through xinput_device.c's SDL code.
+if(APPLE AND NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")
+    set(XBOXRECOMP_KIT_INPUT ON CACHE BOOL "" FORCE)
+endif()
 add_subdirectory(${XBOXRECOMP_DIR} ${CMAKE_BINARY_DIR}/xboxrecomp)
 
 file(GLOB RECOMP_GEN_SOURCES CONFIGURE_DEPENDS "${NFSU2_GEN_DIR}/*.c")
@@ -70,7 +74,7 @@ if(APPLE)
     enable_language(CXX)
     enable_language(OBJCXX)
     target_sources(${PROJECT_NAME} PRIVATE src/apple/apple_main.c src/apple/apple_game_state.c src/apple/apple_perf.m
-                                           src/apple/apple_keyboard.c src/apple/apple_window.m
+                                           src/overlay/nfsu1_pad.cpp src/apple/apple_window.m
                                            src/apple/apple_menu.m src/apple/apple_player.c src/apple/paths_ini.c)
     set_source_files_properties(src/apple/apple_window.m src/apple/apple_menu.m
                                 PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
@@ -106,6 +110,13 @@ if(APPLE)
     target_compile_definitions(nfsu1_table_test PRIVATE OVERLAY_PREFIX="NFSU1")
     target_compile_features(nfsu1_table_test PRIVATE cxx_std_17)
     add_test(NAME nfsu1_table COMMAND nfsu1_table_test)
+    # What the game reads from a pad or the keyboard against the SDL code it replaced (every stick and trigger value).
+    add_executable(nfsu1_pad_test tests/nfsu1_pad_test.cpp src/overlay/nfsu1_pad.cpp src/overlay/nfsu1_options.cpp
+                                  ${OVERLAY_CORE_SOURCES})
+    target_include_directories(nfsu1_pad_test PRIVATE ${OVERLAY_DIR} ${XBOXRECOMP_DIR}/src ${XBOXRECOMP_DIR}/src/input)
+    target_compile_definitions(nfsu1_pad_test PRIVATE OVERLAY_PREFIX="NFSU1")
+    target_compile_features(nfsu1_pad_test PRIVATE cxx_std_17)
+    add_test(NAME nfsu1_pad COMMAND nfsu1_pad_test)
 endif()
 
 # Movies: VP6 decoded by FFmpeg instead of the lifted On2 decoder

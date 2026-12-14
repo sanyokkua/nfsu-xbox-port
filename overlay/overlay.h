@@ -59,6 +59,7 @@ ov::InputMap *overlay_input_map(void);                 /* dead_zone, key binding
 void overlay_set_dead_zone(float zone);               /* 0..1 of the stick travel; takes the input lock */
 int overlay_input_read(ov::ConsoleValue *out);         /* any thread: fills one value per console control; returns the count.
                                                           Does not consume anything: the input test and tests use it. */
+void overlay_set_keys_mode(int mode);                  /* ov::KeysMode: 0 off, 1 only without a pad, 2 a pad port of its own */
 void overlay_set_latch(int enabled, int min_reads);   /* the press latch (default on, 2 reads); takes the input lock */
 /* The game's own read, on its thread, once per report of that port. port 0 is the active pad, 1.. the other pads, and the
  * keyboard the last port when the keys mode gives it one. It also consumes the press latch. Returns the number of controls,

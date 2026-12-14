@@ -884,6 +884,11 @@ int overlay_input_read(ov::ConsoleValue *out) {
   return n;
 }
 
+void overlay_set_keys_mode(int mode) {
+  std::lock_guard<std::mutex> g(core().lock);
+  core().map.keys_mode = std::max(0, std::min(2, mode));
+}
+
 void overlay_set_latch(int enabled, int min_reads) {
   std::lock_guard<std::mutex> g(core().lock);
   core().map.latch = enabled != 0;

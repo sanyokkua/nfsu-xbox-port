@@ -67,14 +67,20 @@ int main() {
 
   int nc = 0;
   const OverlayControl *controls = overlay_game_controls(&nc);
-  std::set<std::string> default_keys;
   std::set<int> used;
+  CHECK(nc == 18);
   for (int i = 0; i < nc; i++) {
     CHECK(controls[i].console_control >= 0 && controls[i].console_control < XB_COUNT);
     CHECK(filled(controls[i].function) && filled(controls[i].default_key));
-    CHECK(default_keys.insert(controls[i].default_key).second);
     CHECK(used.insert(controls[i].console_control).second);
+    // one key can sit on several controls (Return is A and Start); within a control no key twice
+    const InputMap &m = core().map;
+    for (const auto *l : {&m.key[controls[i].console_control], &m.key_neg[controls[i].console_control]})
+      CHECK(std::set<std::string>(l->begin(), l->end()).size() == l->size());
+    CHECK((controls[i].default_key_neg != nullptr) == control_is_axis(CONSOLE_XBOX, controls[i].console_control));
   }
+  CHECK(input_map_keys_text(core().map.key[XB_A]) == "Return|Keypad Enter");
+  CHECK(input_map_keys_text(core().map.key[XB_START]) == "Return|Keypad Enter|P");
   CHECK(std::string(overlay_game_info()->title) == "NFS Underground" && overlay_game_info()->pad == OV_PAD_XBOX);
 
   // rows do what they say
@@ -95,7 +101,11 @@ int main() {
   row_choose(find("Picture"), 1);
   CHECK(std::string(getenv("NFSU2_SCREEN")) == "crop");
   row_choose(find("Keyboard as Controller"), 1);
-  CHECK(std::string(getenv("NFSU2_KEYBOARD")) == "2");
+  CHECK(std::string(getenv("NFSU2_KEYBOARD")) == "2" && core().map.keys_mode == KEYS_ALWAYS);
+  row_choose(find("Keyboard as Controller"), 2);
+  CHECK(core().map.keys_mode == KEYS_OFF);
+  row_choose(find("Keyboard as Controller"), 0);
+  CHECK(core().map.keys_mode == KEYS_NO_PAD);
 
   // every section draws with every row focused
   RecordingDraw d;

@@ -247,6 +247,57 @@ DWORD xbox_InputGetCapabilities(DWORD dwPort, DWORD dwFlags, XBOX_INPUT_CAPABILI
 }
 
 /* ======================================================================== */
+#elif defined(RECOMP_KIT_INPUT)
+/* ====================  the porting kit's input map  ===================== */
+/* ======================================================================== */
+
+/* The host (the port's overlay, built on the kit's input map) owns the pads, the keyboard, the press latch and the
+ * stick values. The game's thread only asks it for the report of a port, and tells it the motor speeds. The two
+ * functions are the port's (src/overlay/nfsu1_pad.cpp). kit_pad_read returns 0 when no pad is on that port. */
+extern int  nfsu1_kit_pad_read(unsigned port, XBOX_GAMEPAD *pad);
+extern void nfsu1_kit_pad_rumble(unsigned port, unsigned low, unsigned high);
+extern int  nfsu1_kit_pad_present(unsigned port);
+
+static DWORD g_packet[XBOX_MAX_CONTROLLERS];
+
+void xbox_InputInit(void) { }
+
+DWORD xbox_InputGetState(DWORD dwPort, XBOX_INPUT_STATE *pState)
+{
+    if (dwPort >= XBOX_MAX_CONTROLLERS || !pState)
+        return ERROR_DEVICE_NOT_CONNECTED;
+    memset(pState, 0, sizeof(XBOX_INPUT_STATE));
+    if (!nfsu1_kit_pad_read(dwPort, &pState->Gamepad))
+        return ERROR_DEVICE_NOT_CONNECTED;
+    pState->dwPacketNumber = ++g_packet[dwPort];
+    return ERROR_SUCCESS;
+}
+
+DWORD xbox_InputSetState(DWORD dwPort, const XBOX_VIBRATION *pVibration)
+{
+    if (dwPort >= XBOX_MAX_CONTROLLERS || !pVibration)
+        return ERROR_DEVICE_NOT_CONNECTED;
+    nfsu1_kit_pad_rumble(dwPort, pVibration->wLeftMotorSpeed, pVibration->wRightMotorSpeed);
+    return ERROR_SUCCESS;
+}
+
+BOOL xbox_InputIsConnected(DWORD dwPort)
+{
+    return dwPort < XBOX_MAX_CONTROLLERS && nfsu1_kit_pad_present(dwPort);
+}
+
+DWORD xbox_InputGetCapabilities(DWORD dwPort, DWORD dwFlags, XBOX_INPUT_CAPABILITIES *pCaps)
+{
+    (void)dwFlags;
+    if (dwPort >= XBOX_MAX_CONTROLLERS || !pCaps || !nfsu1_kit_pad_present(dwPort))
+        return ERROR_DEVICE_NOT_CONNECTED;
+    memset(pCaps, 0, sizeof(XBOX_INPUT_CAPABILITIES));
+    pCaps->Type    = 1;   /* XINPUT_DEVTYPE_GAMEPAD */
+    pCaps->SubType = 1;   /* XINPUT_DEVSUBTYPE_GAMEPAD */
+    return ERROR_SUCCESS;
+}
+
+/* ======================================================================== */
 #else /* !_WIN32 */
 /* ====================  SDL2 GameController backend  ===================== */
 /* ======================================================================== */

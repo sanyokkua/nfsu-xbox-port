@@ -27,7 +27,6 @@
 #include <unistd.h>
 
 #include <TargetConditionals.h>
-void xbox_input_rescan(void);   /* xinput_device.c */
 #if !TARGET_OS_IPHONE
 #include <SDL_syswm.h>
 #include "apple_menu.h"
@@ -41,7 +40,7 @@ void apple_window_restore(void);
 int apple_window_notch_on(void);
 void nv2a_mtl_wait_gpu(int timeout_ms);       /* nv2a_metal.m */
 void xa2_pause(int on);                       /* apu_xaudio2.c */
-extern volatile int xbox_input_blocked;       /* xinput_device.c: the game reads a neutral pad */
+void nfsu1_pad_setup(void);                   /* src/overlay/nfsu1_pad.cpp */
 static void full_panel(SDL_Window *w)
 {
     SDL_SysWMinfo i;
@@ -88,8 +87,6 @@ void ios_verify_game(const char *game_dir);
 
 int nfsu2_game_main(void);              /* main.c */
 #if !TARGET_OS_IPHONE
-void apple_keyboard_controllers_changed(void);           /* apple_keyboard.c */
-void apple_keyboard_event(const SDL_Event *e);
 #endif
 void apple_perf_start(void);            /* apple_perf.m: [perf] lines */
 
@@ -358,6 +355,7 @@ int main(int argc, char **argv)
         return 1;
     }
     overlay_settings_load();                /* settings.ini: the overlay's values, before the window and the game */
+    nfsu1_pad_setup();                      /* the pad values the game gets: no stick shaping, the press latch */
 #endif
 #if TARGET_OS_IPHONE
     SDL_AddEventWatch(app_events, NULL);
@@ -455,8 +453,6 @@ int main(int argc, char **argv)
     }
 
 #if !TARGET_OS_IPHONE
-    apple_keyboard_controllers_changed();   /* the keyboard as a pad (NFSU2_KEYBOARD=0: off) */
-    xbox_input_rescan();                    /* pads are opened and closed on this thread only */
 #endif
     for (;;) {
         SDL_Event e;
@@ -476,7 +472,6 @@ int main(int argc, char **argv)
         if (!got_event) continue;
 #else
         overlay_main_tick();                    /* the overlay's pads and requests (Exit Game, full screen, folders) */
-        xbox_input_blocked = overlay_input_blocked();   /* the menu has the controllers: the game reads a neutral pad */
         {   /* Dev: NFSU2_PAD_HOTPLUG_TEST=<ms> attaches and detaches a virtual pad that often,
              * to test pad hotplug against the game's reads (the disconnect abort, 0.1.0). */
             static int every = -1; static Uint64 next; static int idx = -1;
@@ -535,11 +530,6 @@ int main(int argc, char **argv)
             nv2a_mtl_fps_overlay = !nv2a_mtl_fps_overlay;
             fprintf(stderr, "[fps] counter %s\n", nv2a_mtl_fps_overlay ? "on" : "off");
             continue;
-        }
-        apple_keyboard_event(&e);
-        if (e.type == SDL_JOYDEVICEADDED || e.type == SDL_JOYDEVICEREMOVED) {
-            apple_keyboard_controllers_changed();
-            xbox_input_rescan();
         }
 #endif
     }

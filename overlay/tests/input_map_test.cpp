@@ -325,6 +325,10 @@ static void test_key_lists() {
   input_map_key_event(m, "D", true);                       // both sides: nothing
   input_map_read(m, p, out.data());
   CHECK(out[XB_LSTICK_X].axis == 0 && !out[XB_LSTICK_X].down);
+  input_map_key_event(m, "A", true);                       // two keys against one: the side with more keys wins
+  input_map_read(m, p, out.data());
+  CHECK(out[XB_LSTICK_X].axis == -32767);
+  input_map_key_event(m, "A", false);
   input_map_key_event(m, "Left", false); input_map_key_event(m, "D", false);
   input_map_read(m, p, out.data());
   CHECK(out[XB_LSTICK_X].axis == std::lround(0.5f * 32767.0f));        // keys up: the stick again

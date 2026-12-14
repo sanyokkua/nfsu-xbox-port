@@ -36,11 +36,13 @@ void stick(const InputMap &m, const InputPad &p, int which, float *ox, float *oy
   *oy = y * k;
 }
 
-bool any_down(const InputMap &m, const std::vector<std::string> &keys) {
+int count_down(const InputMap &m, const std::vector<std::string> &keys) {
+  int n = 0;
   for (const std::string &k : keys)
-    if (input_map_key_is_down(m, k.c_str())) return true;
-  return false;
+    if (input_map_key_is_down(m, k.c_str())) n++;
+  return n;
 }
+bool any_down(const InputMap &m, const std::vector<std::string> &keys) { return count_down(m, keys) > 0; }
 
 std::vector<std::string> split_keys(const char *text) {
   std::vector<std::string> v;
@@ -170,9 +172,9 @@ void input_map_read(const InputMap &m, const InputPad &pad, ConsoleValue *out, b
     if (pos >= POS_LX) {                                       // a stick axis, in the console's direction
       bool is_y = pos == POS_LY || pos == POS_RY;
       float c = pos == POS_LX ? sx[0] : pos == POS_RX ? sx[1] : pos == POS_LY ? sy[0] : sy[1];   // SDL's direction
-      bool pos_key = use_keys && any_down(m, m.key[i]), neg_key = use_keys && any_down(m, m.key_neg[i]);
-      if (pos_key || neg_key) {                                // a key is full travel, whatever the zone says
-        float push = (pos_key ? 1.0f : 0.0f) - (neg_key ? 1.0f : 0.0f);
+      int pos_keys = use_keys ? count_down(m, m.key[i]) : 0, neg_keys = use_keys ? count_down(m, m.key_neg[i]) : 0;
+      if (pos_keys || neg_keys) {                              // a key is full travel, whatever the zone says
+        float push = pos_keys > neg_keys ? 1.0f : pos_keys < neg_keys ? -1.0f : 0.0f;   // the more keys win; equal: none
         c = is_y && d.y_up ? -push : push;
       }
       long raw = std::lround((double)c * 32767.0);             // the pad's own value: -32768..32767

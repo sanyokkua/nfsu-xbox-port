@@ -10,6 +10,11 @@ endif()
 
 target_include_directories(xbox_input PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 
+if(XBOXRECOMP_KIT_INPUT)
+    # The host's overlay owns the pads (see xinput_device.c); no SDL here.
+    target_compile_definitions(xbox_input PRIVATE RECOMP_KIT_INPUT)
+endif()
+
 if(WIN32)
     target_link_libraries(xbox_input PUBLIC platform xinput)
 else()
