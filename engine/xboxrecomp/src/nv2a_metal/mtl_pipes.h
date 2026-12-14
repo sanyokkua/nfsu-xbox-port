@@ -1,16 +1,17 @@
 /*
- * mtl_pipes.h -- shader programs and render pipelines of the Metal renderer: built off the
- * render thread, remembered on disk, all known ones built at start.
+ * mtl_pipes.h -- shader programs and render pipelines of the Metal renderer: compiled with
+ * Metal's asynchronous calls, remembered on disk, everything known built at start.
  *
  * SPDX-License-Identifier: MIT
  * Copyright (c) 2026 sanyokkua and contributors
  *
- * Lookups are allocation-free hash probes. A miss starts an asynchronous compile and
- * returns nil: the caller skips that draw until the program or pipeline is ready (a few
- * frames at most, once per program per player: the next run builds it at start).
+ * Lookups are hash probes. On a miss the compile starts at once and the draw waits for it,
+ * at most `wait_ms` per draw (default 200 ms): geometry is not lost on a cold cache, only
+ * a draw whose shader takes longer than that is skipped (counted in the frame stats). With
+ * wait_ms 0 a miss is skipped at once and drawn when the compile has finished.
  *
- * The cache file (our own versioned format, see mtl_pipes.m) lists the programs and
- * pipelines a player has needed; it is appended off the render thread at the flip.
+ * Records of what was built go to the record file (mtl_cachefile.h) from a serial writer
+ * queue; only that queue touches the file after start.
  */
 #ifndef MTL_PIPES_H
 #define MTL_PIPES_H
@@ -18,45 +19,57 @@
 #import <Metal/Metal.h>
 #include <stdint.h>
 
-#include "mtl_shadergen.h"
+#include "mtl_translate.h"
 
 typedef struct MpProgram MpProgram;
 
-/* Vertex attribute format in a pipeline key: an MTLVertexFormat, or this for an
- * absent attribute (float4, constant step: every vertex reads the same value). */
+/* Vertex attribute format in a pipeline key: an MTLVertexFormat, or this for an absent
+ * attribute (float4, constant step: every vertex reads the same value). */
 #define MP_FMT_CONSTANT 0xFF
 
 typedef struct {
     MpProgram *prog;
-    uint8_t blend;              /* 0 off; else 1 and the fields below */
+    uint8_t blend;              /* 0 off; else 1 and the three fields below */
     uint8_t src, dst, op;       /* MTLBlendFactor, MTLBlendFactor, MTLBlendOperation */
     uint8_t mask;               /* MTLColorWriteMask */
     uint8_t depth;              /* has a Depth32Float_Stencil8 attachment */
     uint8_t fmt[16];            /* per attribute */
 } MpPipeKey;
 
-/* cache_path NULL: no file. */
-void mp_init(id<MTLDevice> dev, MTLCompileOptions *opts, int atest_round, const char *cache_path, int trace);
-/* Build everything the cache file lists; blocks until done (start of the run). */
+typedef struct {
+    id<MTLDevice> dev;
+    MTLCompileOptions *opts;
+    int atest_round;
+    const char *record_file;    /* NULL: no file */
+    int trace;                  /* print the source of a shader that fails */
+    double wait_ms;             /* per-draw wait for a missing shader; 0 = skip the draw */
+} MpConfig;
+
+void mp_init(const MpConfig *cfg);
+/* Build everything the record file lists; blocks until done (start of the run). */
 void mp_prewarm(void);
 
-/* The program for (vertex program, combiner key); vkey 0 / count 0 = the shared
- * fixed-function shader. NULL while it compiles (or if it failed). */
-MpProgram *mp_program(const NvsgCombiner *ck, uint64_t vkey, const uint32_t (*ins)[4], unsigned count);
+/* Start of every draw: one wait budget for the program and the pipeline of that draw. */
+void mp_draw_begins(void);
+/* The program for (vertex program, combiner state); prog_id 0 / count 0 = the shared
+ * fixed-function shader. NULL if not ready within the budget (or failed). */
+MpProgram *mp_program(const XlCombState *cs, uint64_t prog_id, const uint32_t (*ins)[4], unsigned count);
 id<MTLFunction> mp_program_vertex(MpProgram *p);
 id<MTLFunction> mp_program_fragment(MpProgram *p);
-/* nil while it is being made. */
+/* nil if not ready within the budget (or failed). */
 id<MTLRenderPipelineState> mp_pipeline(const MpPipeKey *k);
 
-/* At the flip: append new cache records (on a worker), print deferred log lines. */
+/* At the flip: hand new records to the writer, print deferred log lines. Render thread. */
 void mp_flip(void);
-/* At quit: finish writing the cache file. */
+/* At quit, any thread: write what is pending and wait for the writer. */
 void mp_finish(void);
 
 typedef struct {
-    uint32_t programs, pipelines;           /* made in this frame */
-    uint32_t waits;                         /* draws skipped while a compile ran, this frame */
-    double ms;                              /* render-thread time spent starting them */
+    uint32_t programs, pipelines;   /* made in this frame */
+    uint32_t waited, skipped;       /* lookups that waited for a compile / draws skipped */
+    double program_ms;              /* render-thread time on programs: generating, starting, waiting */
+    double pipeline_ms;             /* the same for pipelines */
+    double wait_ms;                 /* of both, the time spent waiting */
 } MpFrameStats;
 void mp_take_frame_stats(MpFrameStats *out);
 
