@@ -31,14 +31,26 @@ typedef struct {
  * stall rather than as a short transfer, because those mean different things
  * to a driver.
  */
-int usb_gamepad_control(const UsbSetup *setup, uint8_t *out, int max);
+int usb_gamepad_control(int pad, const UsbSetup *setup, uint8_t *out, int max);
 
 /* Fill in the 20-byte input report. Returns the byte count written. */
-int usb_gamepad_report(uint8_t *out, int max);
+int usb_gamepad_report(int pad, uint8_t *out, int max);
 
 /* The address the host assigned with SET_ADDRESS, 0 until it does. */
-uint8_t usb_gamepad_address(void);
+uint8_t usb_gamepad_address(int pad);
 
-/* clean-room: I28 (see facts-rt-usb.md) */
+/* Pads this device model can put on the bus; `pad` is 0-based everywhere. */
+#define USB_GAMEPAD_MAX 2
+
+/* Bus reset of one pad: back to address 0, unconfigured. */
+void usb_gamepad_bus_reset(int pad);
+
+/* 1 when the pad belongs on the bus: pad 0 always; another pad while its host
+ * pad is connected or its RECOMP_PAD2_SCRIPT has steps. */
+int usb_gamepad_present(int pad);
+
+/* An output report (rumble) the host sent on the OUT endpoint or with
+ * SET_REPORT. */
+void usb_gamepad_out_report(int pad, const uint8_t *buf, int len);
 
 #endif /* XBOX_USB_GAMEPAD_H */
