@@ -47,7 +47,7 @@ typedef struct {
 int nfsu1_watch_pass(const Nfsu1WatchEnv *env, uint32_t table, uint32_t seen[NFSU1_TIMER_ENTRIES], unsigned *logged);
 
 /* Rows added to Options > Camera: reflections only without a video renderer. */
-#if defined(NFSU2_METAL) || defined(NFSU2_VULKAN)
+#if defined(NFSU2_METAL)
 #define NFSU1_ROWS 5
 #else
 #define NFSU1_ROWS 1

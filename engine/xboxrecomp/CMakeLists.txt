@@ -37,7 +37,6 @@ add_subdirectory(src/kernel)
 # Graphics: D3D8 → D3D11 compatibility layer
 add_subdirectory(src/d3d)
 
-option(XBOXRECOMP_VULKAN "Build the Vulkan renderer (nv2a_vk) instead of OpenGL" OFF)
 option(XBOXRECOMP_METAL "Also build the Metal renderer (nv2a_metal, Apple only)" OFF)
 
 # Audio: DirectSound → software mixer compatibility
@@ -59,19 +58,14 @@ add_subdirectory(src/input)
 # Shared FMV player (Media Foundation -> D3D8 texture)
 add_subdirectory(src/video)
 
-# Renderer for the pushbuffer executor (Linux, macOS): OpenGL, or Vulkan with
-# XBOXRECOMP_VULKAN=ON. Windows keeps its D3D11 path. An Apple build with
-# Metal and no Vulkan has no use for the OpenGL one.
+# Renderer for the pushbuffer executor (Linux, macOS): OpenGL. Windows keeps
+# its D3D11 path. An Apple build with Metal has no use for the OpenGL one.
 set(XBOXRECOMP_USE_GL OFF)
-if(NOT WIN32 AND NOT XBOXRECOMP_VULKAN AND NOT (APPLE AND XBOXRECOMP_METAL))
+if(NOT WIN32 AND NOT (APPLE AND XBOXRECOMP_METAL))
     set(XBOXRECOMP_USE_GL ON)
 endif()
-if(NOT WIN32)
-    if(XBOXRECOMP_VULKAN)
-        add_subdirectory(src/nv2a_vk)
-    elseif(XBOXRECOMP_USE_GL)
-        add_subdirectory(src/nv2a_gl)
-    endif()
+if(NOT WIN32 AND XBOXRECOMP_USE_GL)
+    add_subdirectory(src/nv2a_gl)
 endif()
 if(APPLE AND XBOXRECOMP_METAL)
     add_subdirectory(src/nv2a_metal)
@@ -91,12 +85,8 @@ target_link_libraries(xboxrecomp INTERFACE
     xbox_nv2a
     xbox_video
 )
-if(NOT WIN32)
-    if(XBOXRECOMP_VULKAN)
-        target_link_libraries(xboxrecomp INTERFACE xbox_nv2a_vk)
-    elseif(XBOXRECOMP_USE_GL)
-        target_link_libraries(xboxrecomp INTERFACE xbox_nv2a_gl)
-    endif()
+if(NOT WIN32 AND XBOXRECOMP_USE_GL)
+    target_link_libraries(xboxrecomp INTERFACE xbox_nv2a_gl)
 endif()
 if(APPLE AND XBOXRECOMP_METAL)
     target_link_libraries(xboxrecomp INTERFACE xbox_nv2a_metal)

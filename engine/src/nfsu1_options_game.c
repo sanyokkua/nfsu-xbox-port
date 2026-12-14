@@ -10,9 +10,9 @@
 #include <stdlib.h>
 #include <string.h>
 
-#if defined(NFSU2_METAL) || defined(NFSU2_VULKAN)
+#if defined(NFSU2_METAL)
 #define HAVE_VIDEO_ROWS 1
-/* Renderer switches (nv2a_metal.m / nv2a_vk.c). A scale of 0 leaves the size to RECOMP_GL_SCALE. */
+/* Renderer switches (nv2a_metal.m). A scale of 0 leaves the size to RECOMP_GL_SCALE. */
 extern volatile int nv2a_vk_scale_pct, nv2a_vk_cube_maps, nv2a_vk_fxaa, nv2a_vk_aniso, nv2a_vk_square;
 #else
 #define HAVE_VIDEO_ROWS 0

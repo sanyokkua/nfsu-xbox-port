@@ -29,11 +29,7 @@ if(NOT EXISTS "${NFSU2_GEN_DIR}/recomp_funcs.h")
                         "with --gen-dir, or pass -DNFSU2_GEN_DIR=<dir>.")
 endif()
 
-# The Vulkan renderer (xboxrecomp nv2a_vk) instead of OpenGL.
-option(NFSU2_VULKAN "Render with Vulkan instead of OpenGL" OFF)
-set(XBOXRECOMP_VULKAN ${NFSU2_VULKAN} CACHE BOOL "" FORCE)
-# Apple: the native Metal renderer (nv2a_metal, from nfsu2-ios), the default at
-# run time; with NFSU2_VULKAN too, NFSU2_RENDERER=vulkan picks MoltenVK.
+# Apple: the native Metal renderer (nv2a_metal, from nfsu2-ios).
 if(APPLE)
     option(NFSU2_METAL "Build the Metal renderer" ON)
 else()
@@ -151,9 +147,6 @@ if(NFSU2_FFMPEG_DIR)
         "${NFSU2_FFMPEG_DIR}/lib/libavcodec.a" "${NFSU2_FFMPEG_DIR}/lib/libavutil.a")
 endif()
 
-if(NFSU2_VULKAN)
-    target_compile_definitions(${PROJECT_NAME} PRIVATE NFSU2_VULKAN=1)
-endif()
 if(NFSU2_METAL)
     target_compile_definitions(${PROJECT_NAME} PRIVATE NFSU2_METAL=1)
 endif()

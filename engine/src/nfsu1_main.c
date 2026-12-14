@@ -17,13 +17,9 @@
 #if defined(NFSU2_METAL)
 #include "nv2a_metal/nv2a_metal.h"
 #endif
-#if defined(NFSU2_VULKAN)
-#include "nv2a_vk/nv2a_vk.h"
-#endif
-#if !defined(NFSU2_METAL) && !defined(NFSU2_VULKAN)
+#if !defined(NFSU2_METAL)
 #include "nv2a_gl/nv2a_gl.h"
 #endif
-int nfsu2_apple_metal(void);                        /* apple_main.c */
 
 extern RECOMP_TLS uint32_t g_eax, g_ecx, g_edx, g_esp, g_ebx, g_esi, g_edi;
 extern ptrdiff_t g_xbox_mem_offset;
@@ -153,14 +149,7 @@ static void install_renderer(void)
     const char *gl = getenv("NFSU2_GL");
     if (gl && !strcmp(gl, "0"))
         return;
-#if defined(NFSU2_VULKAN) && defined(NFSU2_METAL)
-    if (nfsu2_apple_metal())
-        nv2a_mtl_install();
-    else
-        nv2a_vk_install();
-#elif defined(NFSU2_VULKAN)
-    nv2a_vk_install();
-#elif defined(NFSU2_METAL)
+#if defined(NFSU2_METAL)
     nv2a_mtl_install();
 #else
     nv2a_gl_install();
