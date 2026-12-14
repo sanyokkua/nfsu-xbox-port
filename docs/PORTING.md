@@ -298,3 +298,48 @@ Verified in the running game (throwaway HOME, 2026-12-14): every row changed by 
 `[MTL] rendering at 1x`, `[post] gamma modern`, `[post] ... ambient occlusion on`, window resize for Display mode, FPS counter in the
 shot), Exit Game -> confirm -> `[apple] quit (Exit Game)` with exit 0, `tools/smoke.sh` OK, ctest (overlay tests and
 `nfsu1_table_test`) and `overlay/tests/compile_check.sh` pass. The controls list wording is not yet checked against the game's own controls screen.
+
+## Own picture effects (2026-12-14)
+
+The Metal picture effects that came with patch 0007 from NFSU2Deadware (MIT) were removed (commit "Remove the borrowed picture
+effects; hook points kept": the renderer then built and ran with every effect off) and written again from a behaviour
+description: formulas, constants, order of passes, and the public FXAA 3.11 description. The code is
+`engine/xboxrecomp/src/nv2a_metal/nv2a_post.m` and `nv2a_post.h` (MIT, ours); `nv2a_metal.m` only calls it at fixed hook points
+(scene hook per draw, flip, present copy, sampler, stored size, mip levels, pacing). Vblank period and fine timer wait are in
+`kernel_bridge.c`. Default period stays 16667 us (60.00 Hz), 16683 us with `NFSU2_PRESENT=free`.
+
+Changes on purpose:
+- A post shader or pipeline that fails to compile turns the effects off with `[MTL] post shaders: ...` or
+  `[MTL] post pipeline <name>: ...`; the renderer keeps running with the plain copy.
+- Anisotropic filtering is set only where the sampler reads mips (more than one level, mip filter on, no nearest filter, not the
+  "title no-mip" case). Before, a no-mip texture could get an anisotropy value.
+
+Evidence. The game paces on real time, so moving frames differ from run to run (baseline against baseline: 10-25 dB). Only static
+frames and an offline harness are exact.
+
+| Effect | Method | Result |
+|---|---|---|
+| Gamma Modern, Warm | `tests/post/run.sh <plain dump>`: the real present pass on a dumped 2048 x 1024 frame against plain C (`powf`, tint) | max difference 0 LSB (both) |
+| FXAA 3.11 + gamma | same harness, oracle written from the formulas; and in-game `_fxaa` dumps of the static frame f00900 (and f00600/f01200 where the baseline run repeats), new build against baseline build `ae3d847` | harness: 0 pixels over 1 LSB (original and modern); in-game: identical (99 dB, max 0) in 3 of 3 new runs |
+| Bloom | harness: bright pass, 9-tap blur (4 passes), composite against plain C with RGBA16F rounding; route run counters | max difference 0 LSB; `scene effects ran in N of 600` same shape as baseline (0, 0, ~430, ~210, ~410, 600, 600, 600; baseline 434/224/403) |
+| Ambient occlusion + fade | harness with a synthetic depth buffer (ramp, box, sky), AO with bloom, AO alone, `NFSU2_POST_DEBUG=1` | max difference 0 (1 LSB once in debug), 0 pixels over 1 LSB |
+| Render scale, square pixels, offscreen scale | route runs at 400 %: log `rendering at 4x (Options -> Video)`, surface sizes (not compared with `RECOMP_SURF_LOG`) | runs; sizes **not proven** against the baseline list |
+| Mip chains, anisotropy | static title/menu frames identical to baseline (f00900, 99 dB); no frame with distance textures compared | **not proven** on moving frames |
+| 16:10 crop, drawable log | not run on a 16:10 window | **not proven** |
+| FPS counter | not run | **not proven** |
+| Pacing (fine wait, phase lock) | `[present]` lines in the 3 + 3 perf runs below; 60.00 Hz default checked in the code path | runs normally; no frame-pacing A/B (`NFSU2_PRESENT=free`) made |
+| Route | scripted Quick Race, new build | `route OK` in 6 of 6 runs with effects, reaches the race |
+
+Performance, route with `NFSU2_AO=1 RECOMP_FPS_LOG=1 RECOMP_DRAW_STATS=1` at 400 %, bloom + AO, 95 s, 3 runs each, mean over the
+nine `[fps]` windows of a run (flip fps) and mean of the `[ftime]` gpu p50 (ms):
+
+| Build | flip fps, run 1 / 2 / 3 | gpu p50 ms, run 1 / 2 / 3 |
+|---|---|---|
+| baseline `ae3d847` | 50.4 / 49.9 / 53.6 | 12.5 / 13.6 / 11.8 |
+| own effects | 52.3 / 53.3 / 53.3 | 10.0 / 10.6 / 9.8 |
+
+Not worse than noise (the route's scene mix varies from run to run).
+
+Not rewritten, still derived from NFSU2Deadware's patches (credit kept for them): the vertex coverage snap
+(`nv2a_metal_msl.c`), the polygon offset, the early cube-face refresh, the texture replacement hook, the frame-time metric and
+the opt-in depth / upload-buffer / lazy-depth switches.
