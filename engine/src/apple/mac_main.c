@@ -189,7 +189,7 @@ static int start_game(void)
 static long s_hotplug_ms;
 static Uint64 s_hotplug_next;
 
-static void hotplug_tick(Uint64 now)
+static void pad_churn_step(Uint64 now)
 {
     if (!s_hotplug_ms || now < s_hotplug_next)
         return;
@@ -256,7 +256,7 @@ static int run_loop(Uint64 smoke_at)
             host_quit("smoke timer");
         }
         overlay_main_tick();
-        hotplug_tick(now);
+        pad_churn_step(now);
         if (!SDL_WaitEventTimeout(&e, overlay_input_blocked() ? 16 : 50))
             continue;
         rc = handle(&e);
