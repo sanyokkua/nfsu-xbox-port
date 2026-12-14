@@ -55,7 +55,7 @@ add_subdirectory(src/input)
 add_subdirectory(src/video)
 
 # Renderer for the pushbuffer executor: Metal (Apple only), with its own NV2A
-# shader translator (src/nv2a_metal/mtl_shadergen.c).
+# shader translator (src/nv2a_metal/mtl_translate.c).
 if(APPLE AND XBOXRECOMP_METAL)
     add_subdirectory(src/nv2a_metal)
 endif()
