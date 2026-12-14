@@ -45,7 +45,6 @@ static const Row s_rows[ROW_TOTAL] = {
 static int s_choice[ROW_TOTAL] = { 1, DEFAULT_SCALE_CHOICE, 1, 4, 1 };
 static int s_scale_saved;       /* the scale was chosen by the player (file or row), so the file keeps it */
 
-int nfsu1_row_count(void) { return HAVE_VIDEO_ROWS ? ROW_TOTAL : 1; }
 const char *nfsu1_row_label(int row) { return s_rows[row].label; }
 const char *nfsu1_row_text(int row) { return s_rows[row].text[s_choice[row]]; }
 int nfsu1_reflections_on(void) { return s_choice[ROW_REFLECT] != 0; }
@@ -190,14 +189,14 @@ void nfsu1_row_step(int row, int dir)
 
 int nfsu1_option_get(int which)
 {
-    if (which < 0 || which >= nfsu1_row_count())
+    if (which < 0 || which >= NFSU1_ROWS)
         return 0;
     return s_choice[which];
 }
 
 void nfsu1_option_set(int which, int choice)
 {
-    if (which < 0 || which >= nfsu1_row_count() || choice < 0 || choice >= s_rows[which].n)
+    if (which < 0 || which >= NFSU1_ROWS || choice < 0 || choice >= s_rows[which].n)
         return;
     change(which, choice);
 }

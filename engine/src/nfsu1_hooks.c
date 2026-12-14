@@ -1,4 +1,6 @@
 /* Copyright (c) 2026 sanyokkua and contributors. MIT License (see LICENSES/MIT.txt).
+ * The runtime diagnostics for indirect calls (recomp_icall_fail_log, recomp_icall_not_code_log, recomp_unimpl)
+ * follow the toolkit's new-game template (xboxrecomp/templates/new-game/src/recomp_manual.c, MIT, (c) sp00nz).
  *
  * Hand-written replacements and wrappers for lifted NFS Underground (Xbox) functions, and the runtime's
  * diagnostics for indirect calls.
@@ -384,9 +386,6 @@ void sub_0011BC20(void)
  * object, so text moves as a unit); the pause and result menus keep the stretched 4:3 look. Everything here
  * edits floats in matrices and quads only for the duration of a draw. */
 
-enum { SCREEN_LEFT_ZONE = 280, SCREEN_RIGHT_ZONE = 360 };
-#define EDGE_SHIFT (640.0f / 6.0f)
-
 static int s_race_2d;       /* inside the race frame's 2D pass, wide HUD on */
 static int s_menu_draw;     /* inside sub_000DC090: FEng menus, not HUD */
 static float s_shift;       /* the x shift of the object being drawn */
@@ -474,11 +473,9 @@ void sub_0014B510(void)
     uint32_t obj = ecx, raw = MEM32(obj + 0x68);
 
     if (s_race_2d && MEM32(FLOW_STATE) == FLOW_RACE) {
-        float x = getf(obj + 0x68);
-        if (x < SCREEN_LEFT_ZONE)
-            setf(obj + 0x68, x - EDGE_SHIFT);
-        else if (x > SCREEN_RIGHT_ZONE)
-            setf(obj + 0x68, x + EDGE_SHIFT);
+        float x = getf(obj + 0x68), shift = nfsu1_hud_shift(x);
+        if (shift != 0.0f)
+            setf(obj + 0x68, x + shift);
     }
     ecx = obj;
     sub_0014B510_gen();
@@ -515,13 +512,8 @@ void sub_000F8B80(void)
                 lo = x < lo ? x : lo;
                 hi = x > hi ? x : hi;
             }
-        if (node == head && count) {
-            float mid = (lo + hi) / 2.0f;
-            if (mid < SCREEN_LEFT_ZONE)
-                s_shift = -EDGE_SHIFT;
-            else if (mid > SCREEN_RIGHT_ZONE)
-                s_shift = EDGE_SHIFT;
-        }
+        if (node == head && count)
+            s_shift = nfsu1_hud_shift((lo + hi) / 2.0f);
     }
     ecx = obj;
     sub_000F8B80_gen();
@@ -627,7 +619,7 @@ void sub_000C2A70(void)
 {
     uint32_t screen = ecx;
     sub_000C2A70_gen();
-    for (int i = 0; i < nfsu1_row_count(); i++) {
+    for (int i = 0; i < NFSU1_ROWS; i++) {
         uint32_t n = FIRST_ROW + i, a[3];
         a[0] = n; a[1] = 1; a[2] = 0;
         ecx = screen;
@@ -667,7 +659,7 @@ recomp_func_t recomp_lookup_manual(uint32_t va)
 {
     static const recomp_func_t handlers[MAX_ROWS] = { row_input_0, row_input_1, row_input_2, row_input_3, row_input_4 };
     uint32_t i = va - DUMMY_RETURN;
-    return i < (uint32_t)nfsu1_row_count() ? handlers[i] : (recomp_func_t)0;
+    return i < (uint32_t)NFSU1_ROWS ? handlers[i] : (recomp_func_t)0;
 }
 
 /* Car reflections off: the six environment-map views (ids 10..15 at 0x2C5F20 + id * 0x60, enabled by the byte

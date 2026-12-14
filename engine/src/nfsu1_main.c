@@ -14,10 +14,14 @@
 
 #include <SDL.h>
 #include <xbox/xboxrecomp.h>
+#if defined(NFSU2_METAL)
 #include "nv2a_metal/nv2a_metal.h"
-
+#endif
 #if defined(NFSU2_VULKAN)
-void nv2a_vk_install(void);
+#include "nv2a_vk/nv2a_vk.h"
+#endif
+#if !defined(NFSU2_METAL) && !defined(NFSU2_VULKAN)
+#include "nv2a_gl/nv2a_gl.h"
 #endif
 int nfsu2_apple_metal(void);                        /* apple_main.c */
 
@@ -156,8 +160,10 @@ static void install_renderer(void)
         nv2a_vk_install();
 #elif defined(NFSU2_VULKAN)
     nv2a_vk_install();
-#else
+#elif defined(NFSU2_METAL)
     nv2a_mtl_install();
+#else
+    nv2a_gl_install();
 #endif
 }
 

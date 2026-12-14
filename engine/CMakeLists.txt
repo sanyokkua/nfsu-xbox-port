@@ -52,6 +52,7 @@ file(GLOB RECOMP_GEN_SOURCES CONFIGURE_DEPENDS "${NFSU2_GEN_DIR}/*.c")
 set(GAME_SOURCES
     src/nfsu1_main.c
     src/nfsu1_host.c
+    src/nfsu1_logic.c
     src/nfsu1_options_game.c
     src/nfsu1_hooks.c
 )
@@ -123,6 +124,15 @@ if(APPLE)
     find_package(SDL2 REQUIRED)
     target_link_libraries(nfsu1_key_test PRIVATE SDL2::SDL2)
     add_test(NAME nfsu1_key COMMAND nfsu1_key_test)
+    # The game files' own logic: save scan, timer watchdog, HUD rule, and the options rows' file and steps.
+    add_executable(nfsu1_logic_test tests/nfsu1_logic_test.c src/nfsu1_logic.c)
+    target_include_directories(nfsu1_logic_test PRIVATE src)
+    target_link_libraries(nfsu1_logic_test PRIVATE m)
+    add_test(NAME nfsu1_logic COMMAND nfsu1_logic_test)
+    add_executable(nfsu1_options_test tests/nfsu1_options_test.c)
+    target_include_directories(nfsu1_options_test PRIVATE src)
+    target_link_libraries(nfsu1_options_test PRIVATE m)
+    add_test(NAME nfsu1_options COMMAND nfsu1_options_test)
 endif()
 
 # Movies: VP6 decoded by FFmpeg instead of the lifted On2 decoder
