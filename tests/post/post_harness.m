@@ -181,22 +181,9 @@ static float lin(float z, float n, float f) { return n / fmaxf(1.0f - z * (1.0f 
 static float dat(const float *d, int W, int H, int x, int y)
 { x = x < 0 ? 0 : x >= W ? W - 1 : x; y = y < 0 ? 0 : y >= H ? H - 1 : y; return d[(size_t)y * W + x]; }
 
-static int test_scene(const uint8_t *bgra, int W, int H, int ao, float bloomv, int debug, int use_depth_ref)
+/* A depth plane written by a pass that outputs dz per pixel. */
+static int write_depth(id<MTLTexture> depth, const float *dz, int W, int H)
 {
-    char name[96]; (void)use_depth_ref;
-    setenv("NFSU2_AO", ao ? "1" : "0", 1);
-    snprintf(name, sizeof name, "%.2f", bloomv); setenv("NFSU2_BLOOM", name, 1);
-    setenv("NFSU2_POST_DEBUG", debug ? "1" : "0", 1);
-    nv2a_post_reload(); nv2a_post_flip(NULL);
-    s_scene.fade_in = 1.0f;
-
-    id<MTLTexture> scene = h_make(MTLPixelFormatBGRA8Unorm, W, H, MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead);
-    id<MTLTexture> depth = h_make(MTLPixelFormatDepth32Float_Stencil8, W, H, MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead);
-    [scene replaceRegion:MTLRegionMake2D(0, 0, W, H) mipmapLevel:0 withBytes:bgra bytesPerRow:W * 4];
-    float *dz = malloc((size_t)W * H * 4);
-    for (int y = 0; y < H; y++) for (int x = 0; x < W; x++) dz[(size_t)y * W + x] = depth_of(x, y, W, H);
-    /* depth plane written by a pass that outputs the same expression per pixel */
-    {
         NSString *src = @"#include <metal_stdlib>\nusing namespace metal;\nstruct VO{float4 p [[position]];};"
         "vertex VO v(uint i [[vertex_id]]){float2 q=float2((i&1)?1.0:0.0,(i&2)?1.0:0.0);VO o;o.p=float4(q.x*2-1,1-q.y*2,0,1);return o;}"
         "struct FO{float4 c [[color(0)]]; float d [[depth(any)]];};"
@@ -225,7 +212,24 @@ static int test_scene(const uint8_t *bgra, int W, int H, int ao, float bloomv, i
         [e drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
         [e endEncoding];
         finish();
-    }
+    return 1;
+}
+
+static int test_scene(const uint8_t *bgra, int W, int H, int ao, float bloomv, int debug, int use_depth_ref)
+{
+    char name[96]; (void)use_depth_ref;
+    setenv("NFSU2_AO", ao ? "1" : "0", 1);
+    snprintf(name, sizeof name, "%.2f", bloomv); setenv("NFSU2_BLOOM", name, 1);
+    setenv("NFSU2_POST_DEBUG", debug ? "1" : "0", 1);
+    nv2a_post_reload(); nv2a_post_flip(NULL);
+    s_scene.fade_in = 1.0f;
+
+    id<MTLTexture> scene = h_make(MTLPixelFormatBGRA8Unorm, W, H, MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead);
+    id<MTLTexture> depth = h_make(MTLPixelFormatDepth32Float_Stencil8, W, H, MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead);
+    [scene replaceRegion:MTLRegionMake2D(0, 0, W, H) mipmapLevel:0 withBytes:bgra bytesPerRow:W * 4];
+    float *dz = malloc((size_t)W * H * 4);
+    for (int y = 0; y < H; y++) for (int x = 0; x < W; x++) dz[(size_t)y * W + x] = depth_of(x, y, W, H);
+    if (!write_depth(depth, dz, W, H)) return 0;
     uint32_t gen = 0;
     NvPostSurf s = { NULL, scene, (uint32_t)W, (uint32_t)H, &gen };
     NvPostDepth d = { depth, (uint32_t)W, (uint32_t)H };
@@ -356,11 +360,250 @@ static int test_sizes(void)
     return ok;
 }
 
+/* No scene effect wanted: the work textures are freed at the next flip, and no draw builds scene structs. */
+static int test_work_freed(void)
+{
+    int had = s_work.copy != nil && s_work.glow_a != nil, active_on, ok;
+    setenv("NFSU2_AO", "1", 1); setenv("NFSU2_BLOOM", "0.35", 1);
+    nv2a_post_reload(); nv2a_post_flip(NULL);
+    active_on = nv2a_post_scene_active();
+    setenv("NFSU2_AO", "0", 1); setenv("NFSU2_BLOOM", "0", 1);
+    nv2a_post_reload(); nv2a_post_flip(NULL);
+    ok = had && active_on && !nv2a_post_scene_active() && !s_work.copy && !s_work.occ_raw && !s_work.occ_soft
+         && !s_work.glow_a && !s_work.glow_b;
+    printf("%-34s %s\n", "work textures freed, active flag", ok ? "PASS" : "FAIL");
+    return ok;
+}
+
+/* ---- the old post shaders against the new ones, on the same input ----
+ * The old shader source is not in the tree: run.sh writes it from git history to a scratch file and passes the path.
+ * It is read here only as test input: the string literals of one function are joined into the MSL source. */
+static NSString *old_msl(const char *path)
+{
+    FILE *f = fopen(path, "rb");
+    long n;
+    char *t;
+    NSMutableString *out = [NSMutableString string];
+    if (!f) return nil;
+    fseek(f, 0, SEEK_END); n = ftell(f); rewind(f);
+    t = malloc(n + 1); n = (long)fread(t, 1, n, f); t[n] = 0; fclose(f);
+    char *p = strstr(t, "post_msl(void)");
+    if (!p || !(p = strstr(p, "return"))) { free(t); return nil; }
+    for (p += 6; *p && *p != ';'; p++) {
+        if (p[0] == '/' && p[1] == '*') { p = strstr(p, "*/"); if (!p) break; p++; continue; }
+        if (*p != '"') continue;
+        for (p++; *p && *p != '"'; p++) {
+            char c = *p;
+            if (c == '\\' && p[1]) { p++; c = *p == 'n' ? '\n' : *p == 't' ? '\t' : *p; }
+            [out appendFormat:@"%c", c];
+        }
+    }
+    free(t);
+    return out.length ? out : nil;
+}
+
+static struct { id<MTLRenderPipelineState> present, fxaa, ao, aoblur, bright, blur, comp; } O;
+
+static int old_init(const char *path)
+{
+    NSString *src = old_msl(path);
+    NSError *err = nil;
+    id<MTLLibrary> lib = src ? [dev newLibraryWithSource:src options:s_host.copts error:&err] : nil;
+    const struct { const char *fs; MTLPixelFormat fmt; id<MTLRenderPipelineState> __strong *out; } P[] = {
+        { "present_fs", MTLPixelFormatBGRA8Unorm, &O.present }, { "fxaa_fs", MTLPixelFormatBGRA8Unorm, &O.fxaa },
+        { "ao_fs", MTLPixelFormatR8Unorm, &O.ao }, { "aoblur_fs", MTLPixelFormatR8Unorm, &O.aoblur },
+        { "bright_fs", MTLPixelFormatRGBA16Float, &O.bright }, { "blur_fs", MTLPixelFormatRGBA16Float, &O.blur },
+        { "comp_fs", MTLPixelFormatBGRA8Unorm, &O.comp } };
+    if (!lib) { printf("old shaders: %s\n", err ? err.localizedDescription.UTF8String : "source not found"); return 0; }
+    for (size_t i = 0; i < sizeof P / sizeof P[0]; i++) {
+        MTLRenderPipelineDescriptor *d = [MTLRenderPipelineDescriptor new];
+        d.vertexFunction = [lib newFunctionWithName:@"post_vs"];
+        d.fragmentFunction = [lib newFunctionWithName:@(P[i].fs)];
+        d.colorAttachments[0].pixelFormat = P[i].fmt;
+        if (!(*P[i].out = [dev newRenderPipelineStateWithDescriptor:d error:&err])) {
+            printf("old pipeline %s: %s\n", P[i].fs, err.localizedDescription.UTF8String);
+            return 0;
+        }
+    }
+    return 1;
+}
+
+/* One full-screen pass of the old chain into dst. */
+static void old_pass(id<MTLTexture> dst, id<MTLRenderPipelineState> pipe, id<MTLTexture> t0, id<MTLTexture> t1,
+                     id<MTLTexture> t2, const void *b0, size_t n0, const void *b1, size_t n1, int clear)
+{
+    MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
+    float uv[4] = { 0, 0, 1, 1 };
+    id<MTLTexture> t[3] = { t0, t1, t2 };
+    rp.colorAttachments[0].texture = dst;
+    rp.colorAttachments[0].loadAction = clear ? MTLLoadActionClear : MTLLoadActionDontCare;
+    rp.colorAttachments[0].clearColor = MTLClearColorMake(clear == 2 ? 0 : 1, clear == 2 ? 0 : 1, clear == 2 ? 0 : 1, 1);
+    rp.colorAttachments[0].storeAction = MTLStoreActionStore;
+    id<MTLRenderCommandEncoder> e = [cb renderCommandEncoderWithDescriptor:rp];
+    if (pipe) {
+        [e setRenderPipelineState:pipe];
+        [e setVertexBytes:uv length:sizeof uv atIndex:0];
+        for (int i = 0; i < 3; i++) if (t[i]) [e setFragmentTexture:t[i] atIndex:i];
+        [e setFragmentSamplerState:s_host.linear atIndex:0];
+        if (b0) [e setFragmentBytes:b0 length:n0 atIndex:0];
+        if (b1) [e setFragmentBytes:b1 length:n1 atIndex:1];
+        [e drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
+    }
+    [e endEncoding];
+}
+
+/* The old present pass over the same source as test_present: bytes of dst, BGRA. */
+static int test_old_present(const uint8_t *bgra, int W, int H, const char *gamma, int fxaa)
+{
+    id<MTLTexture> src = h_make(MTLPixelFormatBGRA8Unorm, W, H, MTLTextureUsageShaderRead);
+    id<MTLTexture> a = h_make(MTLPixelFormatBGRA8Unorm, W, H, MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead);
+    id<MTLTexture> b = h_make(MTLPixelFormatBGRA8Unorm, W, H, MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead);
+    uint8_t *got = malloc((size_t)W * H * 4), *old = malloc((size_t)W * H * 4);
+    float G[4]; char name[96];
+    setenv("NFSU2_GAMMA", gamma, 1); nv2a_post_reload(); nv2a_post_flip(NULL);
+    memcpy(G, s_cfg.curve, sizeof G);
+    nv2a_vk_fxaa = fxaa;
+    [src replaceRegion:MTLRegionMake2D(0, 0, W, H) mipmapLevel:0 withBytes:bgra bytesPerRow:W * 4];
+    begin();
+    {   /* new */
+        MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
+        float uv[4] = {0, 0, 1, 1};
+        rp.colorAttachments[0].texture = a; rp.colorAttachments[0].loadAction = MTLLoadActionClear; rp.colorAttachments[0].storeAction = MTLStoreActionStore;
+        id<MTLRenderCommandEncoder> e = [cb renderCommandEncoderWithDescriptor:rp];
+        nv2a_post_bind_copy(e, 0);
+        [e setVertexBytes:uv length:sizeof uv atIndex:0];
+        [e setFragmentTexture:src atIndex:0]; [e setFragmentSamplerState:s_host.linear atIndex:0];
+        [e drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
+        [e endEncoding];
+    }
+    old_pass(b, fxaa ? O.fxaa : O.present, src, nil, nil, G, sizeof G, NULL, 0, 1);
+    finish();
+    [a getBytes:got bytesPerRow:W * 4 fromRegion:MTLRegionMake2D(0, 0, W, H) mipmapLevel:0];
+    [b getBytes:old bytesPerRow:W * 4 fromRegion:MTLRegionMake2D(0, 0, W, H) mipmapLevel:0];
+    snprintf(name, sizeof name, "old vs new present gamma=%s fxaa=%d", gamma, fxaa);
+    return cmp8(name, got, old, (size_t)W * H * 4, fxaa ? 0.05 : 0.0);
+}
+
+/* The old scene chain (its own source, its own passes) against run_scene_effects on the same scene and depth. */
+static int test_old_scene(const uint8_t *bgra, int W, int H, int ao, float bloomv, int debug)
+{
+    char name[96];
+    setenv("NFSU2_AO", ao ? "1" : "0", 1);
+    snprintf(name, sizeof name, "%.2f", bloomv); setenv("NFSU2_BLOOM", name, 1);
+    setenv("NFSU2_POST_DEBUG", debug ? "1" : "0", 1);
+    nv2a_post_reload(); nv2a_post_flip(NULL);
+    s_scene.fade_in = 1.0f;
+
+    id<MTLTexture> sceneN = h_make(MTLPixelFormatBGRA8Unorm, W, H, MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead);
+    id<MTLTexture> sceneO = h_make(MTLPixelFormatBGRA8Unorm, W, H, MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead);
+    id<MTLTexture> depth = h_make(MTLPixelFormatDepth32Float_Stencil8, W, H, MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead);
+    float *dz = malloc((size_t)W * H * 4);
+    for (int y = 0; y < H; y++) for (int x = 0; x < W; x++) dz[(size_t)y * W + x] = depth_of(x, y, W, H);
+    [sceneN replaceRegion:MTLRegionMake2D(0, 0, W, H) mipmapLevel:0 withBytes:bgra bytesPerRow:W * 4];
+    [sceneO replaceRegion:MTLRegionMake2D(0, 0, W, H) mipmapLevel:0 withBytes:bgra bytesPerRow:W * 4];
+    if (!write_depth(depth, dz, W, H)) return 0;
+
+    uint32_t gen = 0;
+    NvPostSurf s = { NULL, sceneN, (uint32_t)W, (uint32_t)H, &gen };
+    NvPostDepth d = { depth, (uint32_t)W, (uint32_t)H };
+    begin();
+    run_scene_effects(&s, &d);
+    finish();
+
+    /* the old chain: the same passes as the old run, parameters from the same settings */
+    struct { float near_, far_, w, h, strength, radius, debug, bloom, fade_m, k; } p = {
+        s_cfg.near_z, s_cfg.far_z, (float)W, (float)H, ao ? 0.9f : 0.0f, 1.0f, debug ? 1.0f : 0.0f, s_cfg.bloom, s_cfg.fade_far, 1.0f };
+    id<MTLTexture> src = h_make(MTLPixelFormatBGRA8Unorm, W, H, MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget);
+    id<MTLTexture> t_ao = h_make(MTLPixelFormatR8Unorm, W / 2, H / 2, MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget);
+    id<MTLTexture> t_ao2 = h_make(MTLPixelFormatR8Unorm, W / 2, H / 2, MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget);
+    id<MTLTexture> b0 = h_make(MTLPixelFormatRGBA16Float, W / 4, H / 4, MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget);
+    id<MTLTexture> b1 = h_make(MTLPixelFormatRGBA16Float, W / 4, H / 4, MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget);
+    begin();
+    [h_blit() copyFromTexture:sceneO toTexture:src];
+    h_end_blit();
+    if (ao) {
+        old_pass(t_ao, O.ao, depth, nil, nil, &p, sizeof p, NULL, 0, 0);
+        old_pass(t_ao2, O.aoblur, t_ao, depth, nil, &p, sizeof p, NULL, 0, 0);
+    } else {
+        old_pass(t_ao2, nil, nil, nil, nil, NULL, 0, NULL, 0, 1);
+    }
+    if (p.bloom > 0) {
+        float r[4] = { 4.0f / W, 4.0f / H, 0, 0 };
+        old_pass(b0, O.bright, src, nil, nil, NULL, 0, r, sizeof r, 0);
+        for (int k = 1; k <= 2; k++) {
+            float hh[4] = { (float)k / (W / 4), 0, 0, 0 }, vv[4] = { 0, (float)k / (H / 4), 0, 0 };
+            old_pass(b1, O.blur, b0, nil, nil, NULL, 0, hh, sizeof hh, 0);
+            old_pass(b0, O.blur, b1, nil, nil, NULL, 0, vv, sizeof vv, 0);
+        }
+    } else {
+        old_pass(b0, nil, nil, nil, nil, NULL, 0, NULL, 0, 2);
+    }
+    old_pass(sceneO, O.comp, src, t_ao2, b0, &p, sizeof p, NULL, 0, 0);
+    finish();
+
+    uint8_t *got = malloc((size_t)W * H * 4), *old = malloc((size_t)W * H * 4);
+    [sceneN getBytes:got bytesPerRow:W * 4 fromRegion:MTLRegionMake2D(0, 0, W, H) mipmapLevel:0];
+    [sceneO getBytes:old bytesPerRow:W * 4 fromRegion:MTLRegionMake2D(0, 0, W, H) mipmapLevel:0];
+    snprintf(name, sizeof name, "old vs new scene ao=%d bloom=%.2f dbg=%d", ao, bloomv, debug);
+    return cmp8(name, got, old, (size_t)W * H * 4, 0.1);
+}
+
+/* ---- a library that does not compile: the effects stay off, the present stays the plain copy ---- */
+static int test_broken_library(const uint8_t *bgra, int W, int H)
+{
+    id<MTLTexture> src = h_make(MTLPixelFormatBGRA8Unorm, W, H, MTLTextureUsageShaderRead);
+    id<MTLTexture> dst = h_make(MTLPixelFormatBGRA8Unorm, W, H, MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead);
+    uint8_t *got = malloc((size_t)W * H * 4);
+    int ok = 1;
+    NSError *err = nil;
+    MTLCompileOptions *bad = [MTLCompileOptions new];
+    bad.fastMathEnabled = NO;
+    bad.preprocessorMacros = @{ @"fragment": @"fragment garbage(" };      /* every fragment function becomes a syntax error */
+    NvPostHost host = { dev, bad, s_host.linear, h_make, h_nop, h_end_blit, h_blit, h_cmd };
+    memset(&s_pipe, 0, sizeof s_pipe);
+    setenv("NFSU2_GAMMA", "warm", 1); setenv("NFSU2_AO", "1", 1); setenv("NFSU2_BLOOM", "0.5", 1);
+    nv2a_vk_fxaa = 1;
+    nv2a_post_init(&host);                                  /* logs "post shaders: ..." */
+    ok &= !s_pipe.present_ok && !s_pipe.scene_ok && !s_pipe.grade && !s_pipe.edges;
+    ok &= !nv2a_post_fxaa_on() && !nv2a_post_scene_active();
+
+    /* plain copy pipeline of the renderer, standing in for the one the present sets before bind_copy */
+    NSString *csrc = @"#include <metal_stdlib>\nusing namespace metal;\nstruct O{float4 p [[position]]; float2 uv;};"
+        "vertex O cv(uint i [[vertex_id]], constant float4& r [[buffer(0)]]){float2 q=float2((i&1)?1.0:0.0,(i&2)?1.0:0.0);O o;"
+        "o.p=float4(q.x*2-1,1-q.y*2,0,1);o.uv=mix(r.xy,r.zw,q);return o;}"
+        "fragment float4 cf(O in [[stage_in]], texture2d<float> t [[texture(0)]], sampler s [[sampler(0)]]){return t.sample(s,in.uv);}";
+    id<MTLLibrary> lib = [dev newLibraryWithSource:csrc options:nil error:&err];
+    MTLRenderPipelineDescriptor *pd = [MTLRenderPipelineDescriptor new];
+    pd.vertexFunction = [lib newFunctionWithName:@"cv"]; pd.fragmentFunction = [lib newFunctionWithName:@"cf"];
+    pd.colorAttachments[0].pixelFormat = MTLPixelFormatBGRA8Unorm;
+    id<MTLRenderPipelineState> plain = [dev newRenderPipelineStateWithDescriptor:pd error:&err];
+    if (!plain) { printf("plain copy: %s\n", err.localizedDescription.UTF8String); return 0; }
+
+    [src replaceRegion:MTLRegionMake2D(0, 0, W, H) mipmapLevel:0 withBytes:bgra bytesPerRow:W * 4];
+    begin();
+    MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
+    float uv[4] = {0, 0, 1, 1};
+    rp.colorAttachments[0].texture = dst; rp.colorAttachments[0].loadAction = MTLLoadActionClear; rp.colorAttachments[0].storeAction = MTLStoreActionStore;
+    id<MTLRenderCommandEncoder> e = [cb renderCommandEncoderWithDescriptor:rp];
+    [e setRenderPipelineState:plain];
+    nv2a_post_bind_copy(e, 1);                              /* even forced FXAA must leave the plain copy set */
+    [e setVertexBytes:uv length:sizeof uv atIndex:0];
+    [e setFragmentTexture:src atIndex:0]; [e setFragmentSamplerState:s_host.linear atIndex:0];
+    [e drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
+    [e endEncoding];
+    finish();
+    [dst getBytes:got bytesPerRow:W * 4 fromRegion:MTLRegionMake2D(0, 0, W, H) mipmapLevel:0];
+    ok &= memcmp(got, bgra, (size_t)W * H * 4) == 0;
+    nv2a_post_flip(NULL);                                   /* a flip with nothing built must not crash */
+    printf("%-34s %s\n", "broken library: effects off, plain copy", ok ? "PASS" : "FAIL");
+    return ok;
+}
+
 int main(int argc, char **argv)
 {
     int W, H, ok = 1;
     @autoreleasepool {
-        if (argc < 2) { fprintf(stderr, "usage: post_harness <plain dump .bmp>\n"); return 2; }
+        if (argc < 2) { fprintf(stderr, "usage: post_harness <plain dump .bmp> [old post source]\n"); return 2; }
         uint8_t *bmp = load_bmp(argv[1], &W, &H);
         if (!bmp) { fprintf(stderr, "cannot read %s\n", argv[1]); return 2; }
         /* a 2048 x 1024 window, rows and columns multiples of 8 */
@@ -385,6 +628,21 @@ int main(int argc, char **argv)
         ok &= test_scene(crop, w, h, 1, 0.35f, 1, 0);
         ok &= test_scene(crop, w, h, 0, 1.0f, 0, 0);
         ok &= test_sizes();
+        ok &= test_work_freed();
+        if (argc > 2 && old_init(argv[2])) {
+            ok &= test_old_present(crop, w, h, "modern", 0);
+            ok &= test_old_present(crop, w, h, "warm", 0);
+            ok &= test_old_present(crop, w, h, "original", 1);
+            ok &= test_old_present(crop, w, h, "warm", 1);
+            ok &= test_old_scene(crop, w, h, 0, 0.35f, 0);
+            ok &= test_old_scene(crop, w, h, 1, 0.35f, 0);
+            ok &= test_old_scene(crop, w, h, 1, 0.0f, 0);
+            ok &= test_old_scene(crop, w, h, 1, 0.35f, 1);
+            ok &= test_old_scene(crop, w, h, 0, 1.0f, 0);
+        } else {
+            puts("old vs new shaders                 SKIPPED (no old source given)");
+        }
+        ok &= test_broken_library(crop, w, h);
     }
     puts(ok ? "ALL PASS" : "SOME FAILED");
     return ok ? 0 : 1;
