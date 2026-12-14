@@ -21,8 +21,8 @@ typedef struct {
     MTLCompileOptions *copts;
     id<MTLSamplerState> linear;                     /* bilinear, clamp to edge */
     id<MTLTexture> (*make_tex)(MTLPixelFormat fmt, uint32_t w, uint32_t h, MTLTextureUsage usage);
-    void (*end_pass)(void);                         /* close the open render pass */
-    void (*end_blit)(void);                         /* close the open blit pass */
+    void (*close_render)(void);                     /* finish the render encoder that is open, if any */
+    void (*close_blit)(void);                       /* finish the blit encoder that is open, if any */
     id<MTLBlitCommandEncoder> (*blit)(void);        /* the frame's blit encoder */
     id<MTLCommandBuffer> (*cmd)(void);              /* the frame's command buffer */
 } NvPostHost;
@@ -53,17 +53,20 @@ void nv2a_post_flip(const NvPostSurf *presented);                               
 int nv2a_post_fxaa_on(void);
 /* After the plain copy pipeline is set on e: swap in the gamma / FXAA one when due. */
 void nv2a_post_bind_copy(id<MTLRenderCommandEncoder> e, int force_fxaa);
-/* 16:10 crop: 1 and the uv columns u0..u1 when the picture is cut at the sides. */
-int nv2a_post_crop(double ww, double wh, double lw, double lh, uint32_t sw, uint32_t aa_sx,
+/* 16:10 crop of a pic_w x pic_h picture in a win_w x win_h drawable: returns 1 and
+ * the kept uv columns u0..u1 when the sides are cut, 0 when the whole width shows. */
+int nv2a_post_crop(double win_w, double win_h, double pic_w, double pic_h, uint32_t sw, uint32_t aa_sx,
                    double *u0, double *u1);
 void nv2a_post_fps_counter(id<MTLCommandBuffer> cb, id<MTLTexture> dst);
 
 /* ---- render scale and square pixels ---- */
 /* Stored size of a w x h surface at render scale `scale` (per-surface scale, square pixels, size limit). */
-void nv2a_post_surface_dims(uint32_t w, uint32_t h, double scale, uint32_t max_dim, uint32_t *pw, uint32_t *ph);
-double nv2a_post_scale_start(double drawable_h, uint32_t max_dim);
+void nv2a_post_surface_dims(uint32_t w, uint32_t h, double scale, uint32_t max_dim,
+                            uint32_t *out_w, uint32_t *out_h);
+/* The render scale at start-up, for a window view_px pixels high. */
+double nv2a_post_scale_start(double view_px, uint32_t max_dim);
 /* At every flip: 1 and *new_scale when the surfaces must be rebuilt. */
-int nv2a_post_scale_flip(double cur, double drawable_h, double *new_scale);
+int nv2a_post_scale_flip(double cur, double view_px, double *new_scale);
 
 /* ---- pacing: 0 free, 1 display sync, 2 display sync + minimum hold ---- */
 int nv2a_post_pace_mode(void);

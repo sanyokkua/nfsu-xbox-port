@@ -12,8 +12,8 @@
 
 volatile int nv2a_vk_scale_pct, nv2a_vk_fxaa = 1, nv2a_vk_aniso = 16, nv2a_vk_square = 1;
 volatile int nv2a_mtl_fps_overlay;
-volatile float nfsu2_hud_visible;
-volatile uint32_t nfsu2_movie_draws;
+volatile float recomp_hud_shown_fraction = 1.0f;
+volatile uint32_t recomp_movie_draw_count;
 int xbox_video_widescreen(void) { return 1; }
 void xbox_vblank_nudge(long long us) { (void)us; }
 long long xbox_vblank_period_us(void) { return 16667; }
@@ -222,7 +222,7 @@ static int test_scene(const uint8_t *bgra, int W, int H, int ao, float bloomv, i
     snprintf(name, sizeof name, "%.2f", bloomv); setenv("NFSU2_BLOOM", name, 1);
     setenv("NFSU2_POST_DEBUG", debug ? "1" : "0", 1);
     nv2a_post_reload(); nv2a_post_flip(NULL);
-    s_scene.fade_in = 1.0f;
+    s_detect.fade = 1.0f;
 
     id<MTLTexture> scene = h_make(MTLPixelFormatBGRA8Unorm, W, H, MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead);
     id<MTLTexture> depth = h_make(MTLPixelFormatDepth32Float_Stencil8, W, H, MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead);
@@ -234,7 +234,7 @@ static int test_scene(const uint8_t *bgra, int W, int H, int ao, float bloomv, i
     NvPostSurf s = { NULL, scene, (uint32_t)W, (uint32_t)H, &gen };
     NvPostDepth d = { depth, (uint32_t)W, (uint32_t)H };
     begin();
-    run_scene_effects(&s, &d);
+    apply_scene_effects(&s, &d);
     finish();
     uint8_t *got = malloc((size_t)W * H * 4);
     [scene getBytes:got bytesPerRow:W * 4 fromRegion:MTLRegionMake2D(0, 0, W, H) mipmapLevel:0];
@@ -347,8 +347,8 @@ static int test_sizes(void)
     int ok = 1;
     for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
         uint32_t pw, ph;
-        s_rs.square_seen = 1;
-        s_rs.square_applied = cases[i].square;
+        s_resize.square_known = 1;
+        s_resize.square_used = cases[i].square;
         nv2a_post_surface_dims(cases[i].w, cases[i].h, cases[i].k, 16384, &pw, &ph);
         if (pw != cases[i].pw || ph != cases[i].ph) {
             printf("size %ux%u at %gx square %d: got %ux%u, want %ux%u FAIL\n", cases[i].w, cases[i].h,
@@ -484,7 +484,7 @@ static int test_old_present(const uint8_t *bgra, int W, int H, const char *gamma
     return cmp8(name, got, old, (size_t)W * H * 4, fxaa ? 0.05 : 0.0);
 }
 
-/* The old scene chain (its own source, its own passes) against run_scene_effects on the same scene and depth. */
+/* The old scene chain (its own source, its own passes) against apply_scene_effects on the same scene and depth. */
 static int test_old_scene(const uint8_t *bgra, int W, int H, int ao, float bloomv, int debug)
 {
     char name[96];
@@ -492,7 +492,7 @@ static int test_old_scene(const uint8_t *bgra, int W, int H, int ao, float bloom
     snprintf(name, sizeof name, "%.2f", bloomv); setenv("NFSU2_BLOOM", name, 1);
     setenv("NFSU2_POST_DEBUG", debug ? "1" : "0", 1);
     nv2a_post_reload(); nv2a_post_flip(NULL);
-    s_scene.fade_in = 1.0f;
+    s_detect.fade = 1.0f;
 
     id<MTLTexture> sceneN = h_make(MTLPixelFormatBGRA8Unorm, W, H, MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead);
     id<MTLTexture> sceneO = h_make(MTLPixelFormatBGRA8Unorm, W, H, MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead);
@@ -507,7 +507,7 @@ static int test_old_scene(const uint8_t *bgra, int W, int H, int ao, float bloom
     NvPostSurf s = { NULL, sceneN, (uint32_t)W, (uint32_t)H, &gen };
     NvPostDepth d = { depth, (uint32_t)W, (uint32_t)H };
     begin();
-    run_scene_effects(&s, &d);
+    apply_scene_effects(&s, &d);
     finish();
 
     /* the old chain: the same passes as the old run, parameters from the same settings */

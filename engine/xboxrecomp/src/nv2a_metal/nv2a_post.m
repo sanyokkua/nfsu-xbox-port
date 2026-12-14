@@ -32,8 +32,8 @@
 /* Renderer and game owned values (weak definitions live in mtl_render.m). */
 extern volatile int nv2a_vk_scale_pct, nv2a_vk_fxaa, nv2a_vk_aniso, nv2a_vk_square;
 extern volatile int nv2a_mtl_fps_overlay;
-extern volatile float nfsu2_hud_visible;
-extern volatile uint32_t nfsu2_movie_draws;
+extern volatile float recomp_hud_shown_fraction;    /* written here: share of the HUD width left on screen */
+extern volatile uint32_t recomp_movie_draw_count;   /* read here: grows while a movie plays */
 extern int xbox_video_widescreen(void);
 extern long long xbox_vblank_period_us(void);
 extern long long xbox_vblank_next_us(void);
@@ -47,8 +47,9 @@ extern void xbox_vblank_nudge(long long us);
 
 #define MSL(...) #__VA_ARGS__
 
-/* All effect passes draw the renderer's 4-vertex strip over the viewport with a
- * uv rectangle (u0, v0, u1, v1) at vertex buffer 0; uv (0,0) is the top left. */
+/* Every effect pass draws the renderer's 4-vertex strip over the viewport. Vertex
+ * buffer 0 holds the uv rectangle (u0, v0, u1, v1); uv (0,0) is the top left.
+ * All passes sample through the host's bilinear clamp sampler at slot 0. */
 static const char *const kFxMsl =
 "#include <metal_stdlib>\nusing namespace metal;\n"
 MSL(
@@ -57,117 +58,119 @@ struct FxV { float4 pos [[position]]; float2 uv; };
 /* Per-run constants of the scene passes (FxParams in C). */
 struct FxParams {
     float4 view;        /* near, far, scene width, scene height (stored pixels) */
-    float4 occ;         /* strength, radius, fade distance, debug (1: show the occlusion term) */
+    float4 ambient;     /* strength, radius, fade distance, debug (1: show the occlusion term) */
     float4 mixing;      /* bloom amount, fade-in k, blur step x, blur step y (uv) */
 };
 
-vertex FxV fx_quad(uint vid [[vertex_id]], constant float4& rect [[buffer(0)]]) {
-    bool right = (vid & 1) != 0, bottom = (vid & 2) != 0;
+/* Strip corner n: bit 0 picks the right column, bit 1 the bottom row. */
+vertex FxV fx_quad(uint corner_id [[vertex_id]], constant float4& rect [[buffer(0)]]) {
+    bool2 far_side = bool2((corner_id & 1u) != 0u, (corner_id & 2u) != 0u);
     FxV o;
-    o.pos = float4(right ? 1.0 : -1.0, bottom ? -1.0 : 1.0, 0.0, 1.0);
-    o.uv = float2(right ? rect.z : rect.x, bottom ? rect.w : rect.y);
+    o.pos = float4(far_side.x ? 1.0 : -1.0, far_side.y ? -1.0 : 1.0, 0.0, 1.0);
+    o.uv = select(rect.xy, rect.zw, far_side);
     return o;
 }
 
 static float fx_luma(float3 c) { return dot(c, float3(0.299, 0.587, 0.114)); }
 
-/* G = (exponent, tint r, g, b); (1, 1, 1, 1) is the identity. */
+/* G = (exponent, tint r, g, b); (1, 1, 1, 1) leaves the colour alone. */
 static float3 fx_curve(float3 c, float4 G) {
-    if (G.x == 1.0 && all(G.yzw == 1.0))
-        return c;
-    return pow(max(c, 0.0), float3(G.x)) * G.yzw;
+    bool identity = G.x == 1.0 && all(G.yzw == 1.0);
+    return identity ? c : pow(max(c, 0.0), float3(G.x)) * G.yzw;
 }
 
 /* ---- present: gamma alone ---- */
 fragment float4 fx_grade(FxV in [[stage_in]], texture2d<float> src [[texture(0)]],
-                         sampler smp [[sampler(0)]], constant float4& G [[buffer(0)]]) {
-    float4 c = src.sample(smp, in.uv);
-    return float4(fx_curve(c.rgb, G), c.a);
+                         sampler filt [[sampler(0)]], constant float4& G [[buffer(0)]]) {
+    float4 texel_rgba = src.sample(filt, in.uv);
+    return float4(fx_curve(texel_rgba.rgb, G), texel_rgba.a);
 }
 
 /* ---- present: FXAA 3.11 (quality path) in the source's texels, then gamma ---- */
 fragment float4 fx_smooth_edges(FxV in [[stage_in]], texture2d<float> src [[texture(0)]],
-                                sampler smp [[sampler(0)]], constant float4& G [[buffer(0)]]) {
+                                sampler filt [[sampler(0)]], constant float4& G [[buffer(0)]]) {
     const float advance[7] = { 1.0, 1.0, 1.5, 2.0, 2.0, 4.0, 8.0 };
     float2 uv = in.uv;
     float2 texel = 1.0 / float2(src.get_width(), src.get_height());
-    float3 rgb = src.sample(smp, uv).rgb;
+    float3 rgb = src.sample(filt, uv).rgb;
     float mid = fx_luma(rgb);
-    /* x up, y down, z left, w right; then x up-left, y up-right, z down-left, w down-right */
-    float4 side = float4(fx_luma(src.sample(smp, uv, int2(0, -1)).rgb),
-                         fx_luma(src.sample(smp, uv, int2(0, 1)).rgb),
-                         fx_luma(src.sample(smp, uv, int2(-1, 0)).rgb),
-                         fx_luma(src.sample(smp, uv, int2(1, 0)).rgb));
+    /* side: x up, y down, z left, w right */
+    float4 side = float4(fx_luma(src.sample(filt, uv, int2(0, -1)).rgb),
+                         fx_luma(src.sample(filt, uv, int2(0, 1)).rgb),
+                         fx_luma(src.sample(filt, uv, int2(-1, 0)).rgb),
+                         fx_luma(src.sample(filt, uv, int2(1, 0)).rgb));
     float hi = max(mid, max(max(side.x, side.y), max(side.z, side.w)));
     float lo = min(mid, min(min(side.x, side.y), min(side.z, side.w)));
     float contrast = hi - lo;
-    if (contrast >= max(0.0312, 0.125 * hi)) {
-        float4 corner = float4(fx_luma(src.sample(smp, uv, int2(-1, -1)).rgb),
-                               fx_luma(src.sample(smp, uv, int2(1, -1)).rgb),
-                               fx_luma(src.sample(smp, uv, int2(-1, 1)).rgb),
-                               fx_luma(src.sample(smp, uv, int2(1, 1)).rgb));
-        float vert_pair = side.x + side.y, horz_pair = side.z + side.w;
-        float west = corner.x + corner.z, east = corner.y + corner.w;
-        float north = corner.x + corner.y, south = corner.z + corner.w;
-        float across_rows = abs(west - 2.0 * side.z) + 2.0 * abs(vert_pair - 2.0 * mid)
-                          + abs(east - 2.0 * side.w);
-        float across_cols = abs(north - 2.0 * side.x) + 2.0 * abs(horz_pair - 2.0 * mid)
-                          + abs(south - 2.0 * side.y);
-        bool horizontal = across_rows >= across_cols;
-        /* the two neighbours across the edge: before (up / left) and after (down / right) */
-        float before = horizontal ? side.x : side.z, after = horizontal ? side.y : side.w;
-        float rise_before = before - mid, rise_after = after - mid;
-        bool toward_before = abs(rise_before) >= abs(rise_after);
-        float limit = 0.25 * max(abs(rise_before), abs(rise_after));
-        float step = horizontal ? texel.y : texel.x;
-        float edge_luma = 0.5 * ((toward_before ? before : after) + mid);
-        if (toward_before)
-            step = -step;
-        float2 normal = horizontal ? float2(0.0, 1.0) : float2(1.0, 0.0);
-        float2 along = horizontal ? float2(texel.x, 0.0) : float2(0.0, texel.y);
-        float2 start = uv + normal * (step * 0.5);
+    if (contrast < max(0.0312, 0.125 * hi))
+        return float4(fx_curve(rgb, G), 1.0);          /* flat area: no edge to smooth */
 
-        /* walk both ways along the edge until its luma leaves the edge's average */
-        float2 back = start - along, fwd = start + along;
-        float back_d = 0.0, fwd_d = 0.0;
-        bool back_end = false, fwd_end = false;
-        for (int i = 0; i < 7 && !(back_end && fwd_end); i++) {
-            if (!back_end) {
-                back_d = fx_luma(src.sample(smp, back).rgb) - edge_luma;
-                back_end = abs(back_d) >= limit;
-            }
-            if (!fwd_end) {
-                fwd_d = fx_luma(src.sample(smp, fwd).rgb) - edge_luma;
-                fwd_end = abs(fwd_d) >= limit;
-            }
-            if (!back_end) back -= along * advance[i];
-            if (!fwd_end) fwd += along * advance[i];
+    /* corner: x up-left, y up-right, z down-left, w down-right */
+    float4 corner = float4(fx_luma(src.sample(filt, uv, int2(-1, -1)).rgb),
+                           fx_luma(src.sample(filt, uv, int2(1, -1)).rgb),
+                           fx_luma(src.sample(filt, uv, int2(-1, 1)).rgb),
+                           fx_luma(src.sample(filt, uv, int2(1, 1)).rgb));
+    float vert_pair = side.x + side.y, horz_pair = side.z + side.w;
+    float west = corner.x + corner.z, east = corner.y + corner.w;
+    float north = corner.x + corner.y, south = corner.z + corner.w;
+    float across_rows = abs(west - 2.0 * side.z) + 2.0 * abs(vert_pair - 2.0 * mid)
+                      + abs(east - 2.0 * side.w);
+    float across_cols = abs(north - 2.0 * side.x) + 2.0 * abs(horz_pair - 2.0 * mid)
+                      + abs(south - 2.0 * side.y);
+    bool horizontal = across_rows >= across_cols;
+    /* the two neighbours across the edge: before (up / left) and after (down / right) */
+    float before = horizontal ? side.x : side.z, after = horizontal ? side.y : side.w;
+    float rise_before = before - mid, rise_after = after - mid;
+    bool toward_before = abs(rise_before) >= abs(rise_after);
+    float limit = 0.25 * max(abs(rise_before), abs(rise_after));
+    float step = horizontal ? texel.y : texel.x;
+    float edge_luma = 0.5 * ((toward_before ? before : after) + mid);
+    if (toward_before)
+        step = -step;
+    float2 normal = horizontal ? float2(0.0, 1.0) : float2(1.0, 0.0);
+    float2 along = horizontal ? float2(texel.x, 0.0) : float2(0.0, texel.y);
+    float2 start = uv + normal * (step * 0.5);
+
+    /* walk both ways along the edge until its luma leaves the edge's average */
+    float2 back = start - along, fwd = start + along;
+    float back_d = 0.0, fwd_d = 0.0;
+    bool back_end = false, fwd_end = false;
+    for (int i = 0; i < 7 && !(back_end && fwd_end); i++) {
+        if (!back_end) {
+            back_d = fx_luma(src.sample(filt, back).rgb) - edge_luma;
+            back_end = abs(back_d) >= limit;
         }
-        float dist_back = horizontal ? uv.x - back.x : uv.y - back.y;
-        float dist_fwd = horizontal ? fwd.x - uv.x : fwd.y - uv.y;
-        bool back_nearer = dist_back < dist_fwd;
-        float end_delta = back_nearer ? back_d : fwd_d;
-        float span_shift = 0.5 - min(dist_back, dist_fwd) / (dist_back + dist_fwd);
-        if ((end_delta < 0.0) == (mid < edge_luma))
-            span_shift = 0.0;
-
-        float neighbourhood = (2.0 * (vert_pair + horz_pair) + west + east) / 12.0;
-        float blend = saturate(abs(neighbourhood - mid) / contrast);
-        float smooth_blend = (3.0 - 2.0 * blend) * blend * blend;
-        float shift = max(span_shift, smooth_blend * smooth_blend * 0.75);
-        rgb = src.sample(smp, uv + normal * (shift * step)).rgb;
+        if (!fwd_end) {
+            fwd_d = fx_luma(src.sample(filt, fwd).rgb) - edge_luma;
+            fwd_end = abs(fwd_d) >= limit;
+        }
+        if (!back_end) back -= along * advance[i];
+        if (!fwd_end) fwd += along * advance[i];
     }
-    return float4(fx_curve(rgb, G), 1.0);
+    float dist_back = horizontal ? uv.x - back.x : uv.y - back.y;
+    float dist_fwd = horizontal ? fwd.x - uv.x : fwd.y - uv.y;
+    bool back_nearer = dist_back < dist_fwd;
+    float end_delta = back_nearer ? back_d : fwd_d;
+    float span_shift = 0.5 - min(dist_back, dist_fwd) / (dist_back + dist_fwd);
+    if ((end_delta < 0.0) == (mid < edge_luma))
+        span_shift = 0.0;
+
+    float neighbourhood = (2.0 * (vert_pair + horz_pair) + west + east) / 12.0;
+    float blend = saturate(abs(neighbourhood - mid) / contrast);
+    float smooth_blend = (3.0 - 2.0 * blend) * blend * blend;
+    float shift = max(span_shift, smooth_blend * smooth_blend * 0.75);
+    float3 moved = src.sample(filt, uv + normal * (shift * step)).rgb;
+    return float4(fx_curve(moved, G), 1.0);
 }
 
-/* ---- bloom: bright parts at quarter size ---- */
+/* ---- bloom: bright parts at quarter size, four taps two full-size pixels away ---- */
 fragment float4 fx_glow_pick(FxV in [[stage_in]], texture2d<float> src [[texture(0)]],
-                             sampler smp [[sampler(0)]], constant FxParams& P [[buffer(0)]]) {
-    float2 reach = 2.0 / P.view.zw;                 /* two full-size pixels */
+                             sampler filt [[sampler(0)]], constant FxParams& P [[buffer(0)]]) {
+    float2 reach = 2.0 / P.view.zw;
     float3 sum = float3(0.0);
-    for (int i = 0; i < 4; i++) {
-        float2 dir = float2((i & 1) != 0 ? 1.0 : -1.0, (i & 2) != 0 ? 1.0 : -1.0);
-        float3 c = src.sample(smp, in.uv + dir * reach).rgb;
+    for (int tap = 0; tap < 4; tap++) {
+        float2 dir = float2((tap & 1) != 0 ? 1.0 : -1.0, (tap & 2) != 0 ? 1.0 : -1.0);
+        float3 c = src.sample(filt, in.uv + dir * reach).rgb;
         float top = max(c.r, max(c.g, c.b)), bottom = min(c.r, min(c.g, c.b));
         float chroma = top > 0.0 ? (top - bottom) / top : 0.0;
         float knee = 0.78 + (0.6 - 0.78) * chroma;   /* saturated colours start glowing earlier */
@@ -176,17 +179,17 @@ fragment float4 fx_glow_pick(FxV in [[stage_in]], texture2d<float> src [[texture
     return float4(sum * 0.25, 1.0);
 }
 
-/* ---- bloom: one direction of the 9-tap Gaussian ---- */
+/* ---- bloom: one direction (P.mixing.zw) of the 9-tap Gaussian ---- */
 fragment float4 fx_glow_spread(FxV in [[stage_in]], texture2d<float> src [[texture(0)]],
-                               sampler smp [[sampler(0)]], constant FxParams& P [[buffer(0)]]) {
-    const float wt[5] = { 0.227027, 0.1945946, 0.1216216, 0.054054, 0.016216 };
+                               sampler filt [[sampler(0)]], constant FxParams& P [[buffer(0)]]) {
+    const float gauss[5] = { 0.227027, 0.1945946, 0.1216216, 0.054054, 0.016216 };
     float2 stride = P.mixing.zw;
-    float3 acc = src.sample(smp, in.uv).rgb * wt[0];
-    for (int i = 1; i < 5; i++) {
-        float2 o = stride * float(i);
-        acc += (src.sample(smp, in.uv + o).rgb + src.sample(smp, in.uv - o).rgb) * wt[i];
+    float3 total = src.sample(filt, in.uv).rgb * gauss[0];
+    for (int k = 1; k < 5; k++) {
+        float2 off = stride * float(k);
+        total += (src.sample(filt, in.uv + off).rgb + src.sample(filt, in.uv - off).rgb) * gauss[k];
     }
-    return float4(acc, 1.0);
+    return float4(total, 1.0);
 }
 
 /* ---- ambient occlusion ---- */
@@ -194,7 +197,7 @@ static float fx_depth_at(depth2d<float, access::read> d, int2 p) {
     int2 last = int2(d.get_width(), d.get_height()) - 1;
     return d.read(uint2(clamp(p, int2(0), last)));
 }
-/* stored depth (D3D perspective, 0..1) -> distance, P.view.xy = near, far */
+/* stored depth (D3D perspective, 0..1) -> distance; nf = near, far */
 static float fx_distance(depth2d<float, access::read> d, int2 p, float2 nf) {
     return nf.x / max(1.0 - fx_depth_at(d, p) * (1.0 - nf.x / nf.y), 1e-6);
 }
@@ -213,7 +216,7 @@ fragment float fx_occlusion(FxV in [[stage_in]], depth2d<float, access::read> de
     float2 back = float2(z - fx_distance(dep, c - int2(1, 0), nf), z - fx_distance(dep, c - int2(0, 1), nf));
     float2 fwd = float2(fx_distance(dep, c + int2(1, 0), nf) - z, fx_distance(dep, c + int2(0, 1), nf) - z);
     float2 slope = select(fwd, back, abs(back) < abs(fwd));   /* the flatter side */
-    float radius = P.occ.y, fade_far = P.occ.z;
+    float radius = P.ambient.y, fade_far = P.ambient.z;
     float reach = clamp(radius * full.y / z, 3.0, 0.06 * full.y);
     if (z > fade_far)
         return 1.0;
@@ -227,39 +230,39 @@ fragment float fx_occlusion(FxV in [[stage_in]], depth2d<float, access::read> de
         hidden += (behind >= bias ? 1.0 : 0.0) * saturate(1.0 - (behind - bias) / falloff);
     }
     float fade = 1.0 - smoothstep(0.5 * fade_far, fade_far, z);
-    return saturate(1.0 - P.occ.x * fade * hidden / 12.0);
+    return saturate(1.0 - P.ambient.x * fade * hidden / 12.0);
 }
 
 /* 4x4 average of the raw term, weighted by depth likeness (keeps edges) */
 fragment float fx_occlusion_smooth(FxV in [[stage_in]], depth2d<float, access::read> dep [[texture(0)]],
                                    texture2d<float, access::read> raw [[texture(1)]],
                                    constant FxParams& P [[buffer(0)]]) {
-    int2 h = int2(in.pos.xy);
+    int2 here = int2(in.pos.xy);
     int2 last = int2(raw.get_width(), raw.get_height()) - 1;
-    float z0 = fx_distance(dep, 2 * h + 1, P.view.xy);
-    float tol = 0.05 * z0 + 0.1, sum = 0.0, wsum = 0.0;
-    for (int j = -2; j < 2; j++)
-        for (int i = -2; i < 2; i++) {
-            int2 q = clamp(h + int2(i, j), int2(0), last);
-            float w = saturate(1.0 - abs(fx_distance(dep, 2 * q + 1, P.view.xy) - z0) / tol);
-            sum += raw.read(uint2(q)).r * w;
-            wsum += w;
+    float centre_z = fx_distance(dep, 2 * here + 1, P.view.xy);
+    float tolerance = 0.05 * centre_z + 0.1, weighted = 0.0, weight_total = 0.0;
+    for (int dy = -2; dy < 2; dy++)
+        for (int dx = -2; dx < 2; dx++) {
+            int2 at = clamp(here + int2(dx, dy), int2(0), last);
+            float likeness = saturate(1.0 - abs(fx_distance(dep, 2 * at + 1, P.view.xy) - centre_z) / tolerance);
+            weighted += raw.read(uint2(at)).r * likeness;
+            weight_total += likeness;
         }
-    return wsum > 0.0 ? sum / wsum : 1.0;
+    return weight_total > 0.0 ? weighted / weight_total : 1.0;
 }
 
 /* ---- composite into the scene surface ---- */
 fragment float4 fx_merge(FxV in [[stage_in]], texture2d<float> scene [[texture(0)]],
-                         texture2d<float> occ [[texture(1)]], texture2d<float> glow [[texture(2)]],
-                         sampler smp [[sampler(0)]], constant FxParams& P [[buffer(0)]]) {
-    float4 c = scene.sample(smp, in.uv);
-    float v = occ.sample(smp, in.uv).r;
-    if (P.occ.w > 0.5)
-        return float4(v, v, v, c.a);
+                         texture2d<float> ambient_map [[texture(1)]], texture2d<float> glow [[texture(2)]],
+                         sampler filt [[sampler(0)]], constant FxParams& P [[buffer(0)]]) {
+    float4 base = scene.sample(filt, in.uv);
+    float term = ambient_map.sample(filt, in.uv).r;
+    if (P.ambient.w > 0.5)
+        return float4(term, term, term, base.a);          /* debug view: the occlusion term */
     float k = P.mixing.y;
-    float lit = smoothstep(0.55, 0.9, fx_luma(c.rgb));   /* lit and emissive pixels stay as they are */
-    float shade = 1.0 + (v - 1.0) * k * (1.0 - lit);
-    return float4(c.rgb * shade + glow.sample(smp, in.uv).rgb * P.mixing.x * k, c.a);
+    float lit = smoothstep(0.55, 0.9, fx_luma(base.rgb));   /* lit and emissive pixels stay as they are */
+    float shade = 1.0 + (term - 1.0) * k * (1.0 - lit);
+    return float4(base.rgb * shade + glow.sample(filt, in.uv).rgb * P.mixing.x * k, base.a);
 }
 );
 
@@ -267,12 +270,12 @@ fragment float4 fx_merge(FxV in [[stage_in]], texture2d<float> scene [[texture(0
 static const char *const kCounterMsl =
 "#include <metal_stdlib>\nusing namespace metal;\n"
 MSL(
-/* ---- FPS counter: solid rectangles in drawable pixels ---- */
+/* ---- FPS counter: solid rectangles (x, y, w, h) in drawable pixels; buffer 1 = drawable size ---- */
 struct SolidOut { float4 pos [[position]]; };
-vertex SolidOut solid_vs(uint vid [[vertex_id]], constant float4& r [[buffer(0)]],
+vertex SolidOut solid_vs(uint corner_id [[vertex_id]], constant float4& r [[buffer(0)]],
                          constant float2& vp [[buffer(1)]]) {
-    float2 q = float2((vid & 1) != 0 ? 1.0 : 0.0, (vid & 2) != 0 ? 1.0 : 0.0);
-    float2 px = r.xy + q * r.zw;
+    float2 unit = float2((corner_id & 1u) != 0u ? 1.0 : 0.0, (corner_id & 2u) != 0u ? 1.0 : 0.0);
+    float2 px = r.xy + unit * r.zw;
     SolidOut o;
     o.pos = float4(px.x / vp.x * 2.0 - 1.0, 1.0 - px.y / vp.y * 2.0, 0.0, 1.0);
     return o;
@@ -286,7 +289,7 @@ fragment float4 solid_fs(SolidOut in [[stage_in]], constant float4& col [[buffer
  * State
  * ====================================================================== */
 
-typedef struct { float view[4], occ[4], mixing[4]; } FxParams;   /* FxParams in kFxMsl */
+typedef struct { float view[4], ambient[4], mixing[4]; } FxParams;   /* FxParams in kFxMsl */
 
 static NvPostHost s_host;
 static int s_inited;
@@ -310,23 +313,24 @@ static struct {
     float near_z, far_z, fade_far;
 } s_cfg = { 1, { 1, 1, 1, 1 }, 0, 0, 0.35f, 0.5f, 10000.0f, 60.0f };
 
-/* Scene detection (one run a frame, on the main 3D surface) and the fade-in. */
+/* The surface that depth-tested draws voted for as this frame's 3D scene. */
 typedef struct {
-    int set;
+    int valid;
     NvPostSurf surf;
     NvPostDepth depth;
-    uint32_t draws;
-} SceneCandidate;
+    uint32_t votes;
+} SceneVote;
 
+/* Scene detection (one run a frame, on the main 3D surface) and the fade-in. */
 static struct {
-    SceneCandidate cand;
-    int ran;                            /* this frame */
-    int live;                           /* ran recently: the lower threshold applies */
-    uint32_t quiet;                     /* frames without a run while live */
-    float fade_in;                      /* k: 0 -> 1 in 20 frames */
-    uint32_t presented_w;               /* stored width presented at the previous flip */
-    uint32_t flips, runs;
-} s_scene;
+    SceneVote vote;
+    int done;                           /* the effects ran this frame */
+    int warm;                           /* they ran recently: fewer votes are enough */
+    uint32_t idle_flips;                /* flips without a run while warm */
+    float fade;                         /* k: 0 -> 1 in 20 frames */
+    uint32_t last_shown_w;              /* stored width of the surface presented at the previous flip */
+    uint32_t flip_count, run_count;     /* for the 600-frame log line */
+} s_detect;
 
 /* Work textures, made again only when the scene size changes. */
 static struct {
@@ -348,34 +352,44 @@ static void env_float(const char *name, float *v)
         *v = (float)strtod(e, NULL);
 }
 
+static int env_is_one(const char *name)
+{
+    const char *e = getenv(name);
+    return e && e[0] == '1';
+}
+
 static void load_settings(void)
 {
-    const char *gamma = getenv("NFSU2_GAMMA"), *ao = getenv("NFSU2_AO"), *bloom = getenv("NFSU2_BLOOM");
-    const char *dbg = getenv("NFSU2_POST_DEBUG");
-    static const float curves[3][4] = {
-        { 1.0f, 1.0f, 1.0f, 1.0f },                 /* original */
-        { 2.2f / 2.5f, 1.0f, 1.0f, 1.0f },          /* modern: brighter */
-        { 2.5f / 2.2f, 1.0f, 0.97f, 0.90f },        /* warm */
+    static const struct { const char *name; float curve[4]; } looks[] = {
+        { "original", { 1.0f, 1.0f, 1.0f, 1.0f } },
+        { "modern", { 2.2f / 2.5f, 1.0f, 1.0f, 1.0f } },        /* brighter */
+        { "warm", { 2.5f / 2.2f, 1.0f, 0.97f, 0.90f } },
     };
-    int pick = !gamma ? 0 : !strcmp(gamma, "modern") ? 1 : !strcmp(gamma, "warm") ? 2 : 0;
-    float b = bloom ? (float)strtod(bloom, NULL) : 0.35f;
+    const char *gamma_env = getenv("NFSU2_GAMMA"), *bloom_env = getenv("NFSU2_BLOOM");
+    float amount = bloom_env ? (float)strtod(bloom_env, NULL) : 0.35f;
+    size_t look = 0;                    /* unset or unknown: original */
 
+    for (size_t i = 1; gamma_env && i < sizeof looks / sizeof looks[0]; i++)
+        if (!strcmp(gamma_env, looks[i].name))
+            look = i;
     s_cfg.stale = 0;
-    memcpy(s_cfg.curve, curves[pick], sizeof s_cfg.curve);
-    s_cfg.occlusion = ao && ao[0] == '1';
-    s_cfg.bloom = b < 0.0f ? 0.0f : b > 1.0f ? 1.0f : b;
-    s_cfg.debug = dbg && dbg[0] == '1';
+    memcpy(s_cfg.curve, looks[look].curve, sizeof s_cfg.curve);
+    s_cfg.occlusion = env_is_one("NFSU2_AO");
+    s_cfg.bloom = amount < 0.0f ? 0.0f : amount > 1.0f ? 1.0f : amount;
+    s_cfg.debug = env_is_one("NFSU2_POST_DEBUG");
     env_float("NFSU2_AO_NEAR", &s_cfg.near_z);
     env_float("NFSU2_AO_FAR", &s_cfg.far_z);
     env_float("NFSU2_AO_FADE", &s_cfg.fade_far);
-    fprintf(stderr, "[post] gamma %s, ambient occlusion %s, bloom %.2f%s\n",
-            s_cfg.curve[0] == 1.0f ? "original" : s_cfg.curve[0] < 1.0f ? "modern" : "warm",
+    fprintf(stderr, "[post] gamma %s, ambient occlusion %s, bloom %.2f%s\n", looks[look].name,
             s_cfg.occlusion ? "on" : "off", s_cfg.bloom, s_cfg.debug ? " (debug: occlusion only)" : "");
 }
 
 static int curve_is_identity(void)
 {
-    return s_cfg.curve[0] == 1.0f && s_cfg.curve[1] == 1.0f && s_cfg.curve[2] == 1.0f && s_cfg.curve[3] == 1.0f;
+    for (int i = 0; i < 4; i++)
+        if (s_cfg.curve[i] != 1.0f)
+            return 0;
+    return 1;
 }
 
 static int scene_effects_wanted(void) { return s_cfg.occlusion || s_cfg.bloom > 0.0f; }
@@ -426,8 +440,8 @@ void nv2a_post_init(const NvPostHost *h)
     s_pipe.present_ok = s_pipe.grade && s_pipe.edges;
     s_pipe.glow_pick = build_pipe(lib, "bright", "fx_quad", "fx_glow_pick", MTLPixelFormatRGBA16Float);
     s_pipe.glow_spread = build_pipe(lib, "blur", "fx_quad", "fx_glow_spread", MTLPixelFormatRGBA16Float);
-    s_pipe.occlusion = build_pipe(lib, "ao", "fx_quad", "fx_occlusion", MTLPixelFormatR8Unorm);
-    s_pipe.occlusion_smooth = build_pipe(lib, "ao blur", "fx_quad", "fx_occlusion_smooth", MTLPixelFormatR8Unorm);
+    s_pipe.occlusion = build_pipe(lib, "occlusion", "fx_quad", "fx_occlusion", MTLPixelFormatR8Unorm);
+    s_pipe.occlusion_smooth = build_pipe(lib, "occlusion blur", "fx_quad", "fx_occlusion_smooth", MTLPixelFormatR8Unorm);
     s_pipe.merge = build_pipe(lib, "composite", "fx_quad", "fx_merge", MTLPixelFormatBGRA8Unorm);
     s_pipe.scene_ok = s_pipe.glow_pick && s_pipe.glow_spread && s_pipe.occlusion && s_pipe.occlusion_smooth
                       && s_pipe.merge;
@@ -474,33 +488,40 @@ static int sides_cut_wanted(void)
     return want;
 }
 
-int nv2a_post_crop(double ww, double wh, double lw, double lh, uint32_t sw, uint32_t aa_sx,
+/* One log line per new drawable size, for the first eight sizes. */
+static void note_drawable(double win_w, double win_h)
+{
+    static double seen_w, seen_h;
+    static int lines_left = 8;
+    if (lines_left == 0 || (win_w == seen_w && win_h == seen_h))
+        return;
+    lines_left--;
+    seen_w = win_w;
+    seen_h = win_h;
+    fprintf(stderr, "[metal] drawable %.0fx%.0f (%.3f)\n", win_w, win_h, win_w / win_h);
+}
+
+int nv2a_post_crop(double win_w, double win_h, double pic_w, double pic_h, uint32_t sw, uint32_t aa_sx,
                    double *u0, double *u1)
 {
-    static uint32_t movie_mark;
-    static double logged_w, logged_h;
-    static int logged;
-    double screen = ww / wh, picture = lw / lh;
-    int movie = nfsu2_movie_draws != movie_mark;
-    int known_layout = (sw == 640 && aa_sx <= 1) || (sw == 1280 && aa_sx == 2 && !movie);
+    static uint32_t movie_count_before;
+    uint32_t movie_now = recomp_movie_draw_count;
+    int movie_playing = movie_now != movie_count_before;
+    double win_aspect = win_w / win_h, pic_aspect = pic_w / pic_h, kept;
+    /* only the layouts whose HUD is known to sit inside the kept columns */
+    int layout_ok = (sw == 640 && aa_sx <= 1) || (sw == 1280 && aa_sx == 2 && !movie_playing);
+    int narrower = win_aspect < pic_aspect - 0.01;
 
-    movie_mark = nfsu2_movie_draws;
-    if (logged < 8 && (ww != logged_w || wh != logged_h)) {
-        logged++;
-        logged_w = ww;
-        logged_h = wh;
-        fprintf(stderr, "[metal] drawable %.0fx%.0f (%.3f)\n", ww, wh, screen);
-    }
-    if (!sides_cut_wanted() || !(screen < picture - 0.01) || !known_layout) {
-        nfsu2_hud_visible = 1.0f;
+    movie_count_before = movie_now;
+    note_drawable(win_w, win_h);
+    if (!(sides_cut_wanted() && narrower && layout_ok)) {
+        recomp_hud_shown_fraction = 1.0f;
         return 0;
     }
-    {
-        double shown = screen / picture;   /* the part of the width that fits */
-        nfsu2_hud_visible = (float)shown;
-        *u0 = 0.5 - shown / 2.0;
-        *u1 = 0.5 + shown / 2.0;
-    }
+    kept = win_aspect / pic_aspect;     /* the part of the width that fits */
+    recomp_hud_shown_fraction = (float)kept;
+    *u0 = 0.5 - kept / 2.0;
+    *u1 = 0.5 + kept / 2.0;
     return 1;
 }
 
@@ -508,105 +529,111 @@ int nv2a_post_crop(double ww, double wh, double lw, double lh, uint32_t sw, uint
  * Scene effects
  * ====================================================================== */
 
+/* The work texture `have` if it already is w x h (0 counts as 1), else a new one. */
 static id<MTLTexture> work_tex(id<MTLTexture> have, MTLPixelFormat f, uint32_t w, uint32_t h)
 {
-    w = w ? w : 1;
-    h = h ? h : 1;
-    if (have && have.width == w && have.height == h)
+    uint32_t want_w = w > 0 ? w : 1, want_h = h > 0 ? h : 1;
+    if (have && have.width == want_w && have.height == want_h)
         return have;
-    return s_host.make_tex(f, w, h, MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget);
+    return s_host.make_tex(f, want_w, want_h, MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget);
 }
 
-static id<MTLRenderCommandEncoder> open_target(id<MTLTexture> dst, int clear, const double rgba[4])
+/* One render pass into dst on the frame's command buffer. With `pipe`: one
+ * full-target strip, inputs t0..t2 (nil = unused) at texture slots 0..2, P at
+ * fragment buffer 0. Without: dst is only cleared to `fill`. */
+static void encode_pass(id<MTLTexture> dst, id<MTLRenderPipelineState> pipe, const FxParams *P,
+                        id<MTLTexture> t0, id<MTLTexture> t1, id<MTLTexture> t2, const double *fill)
 {
-    MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
-    rp.colorAttachments[0].texture = dst;
-    rp.colorAttachments[0].loadAction = clear ? MTLLoadActionClear : MTLLoadActionDontCare;
-    if (clear)
-        rp.colorAttachments[0].clearColor = MTLClearColorMake(rgba[0], rgba[1], rgba[2], rgba[3]);
-    rp.colorAttachments[0].storeAction = MTLStoreActionStore;
-    return [s_host.cmd() renderCommandEncoderWithDescriptor:rp];
+    static const float whole_target[4] = { 0, 0, 1, 1 };
+    MTLRenderPassDescriptor *desc = [MTLRenderPassDescriptor renderPassDescriptor];
+    MTLRenderPassColorAttachmentDescriptor *target = desc.colorAttachments[0];
+    id<MTLRenderCommandEncoder> enc;
+
+    target.texture = dst;
+    target.storeAction = MTLStoreActionStore;
+    if (fill) {
+        target.loadAction = MTLLoadActionClear;
+        target.clearColor = MTLClearColorMake(fill[0], fill[1], fill[2], fill[3]);
+    } else {
+        target.loadAction = MTLLoadActionDontCare;    /* every pixel is drawn */
+    }
+    enc = [s_host.cmd() renderCommandEncoderWithDescriptor:desc];
+    if (pipe) {
+        [enc setRenderPipelineState:pipe];
+        [enc setVertexBytes:whole_target length:sizeof whole_target atIndex:0];
+        [enc setFragmentBytes:P length:sizeof *P atIndex:0];
+        [enc setFragmentSamplerState:s_host.linear atIndex:0];
+        if (t0) [enc setFragmentTexture:t0 atIndex:0];
+        if (t1) [enc setFragmentTexture:t1 atIndex:1];
+        if (t2) [enc setFragmentTexture:t2 atIndex:2];
+        [enc drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
+    }
+    [enc endEncoding];
 }
 
-static void fill_target(id<MTLTexture> dst, const double rgba[4])
+/* (Re)make the work textures for a w x h scene; 0 when one could not be made. */
+static int work_textures_for(uint32_t w, uint32_t h, uint32_t glow_w, uint32_t glow_h)
 {
-    [open_target(dst, 1, rgba) endEncoding];
-}
-
-/* One full-screen pass of pipe into dst, reading inputs[0..n) at texture slots 0..n). */
-static void fx_pass(id<MTLRenderPipelineState> pipe, id<MTLTexture> dst, const FxParams *P, int n,
-                    id<MTLTexture> a, id<MTLTexture> b, id<MTLTexture> c)
-{
-    static const float whole[4] = { 0, 0, 1, 1 };
-    id<MTLRenderCommandEncoder> e = open_target(dst, 0, NULL);
-    id<MTLTexture> inputs[3] = { a, b, c };
-    [e setRenderPipelineState:pipe];
-    [e setVertexBytes:whole length:sizeof whole atIndex:0];
-    [e setFragmentBytes:P length:sizeof *P atIndex:0];
-    [e setFragmentSamplerState:s_host.linear atIndex:0];
-    for (int i = 0; i < n; i++)
-        [e setFragmentTexture:inputs[i] atIndex:i];
-    [e drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
-    [e endEncoding];
-}
-
-/* Bloom and ambient occlusion on the scene surface, in place:
- * copy -> AO (2 passes or a clear) -> bloom (bright + 4 blur passes, or a clear) -> composite. */
-static void run_scene_effects(const NvPostSurf *s, const NvPostDepth *d)
-{
-    static const double white[4] = { 1, 1, 1, 1 }, black[4] = { 0, 0, 0, 1 };
-    uint32_t w = s->w, h = s->h;
-    uint32_t qw = w / 4 ? w / 4 : 1, qh = h / 4 ? h / 4 : 1;
-    int with_ao = s_cfg.occlusion && d && d->tex && d->w == w && d->h == h;
-    FxParams P = {
-        { s_cfg.near_z, s_cfg.far_z, (float)w, (float)h },
-        { with_ao ? 0.9f : 0.0f, 1.0f, s_cfg.fade_far, s_cfg.debug ? 1.0f : 0.0f },
-        { s_cfg.bloom, s_scene.fade_in, 0.0f, 0.0f },
-    };
-    id<MTLBlitCommandEncoder> bl;
-
     s_work.copy = work_tex(s_work.copy, MTLPixelFormatBGRA8Unorm, w, h);
     s_work.occ_raw = work_tex(s_work.occ_raw, MTLPixelFormatR8Unorm, w / 2, h / 2);
     s_work.occ_soft = work_tex(s_work.occ_soft, MTLPixelFormatR8Unorm, w / 2, h / 2);
-    s_work.glow_a = work_tex(s_work.glow_a, MTLPixelFormatRGBA16Float, qw, qh);
-    s_work.glow_b = work_tex(s_work.glow_b, MTLPixelFormatRGBA16Float, qw, qh);
-    if (!s_work.copy || !s_work.occ_raw || !s_work.occ_soft || !s_work.glow_a || !s_work.glow_b) {
+    s_work.glow_a = work_tex(s_work.glow_a, MTLPixelFormatRGBA16Float, glow_w, glow_h);
+    s_work.glow_b = work_tex(s_work.glow_b, MTLPixelFormatRGBA16Float, glow_w, glow_h);
+    return s_work.copy && s_work.occ_raw && s_work.occ_soft && s_work.glow_a && s_work.glow_b;
+}
+
+/* Bloom and ambient occlusion on the scene surface, in place, in this order:
+ * copy the scene; occlusion (raw + smoothed, or the smoothed one cleared to
+ * white); bloom (bright pick, then across / down blur at 1 and 2 texel steps,
+ * or glow_a cleared to black); composite back into the scene. */
+static void apply_scene_effects(const NvPostSurf *s, const NvPostDepth *d)
+{
+    static const double no_shade[4] = { 1, 1, 1, 1 }, no_glow[4] = { 0, 0, 0, 1 };
+    const uint32_t w = s->w, h = s->h;
+    const uint32_t glow_w = w >= 4 ? w / 4 : 1, glow_h = h >= 4 ? h / 4 : 1;
+    const int shade_on = s_cfg.occlusion && d && d->tex && d->w == w && d->h == h;
+    FxParams P = {
+        .view = { s_cfg.near_z, s_cfg.far_z, (float)w, (float)h },
+        .ambient = { shade_on ? 0.9f : 0.0f, 1.0f, s_cfg.fade_far, s_cfg.debug ? 1.0f : 0.0f },
+        .mixing = { s_cfg.bloom, s_detect.fade, 0.0f, 0.0f },
+    };
+
+    if (!work_textures_for(w, h, glow_w, glow_h)) {
         PLOG("post textures: allocation failed, effects off\n");
         s_pipe.scene_ok = 0;
         return;
     }
 
-    s_host.end_pass();
-    s_host.end_blit();
-    bl = s_host.blit();
-    [bl copyFromTexture:s->tex toTexture:s_work.copy];
-    s_host.end_blit();
+    s_host.close_render();
+    s_host.close_blit();
+    [s_host.blit() copyFromTexture:s->tex toTexture:s_work.copy];
+    s_host.close_blit();
 
-    if (with_ao) {
-        fx_pass(s_pipe.occlusion, s_work.occ_raw, &P, 1, d->tex, nil, nil);
-        fx_pass(s_pipe.occlusion_smooth, s_work.occ_soft, &P, 2, d->tex, s_work.occ_raw, nil);
+    if (shade_on) {
+        encode_pass(s_work.occ_raw, s_pipe.occlusion, &P, d->tex, nil, nil, NULL);
+        encode_pass(s_work.occ_soft, s_pipe.occlusion_smooth, &P, d->tex, s_work.occ_raw, nil, NULL);
     } else {
-        fill_target(s_work.occ_soft, white);
+        encode_pass(s_work.occ_soft, nil, NULL, nil, nil, nil, no_shade);
     }
 
     if (s_cfg.bloom > 0.0f) {
-        fx_pass(s_pipe.glow_pick, s_work.glow_a, &P, 1, s_work.copy, nil, nil);
-        for (int reach = 1; reach <= 2; reach++) {        /* a -> b across, b -> a down; twice */
-            P.mixing[2] = (float)reach / (float)qw;
+        encode_pass(s_work.glow_a, s_pipe.glow_pick, &P, s_work.copy, nil, nil, NULL);
+        for (int texels = 1; texels <= 2; texels++) {
+            P.mixing[2] = (float)texels / (float)glow_w;          /* across: a -> b */
             P.mixing[3] = 0.0f;
-            fx_pass(s_pipe.glow_spread, s_work.glow_b, &P, 1, s_work.glow_a, nil, nil);
-            P.mixing[2] = 0.0f;
-            P.mixing[3] = (float)reach / (float)qh;
-            fx_pass(s_pipe.glow_spread, s_work.glow_a, &P, 1, s_work.glow_b, nil, nil);
+            encode_pass(s_work.glow_b, s_pipe.glow_spread, &P, s_work.glow_a, nil, nil, NULL);
+            P.mixing[2] = 0.0f;                                   /* down: b -> a */
+            P.mixing[3] = (float)texels / (float)glow_h;
+            encode_pass(s_work.glow_a, s_pipe.glow_spread, &P, s_work.glow_b, nil, nil, NULL);
         }
         P.mixing[2] = P.mixing[3] = 0.0f;
     } else {
-        fill_target(s_work.glow_a, black);
+        encode_pass(s_work.glow_a, nil, NULL, nil, nil, nil, no_glow);
     }
 
-    fx_pass(s_pipe.merge, s->tex, &P, 3, s_work.copy, s_work.occ_soft, s_work.glow_a);
+    encode_pass(s->tex, s_pipe.merge, &P, s_work.copy, s_work.occ_soft, s_work.glow_a, NULL);
     (*s->gen)++;                        /* copies made from the surface refresh */
-    s_scene.runs++;
+    s_detect.run_count++;
 }
 
 /* Per draw, before its pass. A depth-tested draw votes for its surface as the
@@ -615,35 +642,41 @@ static void run_scene_effects(const NvPostSurf *s, const NvPostDepth *d)
  * HUD, and the effects run on the scene just before it. */
 int nv2a_post_scene_active(void)
 {
-    return s_inited && s_pipe.scene_ok && !s_scene.ran && scene_effects_wanted();
+    return s_inited && s_pipe.scene_ok && !s_detect.done && scene_effects_wanted();
+}
+
+static void cast_vote(SceneVote *v, const NvPostSurf *s, const NvPostDepth *d)
+{
+    if (v->valid && v->surf.key == s->key) {
+        v->votes++;                     /* the same surface again: refresh its view */
+    } else if (v->votes < 150 && (uint64_t)s->w * 10 >= (uint64_t)s_detect.last_shown_w * 9) {
+        v->valid = 1;                   /* a new candidate takes over */
+        v->votes = 1;
+    } else {
+        return;
+    }
+    v->surf = *s;
+    v->depth = *d;
 }
 
 void nv2a_post_scene_draw(const NvPostSurf *s, const NvPostDepth *d, const uint32_t *regs)
 {
-    SceneCandidate *c = &s_scene.cand;
+    SceneVote *v = &s_detect.vote;
+    const int depth_tested = d && d->tex && regs[0x30C / 4] != 0;     /* SET_DEPTH_TEST_ENABLE */
     if (!nv2a_post_scene_active())
         return;
-    if (d && d->tex && regs[0x30C / 4]) {              /* SET_DEPTH_TEST_ENABLE */
-        if (c->set && c->surf.key == s->key) {
-            c->draws++;
-            c->surf = *s;
-            c->depth = *d;
-        } else if (c->draws < 150 && (uint64_t)s->w * 10 >= (uint64_t)s_scene.presented_w * 9) {
-            c->set = 1;
-            c->surf = *s;
-            c->depth = *d;
-            c->draws = 1;
-        }
+    if (depth_tested) {
+        cast_vote(v, s, d);
         return;
     }
-    if (!c->set || c->draws < (s_scene.live ? 60u : 150u))
+    if (!v->valid || v->votes < (s_detect.warm ? 60u : 150u))
         return;
-    if (!s_scene.live) {
-        s_scene.live = 1;
-        s_scene.fade_in = 0.0f;
+    if (!s_detect.warm) {
+        s_detect.warm = 1;
+        s_detect.fade = 0.0f;
     }
-    run_scene_effects(&c->surf, &c->depth);
-    s_scene.ran = 1;
+    apply_scene_effects(&v->surf, &v->depth);
+    s_detect.done = 1;
 }
 
 void nv2a_post_flip(const NvPostSurf *presented)
@@ -654,19 +687,22 @@ void nv2a_post_flip(const NvPostSurf *presented)
         load_settings();
     if (!scene_effects_wanted())
         s_work.copy = s_work.occ_raw = s_work.occ_soft = s_work.glow_a = s_work.glow_b = nil;   /* free them */
-    if (++s_scene.flips % 600 == 0 && scene_effects_wanted()) {
-        fprintf(stderr, "[post] scene effects ran in %u of the last 600 frames\n", s_scene.runs);
-        s_scene.runs = 0;
+    s_detect.flip_count++;
+    if (s_detect.flip_count % 600 == 0 && scene_effects_wanted()) {
+        fprintf(stderr, "[post] scene effects ran in %u of the last 600 frames\n", s_detect.run_count);
+        s_detect.run_count = 0;
     }
-    s_scene.presented_w = presented ? presented->w : 0;
-    if (s_scene.ran) {
-        s_scene.fade_in = fminf(1.0f, s_scene.fade_in + 0.05f);
-        s_scene.quiet = 0;
-    } else if (s_scene.live && ++s_scene.quiet > 30) {
-        s_scene.live = 0;
+    s_detect.last_shown_w = presented ? presented->w : 0;
+    if (s_detect.done) {
+        s_detect.fade = fminf(1.0f, s_detect.fade + 0.05f);
+        s_detect.idle_flips = 0;
+    } else if (s_detect.warm) {
+        s_detect.idle_flips++;
+        if (s_detect.idle_flips > 30)
+            s_detect.warm = 0;
     }
-    s_scene.cand = (SceneCandidate){ 0 };
-    s_scene.ran = 0;
+    s_detect.vote = (SceneVote){ 0 };
+    s_detect.done = 0;
 }
 
 /* ======================================================================
@@ -701,59 +737,71 @@ static void counter_number(id<MTLRenderCommandEncoder> e, unsigned v, float x, f
     }
 }
 
-/* Measured at every present, shown or not: frames and the worst interval over windows of >= 1 s. */
+/* Measured at every present, drawn or not: frames per second and the longest
+ * frame interval, both over windows of at least one second. */
 static struct {
-    double last, window_start, worst_ms;
-    unsigned frames, shown_fps, shown_worst;
-    int forced;                         /* NFSU2_FPS_COUNTER=1 */
-} s_counter = { .forced = -1 };
+    double prev_t, window_t0, window_peak_ms;
+    unsigned window_frames;
+    unsigned rate_out, peak_out;        /* the last finished window, as drawn */
+    int forced;                         /* NFSU2_FPS_COUNTER=1; -1 not read yet */
+} s_fps = { .forced = -1 };
+
+static void fps_measure(double now)
+{
+    if (s_fps.forced < 0) {
+        const char *e = getenv("NFSU2_FPS_COUNTER");
+        s_fps.forced = e && e[0] == '1';
+        s_fps.window_t0 = now;
+    }
+    if (s_fps.prev_t > 0.0) {
+        double interval_ms = (now - s_fps.prev_t) * 1000.0;
+        s_fps.window_peak_ms = fmax(s_fps.window_peak_ms, interval_ms);
+        s_fps.window_frames++;
+    }
+    s_fps.prev_t = now;
+    if (now - s_fps.window_t0 < 1.0)
+        return;
+    s_fps.rate_out = (unsigned)lround(s_fps.window_frames / (now - s_fps.window_t0));
+    s_fps.peak_out = (unsigned)lround(s_fps.window_peak_ms);
+    s_fps.window_frames = 0;
+    s_fps.window_peak_ms = 0.0;
+    s_fps.window_t0 = now;
+}
 
 void nv2a_post_fps_counter(id<MTLCommandBuffer> cb, id<MTLTexture> dst)
 {
-    double now = CACurrentMediaTime();
-    if (s_counter.forced < 0) {
-        const char *e = getenv("NFSU2_FPS_COUNTER");
-        s_counter.forced = e && e[0] == '1';
-        s_counter.window_start = now;
-    }
-    if (s_counter.last > 0.0) {
-        double ms = (now - s_counter.last) * 1000.0;
-        if (ms > s_counter.worst_ms)
-            s_counter.worst_ms = ms;
-        s_counter.frames++;
-    }
-    s_counter.last = now;
-    if (now - s_counter.window_start >= 1.0) {
-        s_counter.shown_fps = (unsigned)lround(s_counter.frames / (now - s_counter.window_start));
-        s_counter.shown_worst = (unsigned)lround(s_counter.worst_ms);
-        s_counter.frames = 0;
-        s_counter.worst_ms = 0.0;
-        s_counter.window_start = now;
-    }
-    if (!(nv2a_mtl_fps_overlay || s_counter.forced) || !s_pipe.solid || !cb || !dst)
+    static const float panel[4] = { 0.0f, 0.0f, 0.0f, 0.6f }, white[4] = { 1.0f, 1.0f, 1.0f, 1.0f };
+    static const float good[4] = { 0.2f, 1.0f, 0.3f, 1.0f }, fair[4] = { 1.0f, 0.8f, 0.2f, 1.0f },
+                       poor[4] = { 1.0f, 0.25f, 0.2f, 1.0f };
+    MTLRenderPassDescriptor *desc;
+    id<MTLRenderCommandEncoder> enc;
+    float height, cell, margin, size[2];
+    unsigned rate;
+
+    fps_measure(CACurrentMediaTime());
+    if (!(nv2a_mtl_fps_overlay || s_fps.forced) || !s_pipe.solid || !cb || !dst)
         return;
-    {
-        MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
-        id<MTLRenderCommandEncoder> e;
-        float H = (float)dst.height, c = fmaxf(2.0f, floorf(H / 120.0f)), o = floorf(0.03f * H);
-        float vp[2] = { (float)dst.width, H };
-        static const float back[4] = { 0.0f, 0.0f, 0.0f, 0.6f }, white[4] = { 1.0f, 1.0f, 1.0f, 1.0f };
-        static const float good[4] = { 0.2f, 1.0f, 0.3f, 1.0f }, fair[4] = { 1.0f, 0.8f, 0.2f, 1.0f },
-                           poor[4] = { 1.0f, 0.25f, 0.2f, 1.0f };
-        unsigned fps = s_counter.shown_fps;
-        s_host.end_pass();
-        s_host.end_blit();
-        rp.colorAttachments[0].texture = dst;
-        rp.colorAttachments[0].loadAction = MTLLoadActionLoad;
-        rp.colorAttachments[0].storeAction = MTLStoreActionStore;
-        e = [cb renderCommandEncoderWithDescriptor:rp];
-        [e setRenderPipelineState:s_pipe.solid];
-        [e setVertexBytes:vp length:sizeof vp atIndex:1];
-        counter_rect(e, o - c, o - c, 15 * c, 15 * c, back);
-        counter_number(e, fps, o, o, c, fps >= 58 ? good : fps >= 45 ? fair : poor);
-        counter_number(e, s_counter.shown_worst, o, o + 7 * c, c, white);
-        [e endEncoding];
-    }
+
+    height = (float)dst.height;
+    cell = fmaxf(2.0f, floorf(height / 120.0f));       /* one digit pixel */
+    margin = floorf(0.03f * height);
+    size[0] = (float)dst.width;
+    size[1] = height;
+    rate = s_fps.rate_out;
+
+    s_host.close_render();
+    s_host.close_blit();
+    desc = [MTLRenderPassDescriptor renderPassDescriptor];
+    desc.colorAttachments[0].texture = dst;
+    desc.colorAttachments[0].loadAction = MTLLoadActionLoad;
+    desc.colorAttachments[0].storeAction = MTLStoreActionStore;
+    enc = [cb renderCommandEncoderWithDescriptor:desc];
+    [enc setRenderPipelineState:s_pipe.solid];
+    [enc setVertexBytes:size length:sizeof size atIndex:1];
+    counter_rect(enc, margin - cell, margin - cell, 15 * cell, 15 * cell, panel);
+    counter_number(enc, rate, margin, margin, cell, rate >= 58 ? good : rate >= 45 ? fair : poor);
+    counter_number(enc, s_fps.peak_out, margin, margin + 7 * cell, cell, white);
+    [enc endEncoding];
 }
 
 /* ======================================================================
@@ -761,14 +809,14 @@ void nv2a_post_fps_counter(id<MTLCommandBuffer> cb, id<MTLTexture> dst)
  * ====================================================================== */
 
 static struct {
-    int follow_drawable;                /* no Options value and no RECOMP_GL_SCALE: scale by window height */
-    int square_seen, square_applied;    /* nv2a_vk_square as applied by the last surface rebuild */
-} s_rs;
+    int follow_window;                  /* no Options value and no RECOMP_GL_SCALE: scale by window height */
+    int square_known, square_used;      /* nv2a_vk_square as applied by the last surface rebuild */
+} s_resize;
 
-/* 480 title lines -> the drawable's height, 1x..4x. */
-static double scale_for_height(double drawable_h)
+/* 480 title lines -> the window's height in pixels, 1x..4x. */
+static double scale_for_height(double view_px)
 {
-    double k = drawable_h / 480.0;
+    double k = view_px / 480.0;
     return k < 1.0 ? 1.0 : k > 4.0 ? 4.0 : k;
 }
 
@@ -783,11 +831,11 @@ static int square_pixels(void)
     }
     if (widescreen < 0)
         widescreen = xbox_video_widescreen() != 0;
-    if (!s_rs.square_seen) {
-        s_rs.square_seen = 1;
-        s_rs.square_applied = nv2a_vk_square != 0;
+    if (!s_resize.square_known) {
+        s_resize.square_known = 1;
+        s_resize.square_used = nv2a_vk_square != 0;
     }
-    return allowed && s_rs.square_applied && widescreen;
+    return allowed && s_resize.square_used && widescreen;
 }
 
 /* The render scale of one surface. 320x240 targets (the blur ring) render at
@@ -817,38 +865,44 @@ static double scale_of_surface(uint32_t w, uint32_t h, double render)
     return render;
 }
 
-void nv2a_post_surface_dims(uint32_t w, uint32_t h, double scale, uint32_t max_dim,
-                            uint32_t *pw, uint32_t *ph)
+/* One axis: size * factor rounded to the nearest pixel, factor lowered so the
+ * result stays within max_dim, at least 1. */
+static uint32_t fit_axis(uint32_t size, double factor, uint32_t max_dim)
 {
-    double sc = scale_of_surface(w, h, scale);
-    double widen = square_pixels() ? (w < 1280 ? 4.0 / 3.0 : 2.0 / 3.0) : 1.0;
-    const uint32_t size[2] = { w, h };
-    double factor[2] = { sc * widen, sc };
-    uint32_t *out[2] = { pw, ph };
-    for (int axis = 0; axis < 2; axis++) {
-        double v;
-        if (size[axis] * factor[axis] > max_dim)
-            factor[axis] = (double)max_dim / size[axis];
-        v = floor(size[axis] * factor[axis] + 0.5);
-        *out[axis] = v < 1.0 ? 1 : (uint32_t)v;
-    }
+    double px;
+    if (size * factor > max_dim)
+        factor = (double)max_dim / size;
+    px = floor(size * factor + 0.5);
+    return px < 1.0 ? 1 : (uint32_t)px;
 }
 
-double nv2a_post_scale_start(double drawable_h, uint32_t max_dim)
+void nv2a_post_surface_dims(uint32_t w, uint32_t h, double scale, uint32_t max_dim,
+                            uint32_t *out_w, uint32_t *out_h)
+{
+    double k = scale_of_surface(w, h, scale);
+    /* square pixels widen 640 by 4/3; a 1280-wide (2x AA) surface is already twice as wide */
+    double widen = square_pixels() ? (w < 1280 ? 4.0 / 3.0 : 2.0 / 3.0) : 1.0;
+    *out_w = fit_axis(w, k * widen, max_dim);
+    *out_h = fit_axis(h, k, max_dim);
+}
+
+double nv2a_post_scale_start(double view_px, uint32_t max_dim)
 {
     const char *env = getenv("RECOMP_GL_SCALE");
     int pct = nv2a_vk_scale_pct, from_options = pct >= 50, from_env = env && *env;
-    double k = from_env ? strtod(env, NULL) : 1.0;
-    const char *why = "RECOMP_GL_SCALE";
+    double k;
+    const char *why;
 
-    s_rs.follow_drawable = !from_options && !from_env;
-    if (s_rs.follow_drawable) {
-        k = scale_for_height(drawable_h);
-        why = "native";
-    }
+    s_resize.follow_window = !from_options && !from_env;
     if (from_options) {
         k = pct / 100.0;
         why = "Options -> Video";
+    } else if (from_env) {
+        k = strtod(env, NULL);
+        why = "RECOMP_GL_SCALE";
+    } else {
+        k = scale_for_height(view_px);
+        why = "native";
     }
     if (k <= 0.0)
         k = 1.0;
@@ -858,20 +912,24 @@ double nv2a_post_scale_start(double drawable_h, uint32_t max_dim)
     return k;
 }
 
-int nv2a_post_scale_flip(double cur, double drawable_h, double *new_scale)
+int nv2a_post_scale_flip(double cur, double view_px, double *new_scale)
 {
     int pct = nv2a_vk_scale_pct;
-    double want = pct < 50 ? 0.0 : fmin(pct / 100.0, 4.0);
-    if (want > 0.0)
-        s_rs.follow_drawable = 0;       /* an Options value, for good */
-    else if (s_rs.follow_drawable && drawable_h > 0.0)
-        want = scale_for_height(drawable_h);
+    double want = 0.0;
+    int square_now = nv2a_vk_square != 0;
+
+    if (pct >= 50) {
+        want = fmin(pct / 100.0, 4.0);
+        s_resize.follow_window = 0;     /* an Options value, for good */
+    } else if (s_resize.follow_window && view_px > 0.0) {
+        want = scale_for_height(view_px);
+    }
     if (want > 0.0 && fabs(want - cur) > 0.01) {
         *new_scale = want;
         return 1;
     }
-    if (s_rs.square_seen && (nv2a_vk_square != 0) != s_rs.square_applied) {
-        s_rs.square_applied = nv2a_vk_square != 0;
+    if (s_resize.square_known && square_now != s_resize.square_used) {
+        s_resize.square_used = square_now;
         *new_scale = cur;
         return 1;
     }
