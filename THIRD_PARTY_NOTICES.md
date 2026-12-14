@@ -9,7 +9,7 @@ NFS Underground for Mac (GPL-3.0-or-later, `LICENSE`) is built on the work below
 | [nfsu2-ios](https://github.com/myUdav4iik/nfsu2-ios) by myUdav4iik | the Apple host and the Metal renderer (`nv2a_metal`) | `engine/` (from `85d2cbf`), the kit's objects | no license file upstream; as above |
 | [xboxrecomp](https://github.com/sp00nznet/xboxrecomp) by sp00nz | the Xbox lifter (Python) and runtime: kernel, D3D8, NV2A, audio, input | the kit's `lift/` and libraries | MIT |
 | [xemu](https://github.com/xemu-project/xemu) | the APU (MCPX audio) and NV2A parts inside xboxrecomp | the kit's libraries (relinked on the player's Mac) | LGPL-2.1-or-later |
-| [NFSU2Deadware](https://github.com/LeoDeadware/NFSU2Deadware) by LeoDeadware | the Mac engine patches (render scale, Metal effects, mip chains, pacing) | `engine/` (via the NFS Underground 2 port, `docs/upstream-patches/0007`) | MIT |
+| [NFSU2Deadware](https://github.com/LeoDeadware/NFSU2Deadware) by LeoDeadware | a few Metal renderer parts (vertex coverage snap, polygon offset, early cube refresh, texture replacement hook, frame-time metric) | `engine/` (via the NFS Underground 2 port, `docs/upstream-patches/0007`) | MIT |
 | [reUndr-ps5](https://github.com/bystritskiy/reUndr-ps5) by bystritskiy | the disc check by section digests (the reference values) | `mac/xbe_check.py` (written for this port) | MIT |
 | [Dear ImGui](https://github.com/ocornut/imgui) 1.92.9 by Omar Cornut | the settings overlay's drawing, Metal backend | `overlay/third_party/imgui` | MIT |
 | [Roboto](https://fonts.google.com/specimen/Roboto) Medium | the settings overlay's font, compiled in | `overlay/fonts` | Apache-2.0 |

@@ -24,3 +24,12 @@ changes to `engine/` are in this repository's git history.
 The upstream agent notes (`CLAUDE.md` of nfsu1-sw) are in `engine/docs/NFSU1_SW_AGENT_NOTES.md`.
 
 The Switch-only code of nfsu1-sw (libnx glue, SaltyNX, the loading screen, the pad reader, the NRO build, and the `__SWITCH__` blocks of the runtime) was removed on 2026-12-14; the patches above still show it.
+
+## The picture effects were replaced (2026-12-14)
+
+The Metal picture effects that `0007` carried from NFSU2Deadware (gamma, bloom, ambient occlusion, FXAA, render scale and
+square pixels, mip chains and anisotropy, the 16:10 crop, the FPS counter, present pacing with the fine timer wait and the
+phase lock) were removed from the tree and written again from a description of their behaviour: `xboxrecomp/src/nv2a_metal/nv2a_post.m`
+(MIT, our own). The hunks of `0007` for those parts no longer match the code and are kept only as history. What is still
+derived from NFSU2Deadware's patches: the vertex coverage snap in `nv2a_metal_msl.c`, the polygon offset, the early cube-face
+refresh, the texture replacement hook, the frame-time metric and the opt-in depth/upload/lazy-depth switches in `nv2a_metal.m`.

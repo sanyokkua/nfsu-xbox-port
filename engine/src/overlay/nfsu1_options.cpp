@@ -198,7 +198,7 @@ static const OverlayControl g_controls[] = {
 static const char *const g_about[] = {
   "NFS Underground for Mac v" NFSU2_PORT_VERSION " (" NFSU2_PORT_COMMIT "), macOS arm64, Metal.",
   "Built on xboxrecomp (sp00nz, MIT), parts of xemu (LGPL-2.1), nfsu1-sw (antoxa2584x), nfsu2-ios (myUdav4iik)"
-  " and the picture effects of NFSU2Deadware (LeoDeadware, MIT; being rewritten).",
+  " and a few renderer parts of NFSU2Deadware (LeoDeadware, MIT).",
   "Not affiliated with Electronic Arts or Microsoft.",
   nullptr,
 };
