@@ -17,7 +17,7 @@
 #if !defined(NFSU2_METAL)
 #error "the Metal renderer is the only one: configure with -DNFSU2_METAL=ON"
 #endif
-#include "nv2a_metal/nv2a_metal.h"
+#include "nv2a_metal/mtl_renderer.h"
 
 extern RECOMP_TLS uint32_t g_eax, g_ecx, g_edx, g_esp, g_ebx, g_esi, g_edi;
 extern ptrdiff_t g_xbox_mem_offset;

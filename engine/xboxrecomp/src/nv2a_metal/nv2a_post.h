@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: MIT
  * Copyright (c) 2026 sanyokkua and contributors
  *
- * nv2a_metal.m calls these at fixed hook points and keeps no effect logic of
+ * mtl_render.m calls these at fixed hook points and keeps no effect logic of
  * its own: gamma, FXAA, bloom, ambient occlusion, render scale, square pixels,
  * the 16:10 crop, the FPS counter and present pacing all live behind them.
  *

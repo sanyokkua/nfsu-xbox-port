@@ -54,8 +54,8 @@ add_subdirectory(src/input)
 # Shared FMV player (Media Foundation -> D3D8 texture)
 add_subdirectory(src/video)
 
-# Renderer for the pushbuffer executor: Metal (Apple only). src/nv2a_gl holds
-# the shader generators the Metal library compiles (gl_vsh.c, gl_psh.c).
+# Renderer for the pushbuffer executor: Metal (Apple only), with its own NV2A
+# shader translator (src/nv2a_metal/mtl_shadergen.c).
 if(APPLE AND XBOXRECOMP_METAL)
     add_subdirectory(src/nv2a_metal)
 endif()
