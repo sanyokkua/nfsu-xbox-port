@@ -198,6 +198,10 @@ if(APPLE)
     add_test(NAME vblank_sched COMMAND test_vblank_sched)
     add_test(NAME kernel_path COMMAND test_kernel_path)
     add_test(NAME paths_ini COMMAND test_paths_ini)
+    # win32_compat: handle registry, PulseEvent and waiter count, delete on close, InterlockedOr/And, GetThreadId.
+    add_executable(test_win32_compat tests/test_win32_compat.c)
+    target_link_libraries(test_win32_compat PRIVATE platform)
+    add_test(NAME win32_compat COMMAND test_win32_compat)
     # The NV2A -> MSL translator, run on the GPU (skips itself without a Metal device).
     add_executable(test_mtl_translate tests/test_mtl_translate.m ${XBOXRECOMP_DIR}/src/nv2a_metal/mtl_translate.c)
     target_include_directories(test_mtl_translate PRIVATE ${XBOXRECOMP_DIR}/src)

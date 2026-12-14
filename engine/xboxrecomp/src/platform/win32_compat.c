@@ -30,11 +30,9 @@
 #include <fenv.h>
 #include <sys/mman.h>
 #if defined(__APPLE__)
-/* clean-room: K25 (see facts-rt-kernel.md) */
 #include <sys/sysctl.h>
 #include <sys/stat.h>
 #include <mach/mach.h>
-/* clean-room: K25 (see facts-rt-kernel.md) */
 #include <mach/mach_vm.h>
 #else
 #include <sys/sysinfo.h>
@@ -57,7 +55,8 @@ LONG InterlockedIncrement(volatile LONG *p)        { return __atomic_add_fetch(p
 LONG InterlockedDecrement(volatile LONG *p)        { return __atomic_sub_fetch(p, 1, __ATOMIC_SEQ_CST); }
 LONG InterlockedExchange(volatile LONG *p, LONG v) { return __atomic_exchange_n(p, v, __ATOMIC_SEQ_CST); }
 LONG InterlockedExchangeAdd(volatile LONG *p, LONG v) { return __atomic_fetch_add(p, v, __ATOMIC_SEQ_CST); }
-/* clean-room: K26 (see facts-rt-kernel.md) */
+LONG InterlockedOr(volatile LONG *p, LONG v)  { return __atomic_fetch_or(p, v, __ATOMIC_SEQ_CST); }
+LONG InterlockedAnd(volatile LONG *p, LONG v) { return __atomic_fetch_and(p, v, __ATOMIC_SEQ_CST); }
 
 LONG InterlockedCompareExchange(volatile LONG *p, LONG xchg, LONG cmp)
 {
@@ -268,7 +267,9 @@ typedef struct w32_object {
     /* event */
     int             signaled;
     int             manual_reset;
-    /* clean-room: K22 (see facts-rt-kernel.md) */
+    int             event_waiters;  /* threads blocked in a single-object wait now */
+    unsigned        pulse_seq;      /* bumped by each PulseEvent that found waiters */
+    int             pulse_left;   /* waits the latest pulse may still satisfy */
 
     /* semaphore */
     long            sem_count;
@@ -289,7 +290,6 @@ typedef struct w32_object {
     LPTHREAD_START_ROUTINE start;
     LPVOID          start_param;
     int             priority;
-    /* clean-room: K24 (see facts-rt-kernel.md) */
     PAPCFUNC        apc_func[W32_MAX_APC];
     ULONG_PTR       apc_data[W32_MAX_APC];
     int             apc_count;
@@ -311,7 +311,7 @@ typedef struct w32_object {
     int             fd;
     SIZE_T          map_size;
     char           *file_path;
-    /* clean-room: K23 (see facts-rt-kernel.md) */
+    int             unlink_at_close; /* unlink file_path at the last release */
 } w32_object;
 
 /* pseudo handles for "current thread"/"current process" */
@@ -330,32 +330,166 @@ DWORD GetCurrentThreadId(void)
     return t_tid;
 }
 
-/* clean-room: K26 (see facts-rt-kernel.md) */
 DWORD GetCurrentProcessId(void) { return (DWORD)getpid(); }
 HANDLE GetCurrentThread(void)   { return t_self_obj ? (HANDLE)t_self_obj : PSEUDO_CURRENT_THREAD; }
 HANDLE GetCurrentProcess(void)  { return PSEUDO_CURRENT_PROCESS; }
 
-/* clean-room: K21 (see facts-rt-kernel.md) */
-#if 0  /* ours (f0793c6), kept as text: registry size, full-registry log, closed-handle rule and the
-        * reference-taking lookup (obj_get, used by w32_handle_get_fd and WaitForSingleObject); see K21 */
+/* ---- handle registry ---------------------------------------------------
+ * A HANDLE here is the object's address, and callers (the kernel HLE above
+ * all) pass values that are not handles: a guest VA, a token from another
+ * table, a handle already closed. Windows fails those with
+ * ERROR_INVALID_HANDLE; dereferencing them crashes. So every live object is
+ * in this set, and every entry point resolves its handle through it.
+ *
+ * Open addressing, linear probing, one mutex. A removed slot becomes a
+ * tombstone so later probes still reach entries placed past it. */
+#define W32_REG_BITS 18
 #define W32_REG_SIZE 262144u           /* power of two; well above the bridge's 65536 handles */
-    if (n == W32_REG_SIZE)
-        fprintf(stderr, "[w32] object registry full: a new handle will not resolve\n");
+#define W32_REG_MASK (W32_REG_SIZE - 1u)
+#define W32_SLOT_GONE ((w32_object *)(uintptr_t)1)
+
+static w32_object     *s_objset[W32_REG_SIZE];
+static unsigned        s_objset_live;
+static pthread_mutex_t s_objset_mu = PTHREAD_MUTEX_INITIALIZER;
+
+static unsigned objset_hash(const void *p)
+{
+    uint64_t x = ((uint64_t)(uintptr_t)p >> 4) * 0x9E3779B97F4A7C15ull;
+    return (unsigned)(x >> (64 - W32_REG_BITS)) & W32_REG_MASK;
+}
+
+static void objset_add(w32_object *o)
+{
+    static int warned;
+    pthread_mutex_lock(&s_objset_mu);
+    if (s_objset_live == W32_REG_SIZE) {
+        if (!warned) {
+            warned = 1;
+            fprintf(stderr, "[w32] object registry full: a new handle will not resolve\n");
+        }
+    } else {
+        unsigned i = objset_hash(o);
+        while (s_objset[i] && s_objset[i] != W32_SLOT_GONE)
+            i = (i + 1) & W32_REG_MASK;
+        s_objset[i] = o;
+        s_objset_live++;
+    }
+    pthread_mutex_unlock(&s_objset_mu);
+}
+
+/* Slot index of h, or -1. Caller holds s_objset_mu. */
+static long objset_find(HANDLE h)
+{
+    unsigned i = objset_hash(h);
+    for (unsigned n = 0; n < W32_REG_SIZE && s_objset[i]; n++, i = (i + 1) & W32_REG_MASK)
+        if (s_objset[i] == (w32_object *)h)
+            return (long)i;
+    return -1;
+}
+
+static void objset_drop(w32_object *o)
+{
+    pthread_mutex_lock(&s_objset_mu);
+    long slot = objset_find((HANDLE)o);
+    if (slot >= 0) {
+        unsigned i = (unsigned)slot;
+        s_objset_live--;
+        if (s_objset[(i + 1) & W32_REG_MASK]) {
+            s_objset[i] = W32_SLOT_GONE;
+        } else {
+            /* End of a probe run: this slot and the tombstones right before it
+             * can be empty again, which keeps lookups of absent keys short. */
+            s_objset[i] = NULL;
+            i = (i - 1) & W32_REG_MASK;
+            while (s_objset[i] == W32_SLOT_GONE) {
+                s_objset[i] = NULL;
+                i = (i - 1) & W32_REG_MASK;
+            }
+        }
+    }
+    pthread_mutex_unlock(&s_objset_mu);
+}
+
+static int handle_is_reserved(HANDLE h)
+{
+    return !h || h == INVALID_HANDLE_VALUE || h == (HANDLE)W32_SLOT_GONE;
+}
+
+/* The object behind h, or NULL with ERROR_INVALID_HANDLE when h is not a live
+ * object. An object whose handles are all closed (still referenced by a
+ * reader) does not resolve. No reference is taken: use obj_get where a
+ * close from another thread may race with the use. */
+static w32_object *w32_lookup(HANDLE h)
+{
+    w32_object *hit = NULL;
+    if (!handle_is_reserved(h)) {
+        pthread_mutex_lock(&s_objset_mu);
+        if (objset_find(h) >= 0) {
+            w32_object *o = (w32_object *)h;
             if (__atomic_load_n(&o->handles, __ATOMIC_ACQUIRE) > 0)
                 hit = o;            /* else closed, still held by a reader */
+        }
+        pthread_mutex_unlock(&s_objset_mu);
+    }
+    if (!hit) SetLastError(ERROR_INVALID_HANDLE);
+    return hit;
+}
+
+/* w32_lookup plus a kind check; a wrong kind is an invalid handle too. */
+static w32_object *lookup_kind(HANDLE h, w32_kind kind)
+{
+    w32_object *o = w32_lookup(h);
+    if (o && o->kind != kind) {
+        SetLastError(ERROR_INVALID_HANDLE);
+        return NULL;
+    }
+    return o;
+}
+
 /* The handle lookup with a reference held: the object outlives a CloseHandle made by
  * another thread while the caller still uses it (a wait parked on its condition
  * variable, a read on its fd). Taken under the registry lock, and only while the
  * count is above zero: obj_release drops the last reference before it removes the
  * object from the registry. Pair with obj_release. */
 static w32_object *obj_get(HANDLE h)
+{
+    w32_object *hit = NULL;
+    if (!handle_is_reserved(h)) {
+        pthread_mutex_lock(&s_objset_mu);
+        if (objset_find(h) >= 0) {
+            w32_object *o = (w32_object *)h;
             LONG r = __atomic_load_n(&o->handles, __ATOMIC_ACQUIRE) > 0
                    ? __atomic_load_n(&o->refcount, __ATOMIC_ACQUIRE) : 0;   /* closed: no */
             while (r > 0 && !__atomic_compare_exchange_n(&o->refcount, &r, r + 1, 0,
                                                          __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
                 ;
             if (r > 0) hit = o;
-#endif
+        }
+        pthread_mutex_unlock(&s_objset_mu);
+    }
+    if (!hit) SetLastError(ERROR_INVALID_HANDLE);
+    return hit;
+}
+
+/* The thread object behind h. The pseudo handle and the calling thread's own
+ * object resolve to it directly: a running thread holds a reference to itself
+ * even after its creator closed the handle. */
+static w32_object *thread_lookup(HANDLE h)
+{
+    if (t_self_obj && (h == PSEUDO_CURRENT_THREAD || h == (HANDLE)t_self_obj))
+        return t_self_obj;
+    return lookup_kind(h, K_THREAD);
+}
+
+/* Win32 GetThreadId: 0 for anything that is not a thread. */
+DWORD GetThreadId(HANDLE h)
+{
+    if (h == PSEUDO_CURRENT_THREAD)
+        return GetCurrentThreadId();
+    w32_object *o = thread_lookup(h);
+    return o ? o->tid : 0;
+}
+
 static w32_object *obj_alloc(w32_kind kind)
 {
     w32_object *o = (w32_object *)calloc(1, sizeof(w32_object));
@@ -365,7 +499,7 @@ static w32_object *obj_alloc(w32_kind kind)
     pthread_mutex_init(&o->lock, NULL);
     pthread_cond_init(&o->cond, NULL);
     pthread_cond_init(&o->gate, NULL);
-    /* clean-room: K21 (see facts-rt-kernel.md) */
+    objset_add(o);
     return o;
 }
 
@@ -373,13 +507,15 @@ static void obj_release(w32_object *o)
 {
     if (InterlockedDecrement(&o->refcount) > 0)
         return;
-    /* clean-room: K21 (see facts-rt-kernel.md) */
+    objset_drop(o);   /* after the last reference: obj_get can no longer take one */
     if (o->kind == K_FILE) {
         if (o->fd >= 0) close(o->fd);
-        /* clean-room: K23 (see facts-rt-kernel.md) */
+        /* After the close: the descriptor is gone before the name is. */
+        if (o->unlink_at_close && o->file_path && unlink(o->file_path) != 0)
+            fprintf(stderr, "[w32] delete on close: cannot remove %s: %s\n",
+                    o->file_path, strerror(errno));
         free(o->file_path);
     } else if (o->kind == K_FILEMAP) {
-/* clean-room: K25 (see facts-rt-kernel.md) */
         if (o->fd >= 0) close(o->fd);
     } else if (o->kind == K_WAITABLE_TIMER) {
         /* Waitable timers: no special cleanup needed */
@@ -419,26 +555,34 @@ void w32_handle_put(void *ref)
 
 int w32_handle_fd(HANDLE h)
 {
-    /* clean-room: K21 (see facts-rt-kernel.md) */
-    w32_object *o = (w32_object *)h;
-    return (o && o->kind == K_FILE) ? o->fd : -1;
+    w32_object *o = lookup_kind(h, K_FILE);
+    return o ? o->fd : -1;
 }
 
 const char *w32_handle_path(HANDLE h)
 {
-    /* clean-room: K21 (see facts-rt-kernel.md) */
-    w32_object *o = (w32_object *)h;
-    return (o && o->kind == K_FILE) ? o->file_path : NULL;
+    w32_object *o = lookup_kind(h, K_FILE);
+    return o ? o->file_path : NULL;
 }
 
-/* clean-room: K23 (see facts-rt-kernel.md) */
+/* The file is unlinked when its last reference goes (FILE_DELETE_ON_CLOSE,
+ * FileDispositionInformation); on=0 cancels it. Ignored for other handles. */
+void w32_handle_set_delete_on_close(HANDLE h, int on)
+{
+    w32_object *o = obj_get(h);
+    if (!o) return;
+    if (o->kind == K_FILE)
+        __atomic_store_n(&o->unlink_at_close, on ? 1 : 0, __ATOMIC_RELEASE);
+    obj_release(o);
+}
+
 BOOL CloseHandle(HANDLE h)
 {
     if (!h || h == PSEUDO_CURRENT_THREAD || h == PSEUDO_CURRENT_PROCESS ||
         h == INVALID_HANDLE_VALUE)
         return TRUE;
-    /* clean-room: K21 (see facts-rt-kernel.md) */
     {
+        w32_object *o = obj_get(h);   /* held: a racing second close must not free it here */
         LONG n;
         if (!o)
             return FALSE;
@@ -449,10 +593,12 @@ BOOL CloseHandle(HANDLE h)
                                                      __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
             ;
         if (n <= 0) {
+            obj_release(o);
             SetLastError(ERROR_INVALID_HANDLE);
             return FALSE;
         }
-        obj_release(o);
+        obj_release(o);   /* the closed handle's reference */
+        obj_release(o);   /* obj_get's */
     }
     return TRUE;
 }
@@ -465,7 +611,15 @@ BOOL DuplicateHandle(HANDLE srcProc, HANDLE src, HANDLE dstProc, PHANDLE dst,
     if (src == PSEUDO_CURRENT_THREAD)  src = GetCurrentThread();
     if (src == PSEUDO_CURRENT_PROCESS) { *dst = src; return TRUE; }
     if (src == PSEUDO_CURRENT_THREAD || !src) { *dst = src; return TRUE; }
-    /* clean-room: K21 (see facts-rt-kernel.md) */
+    /* The calling thread's own object is alive (it holds a reference to
+     * itself) even when its creator has closed every handle to it. */
+    w32_object *o;
+    if (t_self_obj && src == (HANDLE)t_self_obj) {
+        o = t_self_obj;
+        InterlockedIncrement(&o->refcount);
+    } else {
+        o = obj_get(src);
+    }
     if (!o)
         return FALSE;
     *dst = src;
@@ -473,6 +627,7 @@ BOOL DuplicateHandle(HANDLE srcProc, HANDLE src, HANDLE dstProc, PHANDLE dst,
         InterlockedIncrement(&o->handles);
         InterlockedIncrement(&o->refcount);
     }
+    obj_release(o);
     return TRUE;
 }
 
@@ -537,13 +692,19 @@ static DWORD wait_single(w32_object *o, DWORD ms)
 
     pthread_mutex_lock(&o->lock);
     DWORD result = WAIT_OBJECT_0;
-    /* clean-room: K22 (see facts-rt-kernel.md) */
+    unsigned seq0 = o->pulse_seq;   /* pulses after this point may satisfy the wait */
+    int counted = 0, pulsed = 0;
 
     for (;;) {
         int ready = 0;
         switch (o->kind) {
-        /* clean-room: K22 (see facts-rt-kernel.md) */
-        case K_EVENT:  ready = o->signaled; break;
+        case K_EVENT:
+            ready = o->signaled;
+            if (!ready && o->pulse_seq != seq0 && o->pulse_left > 0) {
+                o->pulse_left--;
+                ready = pulsed = 1;
+            }
+            break;
         case K_THREAD: ready = o->exited;   break;
         case K_SEM:    ready = (o->sem_count > 0); break;
         case K_MUTEX:
@@ -553,7 +714,11 @@ static DWORD wait_single(w32_object *o, DWORD ms)
         default:       ready = 1; break;
         }
         if (ready) break;
-        /* clean-room: K22 (see facts-rt-kernel.md) */
+        if (ms == 0) { result = WAIT_TIMEOUT; break; }   /* a poll never blocks */
+        if (o->kind == K_EVENT && !counted) {
+            o->event_waiters++;
+            counted = 1;
+        }
 
         /* An armed timer has its own deadline. Waiting on the caller's alone
          * would sleep straight past the due time, so take whichever comes
@@ -572,11 +737,12 @@ static DWORD wait_single(w32_object *o, DWORD ms)
         }
     }
 
-    /* clean-room: K22 (see facts-rt-kernel.md) */
+    if (counted)
+        o->event_waiters--;
     if (result == WAIT_OBJECT_0) {
         switch (o->kind) {
-        /* clean-room: K22 (see facts-rt-kernel.md) */
-        case K_EVENT: if (!o->manual_reset) o->signaled = 0; break;
+        /* A pulse leaves the event unsignaled; only a set state is consumed. */
+        case K_EVENT: if (!pulsed && !o->manual_reset) o->signaled = 0; break;
         case K_WAITABLE_TIMER:
             if (!o->waitable_manual_reset) { o->waitable_triggered = 0; o->waitable_armed = 0; }
             break;
@@ -639,7 +805,13 @@ DWORD WaitForMultipleObjectsEx(DWORD count, const HANDLE *handles, BOOL waitAll,
     int timed = (ms != INFINITE);
     if (timed) deadline_from_ms(ms, &ts);
 
-    /* clean-room: K21 (see facts-rt-kernel.md) */
+    /* A handle that is not an object fails the whole wait, as on Windows;
+     * otherwise the poll below would wait for it for ever. */
+    for (DWORD i = 0; i < count; i++) {
+        HANDLE h = handles[i];
+        if (h && h != PSEUDO_CURRENT_THREAD && h != PSEUDO_CURRENT_PROCESS && !w32_lookup(h))
+            return WAIT_FAILED;
+    }
     for (;;) {
         if (alertable && drain_apcs() > 0)
             return WAIT_IO_COMPLETION;
@@ -686,9 +858,8 @@ HANDLE CreateEventW(LPSECURITY_ATTRIBUTES sa, BOOL manualReset, BOOL initialStat
 
 BOOL SetEvent(HANDLE h)
 {
-    /* clean-room: K21 (see facts-rt-kernel.md) */
-    w32_object *o = (w32_object *)h;
-    if (!o || o->kind != K_EVENT) return FALSE;
+    w32_object *o = lookup_kind(h, K_EVENT);
+    if (!o) return FALSE;
     pthread_mutex_lock(&o->lock);
     o->signaled = 1;
     pthread_cond_broadcast(&o->cond);
@@ -698,26 +869,30 @@ BOOL SetEvent(HANDLE h)
 
 BOOL ResetEvent(HANDLE h)
 {
-    /* clean-room: K21 (see facts-rt-kernel.md) */
-    w32_object *o = (w32_object *)h;
-    if (!o || o->kind != K_EVENT) return FALSE;
+    w32_object *o = lookup_kind(h, K_EVENT);
+    if (!o) return FALSE;
     pthread_mutex_lock(&o->lock);
     o->signaled = 0;
     pthread_mutex_unlock(&o->lock);
     return TRUE;
 }
 
+/* Wakes the threads waiting right now -- one for an auto-reset event, all for
+ * a manual-reset one -- and leaves the event unsignaled. Setting and clearing
+ * "signaled" around a broadcast wakes nobody, since a waiter re-tests only
+ * after it re-takes the lock. So the pulse hands out tokens instead, which
+ * only waits begun before this pulse (seq0 != pulse_seq) may take. */
 BOOL PulseEvent(HANDLE h)
 {
-    /* clean-room: K21 (see facts-rt-kernel.md) */
-    w32_object *o = (w32_object *)h;
-    if (!o || o->kind != K_EVENT) return FALSE;
-    /* clean-room: K22 (see facts-rt-kernel.md) */
+    w32_object *o = lookup_kind(h, K_EVENT);
+    if (!o) return FALSE;
     pthread_mutex_lock(&o->lock);
-    /* clean-room: K22 (see facts-rt-kernel.md) */
-    o->signaled = 1;
-    pthread_cond_broadcast(&o->cond);
     o->signaled = 0;
+    if (o->event_waiters > 0) {
+        o->pulse_seq++;
+        o->pulse_left = o->manual_reset ? o->event_waiters : 1;
+        pthread_cond_broadcast(&o->cond);
+    }
     pthread_mutex_unlock(&o->lock);
     return TRUE;
 }
@@ -742,9 +917,8 @@ HANDLE CreateSemaphoreW(LPSECURITY_ATTRIBUTES sa, LONG initial, LONG maximum, LP
 
 BOOL ReleaseSemaphore(HANDLE h, LONG releaseCount, PLONG previousCount)
 {
-    /* clean-room: K21 (see facts-rt-kernel.md) */
-    w32_object *o = (w32_object *)h;
-    if (!o || o->kind != K_SEM) return FALSE;
+    w32_object *o = lookup_kind(h, K_SEM);
+    if (!o) return FALSE;
     pthread_mutex_lock(&o->lock);
     if (previousCount) *previousCount = (LONG)o->sem_count;
     o->sem_count += releaseCount;
@@ -773,12 +947,9 @@ HANDLE CreateMutexW(LPSECURITY_ATTRIBUTES sa, BOOL initialOwner, LPCWSTR name)
 
 BOOL ReleaseMutex(HANDLE h)
 {
-    /* clean-room: K21 (see facts-rt-kernel.md) */
-    w32_object *o = (w32_object *)h;
-    if (!o || o->kind != K_MUTEX) {
-        SetLastError(ERROR_INVALID_HANDLE);
+    w32_object *o = lookup_kind(h, K_MUTEX);
+    if (!o)
         return FALSE;
-    }
     pthread_mutex_lock(&o->lock);
     if (o->mtx_owner != GetCurrentThreadId()) {
         pthread_mutex_unlock(&o->lock);
@@ -798,19 +969,29 @@ BOOL ReleaseMutex(HANDLE h)
 /* Threads                                                               */
 /* ===================================================================== */
 
-/* clean-room: K24 (see facts-rt-kernel.md) */
+#if defined(__APPLE__)
+void xbox_apple_thread_qos(int priority);   /* apple_qos.c */
+#endif
+
 static void *thread_trampoline(void *arg)
 {
     w32_object *o = (w32_object *)arg;
     t_self_obj = o;
     t_tid      = o->tid;
-    /* clean-room: K24 (see facts-rt-kernel.md) */
 
     /* CREATE_SUSPENDED gate */
     pthread_mutex_lock(&o->lock);
     while (o->suspend_count > 0)
         pthread_cond_wait(&o->gate, &o->lock);
+    int priority = o->priority;
     pthread_mutex_unlock(&o->lock);
+#if defined(__APPLE__)
+    /* Only a thread's own QoS can be set: apply the priority it was created
+     * with or given while suspended. */
+    xbox_apple_thread_qos(priority);
+#else
+    (void)priority;
+#endif
 
     DWORD rc = o->start ? o->start(o->start_param) : 0;
 
@@ -873,9 +1054,8 @@ VOID ExitThread(DWORD exitCode)
 
 BOOL GetExitCodeThread(HANDLE h, LPDWORD exitCode)
 {
-    /* clean-room: K21 (see facts-rt-kernel.md) */
-    w32_object *o = (w32_object *)h;
-    if (!o || o->kind != K_THREAD || !exitCode) return FALSE;
+    w32_object *o = thread_lookup(h);
+    if (!o || !exitCode) return FALSE;
     pthread_mutex_lock(&o->lock);
     *exitCode = o->exited ? o->exit_code : STILL_ACTIVE;
     pthread_mutex_unlock(&o->lock);
@@ -884,9 +1064,8 @@ BOOL GetExitCodeThread(HANDLE h, LPDWORD exitCode)
 
 DWORD ResumeThread(HANDLE h)
 {
-    /* clean-room: K21 (see facts-rt-kernel.md) */
-    w32_object *o = (w32_object *)h;
-    if (!o || o->kind != K_THREAD) return (DWORD)-1;
+    w32_object *o = thread_lookup(h);
+    if (!o) return (DWORD)-1;
     pthread_mutex_lock(&o->lock);
     DWORD prev = (DWORD)o->suspend_count;
     if (o->suspend_count > 0 && --o->suspend_count == 0)
@@ -899,9 +1078,8 @@ DWORD SuspendThread(HANDLE h)
 {
     /* True mid-run suspension is not supported on POSIX; only the
      * CREATE_SUSPENDED start gate is. Track the count for ResumeThread. */
-    /* clean-room: K21 (see facts-rt-kernel.md) */
-    w32_object *o = (w32_object *)h;
-    if (!o || o->kind != K_THREAD) return (DWORD)-1;
+    w32_object *o = thread_lookup(h);
+    if (!o) return (DWORD)-1;
     pthread_mutex_lock(&o->lock);
     DWORD prev = (DWORD)o->suspend_count;
     o->suspend_count++;
@@ -911,9 +1089,8 @@ DWORD SuspendThread(HANDLE h)
 
 BOOL TerminateThread(HANDLE h, DWORD exitCode)
 {
-    /* clean-room: K21 (see facts-rt-kernel.md) */
-    w32_object *o = (w32_object *)h;
-    if (!o || o->kind != K_THREAD) return FALSE;
+    w32_object *o = thread_lookup(h);
+    if (!o) return FALSE;
     pthread_cancel(o->thread);
     pthread_mutex_lock(&o->lock);
     o->exit_code = exitCode;
@@ -924,29 +1101,36 @@ BOOL TerminateThread(HANDLE h, DWORD exitCode)
     return TRUE;
 }
 
-/* clean-room: K24 (see facts-rt-kernel.md) */
 BOOL SetThreadPriority(HANDLE h, int priority)
 {
-    /* clean-room: K24, K21 (see facts-rt-kernel.md) */
-    w32_object *o = (h == PSEUDO_CURRENT_THREAD) ? t_self_obj : (w32_object *)h;
-    if (o && o->kind == K_THREAD) o->priority = priority;
+    /* The pseudo handle names the calling thread even where it has no object
+     * (a thread this layer did not create). */
+    int self = (h == PSEUDO_CURRENT_THREAD) || (t_self_obj && h == (HANDLE)t_self_obj);
+    w32_object *o = self ? t_self_obj : thread_lookup(h);
+    if (!o && !self) return FALSE;
+    if (o) {
+        pthread_mutex_lock(&o->lock);
+        o->priority = priority;
+        pthread_mutex_unlock(&o->lock);
+    }
+#if defined(__APPLE__)
+    if (self) xbox_apple_thread_qos(priority);
+#endif
     return TRUE;   /* real RT priorities need privileges; tracked only */
 }
 
 int GetThreadPriority(HANDLE h)
 {
-    /* clean-room: K21 (see facts-rt-kernel.md) */
-    w32_object *o = (h == PSEUDO_CURRENT_THREAD) ? t_self_obj : (w32_object *)h;
-    return (o && o->kind == K_THREAD) ? o->priority : THREAD_PRIORITY_NORMAL;
+    w32_object *o = thread_lookup(h);
+    return o ? o->priority : THREAD_PRIORITY_NORMAL;
 }
 
 VOID SwitchToThread(void) { sched_yield(); }
 
 DWORD QueueUserAPC(PAPCFUNC func, HANDLE thread, ULONG_PTR data)
 {
-    /* clean-room: K21 (see facts-rt-kernel.md) */
-    w32_object *o = (thread == PSEUDO_CURRENT_THREAD) ? t_self_obj : (w32_object *)thread;
-    if (!o || o->kind != K_THREAD) return 0;
+    w32_object *o = thread_lookup(thread);
+    if (!o) return 0;
     pthread_mutex_lock(&o->lock);
     DWORD ok = 0;
     if (o->apc_count < W32_MAX_APC) {
@@ -1040,9 +1224,8 @@ BOOL CreateTimerQueueTimer(PHANDLE newTimer, HANDLE timerQueue,
 BOOL ChangeTimerQueueTimer(HANDLE timerQueue, HANDLE timer, ULONG dueTime, ULONG period)
 {
     (void)timerQueue;
-    /* clean-room: K21 (see facts-rt-kernel.md) */
-    w32_object *o = (w32_object *)timer;
-    if (!o || o->kind != K_TIMER) return FALSE;
+    w32_object *o = lookup_kind(timer, K_TIMER);
+    if (!o) return FALSE;
     o->timer_due    = dueTime;
     o->timer_period = period;
     return TRUE;
@@ -1051,13 +1234,11 @@ BOOL ChangeTimerQueueTimer(HANDLE timerQueue, HANDLE timer, ULONG dueTime, ULONG
 BOOL DeleteTimerQueueTimer(HANDLE timerQueue, HANDLE timer, HANDLE completionEvent)
 {
     (void)timerQueue;
-    /* clean-room: K21 (see facts-rt-kernel.md) */
-    w32_object *o = (w32_object *)timer;
-    if (!o || o->kind != K_TIMER) return FALSE;
+    w32_object *o = lookup_kind(timer, K_TIMER);
+    if (!o) return FALSE;
     o->timer_cancel = 1;
     if (completionEvent) SetEvent(completionEvent);
-    obj_release(o);
-    return TRUE;
+    return CloseHandle(timer);   /* drops the handle once: a second delete fails */
 }
 
 struct w32_tp_args { PTP_SIMPLE_CALLBACK cb; PVOID ctx; };
@@ -1099,10 +1280,9 @@ HANDLE CreateWaitableTimerW(LPSECURITY_ATTRIBUTES sa, BOOL manualReset, LPCWSTR 
 BOOL SetWaitableTimer(HANDLE h, const LARGE_INTEGER *dueTime, LONG period,
                       PTIMERAPCROUTINE completion, PVOID arg, BOOL resume)
 {
-    /* clean-room: K21 (see facts-rt-kernel.md) */
-    w32_object *o = (w32_object *)h;
+    w32_object *o = lookup_kind(h, K_WAITABLE_TIMER);
     (void)completion; (void)arg; (void)resume;
-    if (!o || o->kind != K_WAITABLE_TIMER || !dueTime) return FALSE;
+    if (!o || !dueTime) return FALSE;
     pthread_mutex_lock(&o->lock);
     /* Win32 100ns units: negative is relative to now, positive is an absolute
      * FILETIME. ponytail: period is ignored -- one-shot only, revisit if a
@@ -1132,9 +1312,8 @@ BOOL SetWaitableTimer(HANDLE h, const LARGE_INTEGER *dueTime, LONG period,
 
 BOOL CancelWaitableTimer(HANDLE h)
 {
-    /* clean-room: K21 (see facts-rt-kernel.md) */
-    w32_object *o = (w32_object *)h;
-    if (!o || o->kind != K_WAITABLE_TIMER) return FALSE;
+    w32_object *o = lookup_kind(h, K_WAITABLE_TIMER);
+    if (!o) return FALSE;
     pthread_mutex_lock(&o->lock);
     o->waitable_triggered = 0;
     o->waitable_armed = 0;
@@ -1183,7 +1362,6 @@ void view_register(void *addr, size_t len);
 size_t view_take(const void *addr);
 static int prot_from_page(DWORD protect)
 {
-/* clean-room: K25 (see facts-rt-kernel.md) */
     switch (protect & 0xFF) {
     case PAGE_NOACCESS:          return PROT_NONE;
     case PAGE_READONLY:          return PROT_READ;
@@ -1715,7 +1893,6 @@ size_t view_take(const void *addr)
 }
 
 /* An unnamed file descriptor that ftruncate and mmap both accept. Linux has
- /* clean-room: K25 (see facts-rt-kernel.md) */
  * memfd_create for this; elsewhere an immediately-unlinked temp file does. */
 static int anon_map_fd(const char *name)
 {
@@ -1740,7 +1917,6 @@ HANDLE CreateFileMappingA(HANDLE file, LPSECURITY_ATTRIBUTES sa, DWORD protect,
     SIZE_T size = ((SIZE_T)maxSizeHigh << 32) | maxSizeLow;
     if (size == 0) { SetLastError(ERROR_INVALID_PARAMETER); return NULL; }
 
-/* clean-room: K25 (see facts-rt-kernel.md) */
     int fd = anon_map_fd(name);
     if (fd < 0) { SetLastError(ERROR_NOT_ENOUGH_MEMORY); return NULL; }
     if (ftruncate(fd, (off_t)size) != 0) {
@@ -1765,9 +1941,8 @@ HANDLE CreateFileMappingW(HANDLE file, LPSECURITY_ATTRIBUTES sa, DWORD protect,
 LPVOID MapViewOfFileEx(HANDLE mapping, DWORD access, DWORD offHigh, DWORD offLow,
                        SIZE_T count, LPVOID baseAddr)
 {
-    /* clean-room: K21 (see facts-rt-kernel.md) */
-    w32_object *o = (w32_object *)mapping;
-    if (!o || o->kind != K_FILEMAP) { SetLastError(ERROR_INVALID_HANDLE); return NULL; }
+    w32_object *o = lookup_kind(mapping, K_FILEMAP);
+    if (!o) return NULL;
 
     off_t  off = ((off_t)offHigh << 32) | offLow;
     SIZE_T len = count ? count : (o->map_size - (SIZE_T)off);
@@ -1797,7 +1972,6 @@ LPVOID MapViewOfFileEx(HANDLE mapping, DWORD access, DWORD offHigh, DWORD offLow
 #endif
     }
 
-/* clean-room: K25 (see facts-rt-kernel.md) */
     void *p = mmap(baseAddr, len, prot, flags, o->fd, off);
     if (p == MAP_FAILED) { SetLastError(ERROR_NOT_ENOUGH_MEMORY); return NULL; }
     if (baseAddr && p != baseAddr) {
