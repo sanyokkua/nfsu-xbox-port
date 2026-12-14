@@ -669,10 +669,6 @@ NTSTATUS __stdcall xbox_NtWriteFile(
     PXBOX_IO_STATUS_BLOCK IoStatusBlock, PVOID Buffer, ULONG Length,
     PLARGE_INTEGER ByteOffset);
 
-/* POSIX hosts, at quit: wait until no guest file write happened for quiet_ms (a
- * save being written has finished), at most max_ms. 1 = quiet, 0 = gave up. */
-int xbox_file_wait_writes(int quiet_ms, int max_ms);
-
 NTSTATUS __stdcall xbox_NtClose(HANDLE Handle);
 
 NTSTATUS __stdcall xbox_NtDeleteFile(PXBOX_OBJECT_ATTRIBUTES ObjectAttributes);

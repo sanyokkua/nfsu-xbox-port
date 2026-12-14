@@ -30,6 +30,7 @@
 #include <time.h>
 #endif
 #include "kernel.h"
+#include "kernel_file_activity.h"
 #include "xbox_memory_layout.h"
 #include "guest_vmem.h"
 #include "recomp_icall_feedback.h"
@@ -1156,6 +1157,7 @@ static void bridge_NtClose(void)
             stream_note(h, 1);
             if (w32_handle_fd(h) >= 0)
                 InterlockedDecrement(&xbox_open_files);
+            xbox_file_note_close(h);     /* a writer's count, for the quit wait */
             CloseHandle(h);
         }
     }

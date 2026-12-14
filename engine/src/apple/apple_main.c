@@ -35,7 +35,7 @@ void apple_pads_background(void);              /* apple_window.m */
 void apple_window_restore(void);
 int apple_window_notch_on(void);
 void nv2a_mtl_wait_gpu(int timeout_ms);       /* mtl_render.m */
-int xbox_file_wait_writes(int quiet_ms, int max_ms);   /* kernel_file.c */
+#include "../../xboxrecomp/src/kernel/kernel_file_activity.h"   /* the writer count and quiet wait of the kernel file layer */
 void xa2_pause(int on);                       /* apu_xaudio2.c */
 void nfsu1_pad_setup(void);                   /* src/overlay/nfsu1_pad.cpp */
 static void full_panel(SDL_Window *w)
@@ -91,15 +91,22 @@ void apple_set_fullscreen(int on) { set_full(s_win, on); }
 int apple_is_fullscreen(void) { return s_full; }
 
 /* The one way out: Exit Game in the overlay, the window's close button, the smoke timer. The overlay has saved
- * settings.ini at each change; here the sound stops, a save the game is writing finishes (the game keeps running
- * until its file writes have been quiet for half a second, at most 5 s) and the GPU finishes its last frame
- * before the process ends. */
+ * settings.ini at each change; here a save the game is writing finishes first (no guest file open for writing, and
+ * none touched for half a second, at most 5 s), then the sound stops and the GPU finishes its last frame before the
+ * process ends. */
 static void quit_app(const char *why)
 {
     fprintf(stderr, "[apple] quit (%s)\n", why);
+    int writers = xbox_file_writers_open();
+    uint64_t t0 = SDL_GetTicks64();
+    int quiet = xbox_file_wait_quiet(500, 5000);
+    int waited = (int)(SDL_GetTicks64() - t0);
+    if (!quiet)
+        fprintf(stderr, "[apple] quit: TIMEOUT after %d ms waiting for game files (writers %d, still open %d)\n",
+                waited, writers, xbox_file_writers_open());
+    else if (waited > 0)
+        fprintf(stderr, "[apple] quit: waited %d ms for game files (writers %d)\n", waited, writers);
     xa2_pause(1);
-    if (!xbox_file_wait_writes(500, 5000))
-        fprintf(stderr, "[apple] quit: the game was still writing files after 5 s\n");
     nv2a_mtl_wait_gpu(500);
     fflush(stdout);
     fflush(stderr);
