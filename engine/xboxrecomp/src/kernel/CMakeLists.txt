@@ -26,6 +26,8 @@ set(KERNEL_SOURCES
     recomp_trace.c
     nv2a_pb_scan.c
     nv2a_pb_exec.c
+    nv2a_vsh.c
+    nv2a_vtx.c
 )
 
 add_library(xbox_kernel STATIC ${KERNEL_SOURCES})
