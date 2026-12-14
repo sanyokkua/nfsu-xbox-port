@@ -2685,10 +2685,6 @@ static void bridge_HalReadSMCTrayState(void)
 /* The DPC D3D's ISR queued for the GPU interrupt, as seen during a vblank
  * raise (see kernel_vblank_tick). */
 static uint32_t g_vblank_dpc;
-/* Title hook run under the GIL right after the vblank DPC (optional). */
-/* A title's hook after its vblank DPC (NFSU2's 120 fps clock); a weak no-op
- * for the others (Mach-O links no undefined weak reference). */
-__attribute__((weak)) void xbox_after_vblank_dpc(void) {}
 static RECOMP_TLS int t_in_vblank_isr;
 
 static int kernel_run_dpc(uint32_t dpc_va, uint32_t arg1, uint32_t arg2)
@@ -2727,8 +2723,6 @@ static int kernel_run_dpc(uint32_t dpc_va, uint32_t arg1, uint32_t arg2)
     if (dpc_va == g_vblank_dpc)
         xbox_Nv2aVblankRelease();
     fn();
-    if (dpc_va == g_vblank_dpc && xbox_after_vblank_dpc)
-        xbox_after_vblank_dpc();
     t_gil_nopreempt--;
     xbox_gil_leave();
     return 1;
