@@ -11,12 +11,16 @@
 // Back and Start on port 0 go through the chord guard (nfsu1_pad.h): the Back + Start chord that opens the settings menu
 // never reaches the game, and Back or Start alone reaches it 120 ms late (or at once when let go sooner).
 //
-// Dev only: NFSU2_PAD_LOG=1 prints every change of what a port reports.
+// Dev only: NFSU2_PAD_LOG=1 prints every change of what a port reports. NFSU1_PAUSE_TEST="<race step>:open|close|shot,..."
+// (a proof tool for the menu's pause) presses F1, or takes an overlay shot (NFSU1_OVERLAY_SHOT), at those race steps.
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
+#include <vector>
 
 #include "nfsu1_pad.h"
+#include "core/overlay_core.h"
 #include "overlay.h"
 
 using namespace ov;
@@ -50,6 +54,36 @@ double now_ms() {
 }  // namespace
 
 extern "C" {
+
+// Game thread, after each game step: NFSU1_PAUSE_TEST. The F1 press goes through the overlay's own key path.
+void nfsu1_overlay_test_step(long race_step) {
+  struct Step { long at; char what; };
+  static std::vector<Step> steps;
+  static int parsed;
+  if (!parsed) {
+    parsed = 1;
+    const char *p = getenv("NFSU1_PAUSE_TEST");
+    while (p && *p) {
+      char *end;
+      long at = strtol(p, &end, 10);
+      if (*end != ':') break;
+      steps.push_back({at, end[1]});
+      p = strchr(end, ',');
+      p = p ? p + 1 : nullptr;
+    }
+    if (!steps.empty()) std::fprintf(stderr, "[pause] test: %d steps by race step\n", (int)steps.size());
+  }
+  for (const Step &s : steps) {
+    if (s.at != race_step) continue;
+    std::fprintf(stderr, "[pause] test: %s at race step %ld\n", s.what == 's' ? "shot" : "F1", race_step);
+    if (s.what == 's') {
+      __atomic_add_fetch(&core().shot_pending, 1, __ATOMIC_RELAXED);   // dev only: the render thread takes it
+    } else {
+      post_key("F1", true, 0);
+      post_key("F1", false, 0);
+    }
+  }
+}
 
 // Tests: 0 turns the chord guard off.
 void nfsu1_pad_set_chord_window(double ms) { g_guard_ms = ms; }

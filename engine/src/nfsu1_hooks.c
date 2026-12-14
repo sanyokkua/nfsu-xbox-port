@@ -315,13 +315,16 @@ void sub_00123280(void)
     eax = nfsu1_steplock_clock(eax, from);
 }
 
-/* NFSU1_PAD_STEPS: the script replaces what the title reads, on its own thread. */
+/* NFSU1_PAD_STEPS: the script replaces what the title reads, on its own thread. Then the settings menu's pause press
+ * (nfsu1_host.c), which the menu's input block does not hold back. */
 void sub_001ED1F7(void)
 {
     uint32_t state = MEM32(esp + 8);
     sub_001ED1F7_gen();
-    if (eax == 0)
+    if (eax == 0) {
         nfsu1_steplock_pad_state(state);
+        nfsu1_pause_pad_state(state);
+    }
 }
 
 /* NFSU1_PROBE: who draws the race's random numbers, from which thread (a proof tool). */

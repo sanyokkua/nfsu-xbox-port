@@ -28,6 +28,9 @@ int  nfsu1_reflections_on(void);
 const char *nfsu1_game_dir(void);        /* NFSU2_GAME_DIR, else "game" */
 int  nfsu1_newest_save(char *stem, size_t cap);   /* saves on disk; stem of the newest */
 void nfsu1_host_init(void);              /* timer watchdog, R3 hook */
+void overlay_host_pause(int paused);     /* the settings menu opens (1) or closes (0): the overlay's render thread */
+void nfsu1_pause_pad_state(uint32_t state);   /* after XInputGetState: the menu's Start press, while driving */
+void nfsu1_overlay_test_step(long race_step); /* NFSU1_PAUSE_TEST (overlay/nfsu1_pad.cpp): after each game step */
 
 /* ---- step lock (nfsu1_steplock.c) ---- */
 int      nfsu1_steplock_on(void);           /* NFSU1_STEP_LOCK=30 */
@@ -38,6 +41,8 @@ unsigned nfsu1_steplock_flip(unsigned field);   /* a Present's interval field ->
 void     nfsu1_steplock_pad_state(uint32_t state);   /* NFSU1_PAD_STEPS: after XInputGetState, its XINPUT_STATE */
 uint32_t nfsu1_steplock_clock(uint32_t real, uint32_t from);   /* the step clock: a counter read's value */
 int      nfsu1_steplock_seed(uint32_t *seed);  /* NFSU1_SEED=<hex>: 1 and the seed when set */  /* NFSU1_STEP_CLOCK: the title's counter read */
+long     nfsu1_steplock_race_step(void);   /* steps since the race started; -1 outside a race */
+unsigned long long nfsu1_steplock_steps(void);   /* game steps so far */
 void     nfsu1_steplock_probe(int kind, uint32_t ret, uint32_t ret2);  /* NFSU1_PROBE: 1 random draw, 2 clock read */
 
 /* ---- decisions without runtime or guest (nfsu1_logic.c) ---- */
@@ -57,6 +62,19 @@ float nfsu1_lock_dt(int xbox_vblanks);      /* the step's frame time: xbox_vblan
 void  nfsu1_lock_reset(Nfsu1Lock *s);
 void  nfsu1_lock_step(Nfsu1Lock *s, long long now, int vblanks);    /* a step of `vblanks` begins at vblank `now` */
 int   nfsu1_lock_flip(Nfsu1Lock *s, long long now, int title_vblanks); /* vblanks to wait for this step's flip */
+
+/* Overlay pause: when the settings menu opens while the player drives, the title gets one Start press, so it shows its
+ * own pause menu. One call per title pad read (once per game step). gen: how many times the menu has opened; open: it
+ * is open now; driving: a race whose clock runs; paused: the title's pause is on. Returns the buttons to add to the
+ * read (0x10 Start, or 0); *event says what happened, for the log. */
+enum { NFSU1_PAUSE_PRESS_READS = 3, NFSU1_PAUSE_CONFIRM_READS = 30 };
+enum { NFSU1_PEV_NONE, NFSU1_PEV_PRESSED, NFSU1_PEV_SKIPPED, NFSU1_PEV_CONFIRMED, NFSU1_PEV_NOT_CONFIRMED };
+typedef struct {
+    unsigned gen_done;      /* the last open already decided */
+    int phase;              /* 0 idle, 1 pressing Start, 2 waiting for the title's pause */
+    int reads;              /* reads in this phase */
+} Nfsu1Pause;
+unsigned nfsu1_pause_read(Nfsu1Pause *s, unsigned gen, int open, int driving, int paused, int *event);
 
 enum { NFSU1_TIMER_ENTRIES = 63, NFSU1_TIMER_SIZE = 0x44 };
 typedef struct {
