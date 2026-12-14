@@ -12,7 +12,7 @@
 #include <stdint.h>
 
 /* ---- boot (nfsu1_main.c) ---- */
-int  nfsu2_game_main(void);              /* called by apple_main.c on the game thread */
+int  nfsu2_game_main(void);              /* called by mac_main.c on the game thread */
 
 /* ---- options (nfsu1_options_game.c) ---- */
 void nfsu1_options_load(void);           /* once at boot */

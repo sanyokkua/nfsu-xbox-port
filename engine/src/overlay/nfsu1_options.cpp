@@ -203,7 +203,14 @@ static const char *const g_about[] = {
   nullptr,
 };
 
+namespace ov {
+bool settings_save();   // overlay/core/overlay_core.h
+}
+
 extern "C" {
+// The host's quit: settings.ini written once more (the overlay also writes it at each change).
+void nfsu1_settings_flush(void) { ov::settings_save(); }
+
 const OverlayRow *overlay_game_rows(int *count) { *count = COUNT(g_rows); return g_rows; }
 const OverlayGameInfo *overlay_game_info(void) { return &g_info; }
 const OverlayControl *overlay_game_controls(int *count) { *count = COUNT(g_controls); return g_controls; }
