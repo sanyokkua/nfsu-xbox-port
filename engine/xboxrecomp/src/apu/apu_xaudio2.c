@@ -254,11 +254,7 @@ void xa2_get_stats(Xa2Stats *out)
 #define SDLA_BLOCK_SAMPLES 256
 #define SDLA_BLOCK_BYTES   (SDLA_BLOCK_SAMPLES * SDLA_CHANNELS * (int)sizeof(int16_t))
 #define SDLA_MAX_SAMPLES   1024
-#ifdef __SWITCH__
-#define SDLA_DEFAULT_BLOCKS 12
-#else
 #define SDLA_DEFAULT_BLOCKS 8
-#endif
 
 static SDL_AudioDeviceID g_sdla_dev = 0;
 static int               g_sdla_target = SDLA_DEFAULT_BLOCKS;

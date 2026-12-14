@@ -829,7 +829,6 @@ static void bridge_run_thread_inline(recomp_func_t fn, uint32_t ctx1,
     g_esp += 12;
 }
 
-void xbox_nx_retag_thread(void *entry);   /* win32_compat.c; Switch CPU report */
 void xbox_guest_pin(int interrupt);       /* win32_compat.c: one core for guest code */
 
 static DWORD WINAPI bridge_thread_main(LPVOID param)
@@ -857,7 +856,6 @@ static DWORD WINAPI bridge_thread_main(LPVOID param)
     }
     free(s);
     guest_thread_self();
-    xbox_nx_retag_thread((void *)fn);
     xbox_guest_pin(0);
 
     bridge_run_thread_inline(fn, ctx1, ctx2);
@@ -3475,10 +3473,6 @@ static DWORD WINAPI kernel_timer_thread(LPVOID unused)
 
     (void)unused;
     xbox_guest_pin(1);             /* DPCs and vblank: interrupt-like, guest core */
-    {
-        extern void xbox_nx_raise_timer_thread(void);   /* win32_compat.c */
-        xbox_nx_raise_timer_thread();
-    }
     if (slot < 0) {
         fprintf(stderr, "  [KERNEL] timer thread has no worker stack; "
                         "timer DPCs will not run\n");

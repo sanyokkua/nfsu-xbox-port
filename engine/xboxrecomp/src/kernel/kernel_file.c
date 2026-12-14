@@ -804,82 +804,10 @@ static void file_failed(const char *op, int e, const char *path)
 /* The descriptor of a directory handle on hosts that cannot open() one. */
 #define XBOX_DIR_FD (-2)
 
-#if defined(__SWITCH__)
-#include <pthread.h>
-
-/* File I/O never touches guest memory directly on Horizon.
- *
- * Guest RAM is code memory (svcCreateCodeMemory + MapOwner), and a read() or
- * write() on the SD card hands its buffer to the fs service over IPC. The
- * title's page-sized reads into its heap go through, but the save code's
- * small reads into buffers that don't start on a page -- SaveMeta.xbx's
- * 2-byte BOM, then 280 bytes -- never came back: the console froze with
- * nothing more in the log (ams.mitm, which fronts the SD card, has aborted
- * on the same path). Eden doesn't check IPC buffers, so only hardware showed
- * it. Everything goes through an ordinary .bss buffer instead. */
-#define XBOX_IO_BOUNCE (256u * 1024u)
-static char s_io_bounce[XBOX_IO_BOUNCE] __attribute__((aligned(0x1000)));
-static pthread_mutex_t s_io_bounce_lock = PTHREAD_MUTEX_INITIALIZER;
-
-static ssize_t host_read(int fd, void *buf, size_t len)
-{
-    size_t done = 0;
-
-    pthread_mutex_lock(&s_io_bounce_lock);
-    while (done < len) {
-        size_t want = len - done < XBOX_IO_BOUNCE ? len - done : XBOX_IO_BOUNCE;
-        ssize_t n = read(fd, s_io_bounce, want);
-        if (n < 0) {
-            if (!done) {
-                pthread_mutex_unlock(&s_io_bounce_lock);
-                return -1;
-            }
-            break;
-        }
-        memcpy((char *)buf + done, s_io_bounce, (size_t)n);
-        done += (size_t)n;
-        if ((size_t)n < want)
-            break;                          /* end of file */
-    }
-    pthread_mutex_unlock(&s_io_bounce_lock);
-    return (ssize_t)done;
-}
-
-static ssize_t host_write(int fd, const void *buf, size_t len)
-{
-    size_t done = 0;
-
-    pthread_mutex_lock(&s_io_bounce_lock);
-    while (done < len) {
-        size_t want = len - done < XBOX_IO_BOUNCE ? len - done : XBOX_IO_BOUNCE;
-        ssize_t n;
-        memcpy(s_io_bounce, (const char *)buf + done, want);
-        n = write(fd, s_io_bounce, want);
-        if (n < 0) {
-            if (!done) {
-                pthread_mutex_unlock(&s_io_bounce_lock);
-                return -1;
-            }
-            break;
-        }
-        done += (size_t)n;
-        if ((size_t)n < want)
-            break;
-    }
-    pthread_mutex_unlock(&s_io_bounce_lock);
-    return (ssize_t)done;
-}
-/* No pread here: everything goes through the bounce buffer (seek, then read). */
-static ssize_t host_pread(int fd, void *buf, size_t len, off_t off)
-{ lseek(fd, off, SEEK_SET); return host_read(fd, buf, len); }
-static ssize_t host_pwrite(int fd, const void *buf, size_t len, off_t off)
-{ lseek(fd, off, SEEK_SET); return host_write(fd, buf, len); }
-#else
 #define host_read  read
 #define host_write write
 #define host_pread  pread
 #define host_pwrite pwrite
-#endif
 
 /* fstat, or stat of the handle's path for a directory handle. */
 static int handle_stat(HANDLE h, int fd, struct stat *st)
@@ -913,23 +841,7 @@ NTSTATUS __stdcall xbox_NtCreateFile(
     if (CreateOptions & XBOX_FILE_DIRECTORY_FILE) {
         if (CreateDisposition == XBOX_FILE_CREATE || CreateDisposition == XBOX_FILE_OPEN_IF)
             mkdir(host_path, 0755);   /* EEXIST is fine */
-#if defined(__SWITCH__)
-        /* Horizon's filesystem layer cannot open() a directory. A
-         * directory handle only needs its path (enumeration uses opendir on
-         * it), so it gets a descriptor that names no file; the calls that
-         * would fstat it stat the path instead (handle_stat). */
-        {
-            struct stat dst;
-            if (stat(host_path, &dst) == 0 && S_ISDIR(dst.st_mode)) {
-                fd = XBOX_DIR_FD;
-            } else {
-                errno = ENOENT;
-                fd = -1;
-            }
-        }
-#else
         fd = open(host_path, O_RDONLY | O_DIRECTORY);
-#endif
     } else {
         fd = open(host_path, posix_open_flags(DesiredAccess, CreateDisposition), 0644);
     }
@@ -1216,12 +1128,7 @@ NTSTATUS __stdcall xbox_NtQueryVolumeInformationFile(
              * XBOX_SECTORS_PER_CLUSTER above. */
             info->BytesPerSector = XBOX_BYTES_PER_SECTOR;
             info->SectorsPerAllocationUnit = XBOX_SECTORS_PER_CLUSTER;
-#if defined(__SWITCH__)
-            (void)vfs;
-            if (0) {                    /* newlib has no fstatvfs */
-#else
             if (fd >= 0 && fstatvfs(fd, &vfs) == 0) {
-#endif
                 ULONGLONG cs = (ULONGLONG)info->BytesPerSector * info->SectorsPerAllocationUnit;
                 ULONGLONG total = (ULONGLONG)vfs.f_blocks * vfs.f_frsize;
                 ULONGLONG avail = (ULONGLONG)vfs.f_bavail * vfs.f_frsize;

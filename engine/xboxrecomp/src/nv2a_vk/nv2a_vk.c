@@ -48,15 +48,9 @@
 #include "../nv2a_gl/gl_vsh.h"
 #include "../kernel/nv2a_backend.h"
 
-#if defined(__SWITCH__)
-#include <switch.h>
-#define VK_USE_PLATFORM_VI_NN 1
-#endif
 #include <vulkan/vulkan.h>
-#if !defined(__SWITCH__)
 #include <SDL.h>
 #include <SDL_vulkan.h>
-#endif
 #include <glslang/Include/glslang_c_interface.h>
 #include <glslang/Public/resource_limits_c.h>
 
@@ -130,9 +124,7 @@ static uint32_t       s_sc_count;
 static VkImage        s_sc_images[8];
 static VkImageView    s_sc_views[8];
 static int            s_headless;
-#if !defined(__SWITCH__)
 static SDL_Window    *s_win;
-#endif
 
 static uint32_t mem_type(uint32_t bits, VkMemoryPropertyFlags want)
 {
@@ -1647,11 +1639,7 @@ static int s_cache_off = -1;
 
 static const char *cache_dir(void)
 {
-#if defined(__SWITCH__)
-    return "sdmc:/switch/nfsu1x/";
-#else
     return "";
-#endif
 }
 
 static int cache_path(char *out, size_t cap, const char *name)
@@ -2265,53 +2253,13 @@ static uint32_t s_pace_interval;
 static int pace_on(void)
 {
     if (s_pace < 0) {
-#if defined(__SWITCH__)
-        const char *e = getenv("RECOMP_VK_PACE");
-        s_pace = !(e && *e == '0') && !s_headless;
-#else
         s_pace = 0;
-#endif
     }
     return s_pace;
 }
 
 static void pace_flip(void)
 {
-#if defined(__SWITCH__)
-    extern uint32_t xbox_vblank_count(void);
-    static uint32_t last_vb, hist[8], nhist;
-    static int told;
-    uint32_t vb = xbox_vblank_count(), d = vb - last_vb, slow = 0, want, i;
-    static int cap30 = -1;
-
-    if (cap30 < 0) {
-        const char *e = getenv("NFSU2_FPS_CAP");
-        cap30 = e && atoi(e) == 30;
-    }
-
-    last_vb = vb;
-    if (!pace_on() || d < 1 || d > 8)
-        return;
-    hist[nhist++ & 7] = d;
-    if (nhist < 8)
-        return;
-    for (i = 0; i < 8; i++)
-        slow += hist[i] > 1;
-    if (slow > 5 && cap30)
-        want = 2;
-    else if (slow <= 2)
-        want = 1;
-    else
-        want = s_pace_interval ? s_pace_interval : 1;
-    if (want == s_pace_interval)
-        return;
-    if (R_SUCCEEDED(nwindowSetSwapInterval(nwindowGetDefault(), want))) {
-        if (told++ < 6)
-            LOGE("swap interval %u (title flips every %s vblank)\n", want,
-                 want == 2 ? "second" : "");
-        s_pace_interval = want;
-    }
-#endif
 }
 
 static int create_swapchain(void)
@@ -2428,9 +2376,6 @@ static int ready(void)
     glslang_initialize_process();
 
     iext[niext++] = VK_KHR_SURFACE_EXTENSION_NAME;
-#if defined(__SWITCH__)
-    iext[niext++] = VK_NN_VI_SURFACE_EXTENSION_NAME;
-#else
     {
         const char *e = getenv("RECOMP_VK_HEADLESS");
         const char *drv = getenv("SDL_VIDEODRIVER");
@@ -2463,7 +2408,6 @@ static int ready(void)
         if (v && *v == '1')
             layers[nlayers++] = "VK_LAYER_KHRONOS_validation";
     }
-#endif
     ai.pApplicationName = "nfsu2x";
     ai.pEngineName = "xboxrecomp";
     ai.apiVersion = VK_API_VERSION_1_3;
@@ -2553,23 +2497,10 @@ static int ready(void)
         return 0;
     }
 
-#if defined(__SWITCH__)
-    {
-        NWindow *win = nwindowGetDefault();
-        VkViSurfaceCreateInfoNN sci = { VK_STRUCTURE_TYPE_VI_SURFACE_CREATE_INFO_NN };
-        nwindowSetDimensions(win, 1280, 720);
-        sci.window = win;
-        if (vkCreateViSurfaceNN(s_inst, &sci, NULL, &s_surface) != VK_SUCCESS) {
-            LOGE("vkCreateViSurfaceNN failed\n");
-            return 0;
-        }
-    }
-#else
     if (!s_headless && !SDL_Vulkan_CreateSurface(s_win, s_inst, &s_surface)) {
         LOGE("SDL_Vulkan_CreateSurface: %s\n", SDL_GetError());
         s_headless = 1;
     }
-#endif
 
     qci.queueFamilyIndex = s_qfam;
     qci.queueCount = 1;
@@ -4337,12 +4268,10 @@ static void vk_flip(void)
     frame_begin();
     VT("flip %u: next frame recording\n", s_frame);
     s_dyn_valid = 0;
-#if !defined(__SWITCH__)
     if (s_win) {
         SDL_Event e;
         while (SDL_PollEvent(&e)) { }
     }
-#endif
 }
 
 /* ── Recording on a thread of its own (RECOMP_VK_THREAD=1) ────────────
@@ -4639,11 +4568,7 @@ static void q_flip(void)
 
 static void *q_vk_thread(void *arg)
 {
-    extern void xbox_nx_pin_renderer(void);
-    extern void xbox_nx_track_thread(void *entry);
     (void)arg;
-    xbox_nx_pin_renderer();
-    xbox_nx_track_thread((void *)q_vk_thread);
     for (;;) {
         size_t avail = __atomic_load_n(&s_q_head, __ATOMIC_SEQ_CST) - s_q_tail;
         uint8_t *rec;

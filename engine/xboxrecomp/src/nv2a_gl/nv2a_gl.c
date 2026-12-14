@@ -885,11 +885,7 @@ static const char *prog_cache_path(void)
         return NULL;
     if (e && *e)
         return e;
-#if defined(__SWITCH__)
-    return "sdmc:/switch/nfsu1x/progcache.bin";
-#else
     return "progcache.bin";
-#endif
 }
 
 static void prog_cache_append(const Nv2aRawBatch *b, const Nv2aPshKey *pk)
@@ -2470,11 +2466,7 @@ static void q_flip(void)
 
 static void *q_gl_thread(void *arg)
 {
-    extern void xbox_nx_spread_thread(void);
-    extern void xbox_nx_track_thread(void *entry);
     (void)arg;
-    xbox_nx_spread_thread();
-    xbox_nx_track_thread((void *)q_gl_thread);
     for (;;) {
         size_t avail = __atomic_load_n(&s_q_head, __ATOMIC_SEQ_CST) - s_q_tail;
         uint8_t *rec;

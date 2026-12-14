@@ -3,8 +3,7 @@ cmake_minimum_required(VERSION 3.20)
 # ============================================================================
 # Need for Speed: Underground 2 (Xbox, NTSC-U) - Static Recompilation
 #
-# Hosts: Windows (MSVC, D3D11), Linux (GCC, SDL2 + OpenGL) and Nintendo
-# Switch homebrew (devkitA64 + libnx, built with switch/build.sh).
+# Hosts: Windows (MSVC, D3D11), Linux (GCC, SDL2 + OpenGL) and macOS (Metal).
 # ============================================================================
 
 project(nfsu2_recomp C)
@@ -30,8 +29,7 @@ if(NOT EXISTS "${NFSU2_GEN_DIR}/recomp_funcs.h")
                         "with --gen-dir, or pass -DNFSU2_GEN_DIR=<dir>.")
 endif()
 
-# The Vulkan renderer (xboxrecomp nv2a_vk) instead of OpenGL. On the Switch it
-# links mesa-switch's static NVK (NVK_SDK) and builds nfsu1x-vulkan.nro.
+# The Vulkan renderer (xboxrecomp nv2a_vk) instead of OpenGL.
 option(NFSU2_VULKAN "Render with Vulkan instead of OpenGL" OFF)
 set(XBOXRECOMP_VULKAN ${NFSU2_VULKAN} CACHE BOOL "" FORCE)
 # Apple: the native Metal renderer (nv2a_metal, from nfsu2-ios), the default at
@@ -55,8 +53,6 @@ set(GAME_SOURCES
     src/main.c
     src/nfsu1_extras.c
     src/recomp_manual.c
-    src/switch_nx.c
-    src/switch_saltynx.c
 )
 
 if(WIN32)
@@ -139,8 +135,7 @@ if(NFSU2_FFMPEG_DIR)
     endif()
     target_sources(${PROJECT_NAME} PRIVATE src/movie_vp6.c)
     target_compile_definitions(${PROJECT_NAME} PRIVATE NFSU2_NATIVE_VP6=1)
-    # BEFORE: the Switch portlibs include dir has devkitPro's (GPL) FFmpeg headers.
-    target_include_directories(${PROJECT_NAME} BEFORE PRIVATE "${NFSU2_FFMPEG_DIR}/include")
+    target_include_directories(${PROJECT_NAME} PRIVATE "${NFSU2_FFMPEG_DIR}/include")
     target_link_libraries(${PROJECT_NAME} PRIVATE
         "${NFSU2_FFMPEG_DIR}/lib/libavcodec.a" "${NFSU2_FFMPEG_DIR}/lib/libavutil.a")
 endif()
@@ -167,9 +162,9 @@ if(WIN32)
     endif()
 else()
     # The generated chunks are huge straight-line functions; -O1 keeps GCC's
-    # memory and time per chunk sane while still allocating registers. The
-    # Switch's CPU is the bottleneck there, so it gets -O2; so does Apple arm64.
-    if(NINTENDO_SWITCH OR APPLE)
+    # memory and time per chunk sane while still allocating registers. Apple
+    # arm64 gets -O2.
+    if(APPLE)
         set(NFSU2_GEN_OPT "-O2" CACHE STRING "Optimisation for the lifted code")
     else()
         set(NFSU2_GEN_OPT "-O1" CACHE STRING "Optimisation for the lifted code")
@@ -181,8 +176,8 @@ else()
     option(NFSU2_LTO "Link-time optimisation of the lifted code" OFF)
     set(NFSU2_LTO_JOBS "4" CACHE STRING "Parallel LTO link jobs")
     # -ffp-contract=off: x86 rounds every SSE mul and add; GCC on AArch64
-    # fuses a*b+c into fmadd by default, so the Switch computed different
-    # floats from the same guest code.
+    # fuses a*b+c into fmadd by default, so arm64 computed different floats
+    # from the same guest code.
     set(NFSU2_GEN_FLAGS "${NFSU2_GEN_OPT};-w;-fno-strict-aliasing;-fwrapv;-ffp-contract=off")
     if(NFSU2_LTO)
         list(APPEND NFSU2_GEN_FLAGS "-flto=auto")
@@ -194,54 +189,6 @@ else()
     set_source_files_properties(${RECOMP_GEN_SOURCES} PROPERTIES
         COMPILE_OPTIONS "${NFSU2_GEN_FLAGS}")
     target_link_libraries(${PROJECT_NAME} PRIVATE m)
-endif()
-
-# ── Nintendo Switch homebrew (devkitA64 + libnx) ────────────────
-#
-# Build with switch/build.sh. The NRO reads the extracted disc from
-# sdmc:/switch/nfsu1x/game/ (never an ISO); logs and nfsu1x_env.txt live in
-# sdmc:/switch/nfsu1x/.
-if(NINTENDO_SWITCH)
-    set(NFSU2_SWITCH_APP_NAME "NFS Underground (Xbox recomp)" CACHE STRING
-        "Title shown in the homebrew menu")
-    set(NFSU2_SWITCH_AUTHOR "nfsu2-xbox" CACHE STRING "Author shown in the homebrew menu")
-    # The release lives here, not in the cache: a cached default stays at
-    # whatever the build directory was first configured with.
-    # -DNFSU2_SWITCH_VERSION_OVERRIDE=x sets another one.
-    set(NFSU2_SWITCH_VERSION "0.4.0")
-    if(NFSU2_SWITCH_VERSION_OVERRIDE)
-        set(NFSU2_SWITCH_VERSION "${NFSU2_SWITCH_VERSION_OVERRIDE}")
-    endif()
-    set(NFSU2_SWITCH_ICON "${CMAKE_CURRENT_SOURCE_DIR}/assets/icon.jpg" CACHE FILEPATH
-        "256x256 JPEG icon (libnx default when empty)")
-
-    if(NFSU2_VULKAN)
-        # No GL: SDL is only the audio output; NVK comes with nv2a_vk.
-        target_link_libraries(${PROJECT_NAME} PRIVATE nx m)
-    else()
-        # switch-sdl2's GL path is EGL on switch-mesa.
-        target_link_libraries(${PROJECT_NAME} PRIVATE EGL glapi drm_nouveau nx m)
-    endif()
-    # SDL's audio thread gets a real-time priority and audren gaps are
-    # counted (switch_nx.c, "SDL's audio thread").
-    target_link_options(${PROJECT_NAME} PRIVATE
-        "LINKER:--wrap=SDL_SYS_SetThreadPriority"
-        "LINKER:--wrap=audrvVoiceAddWaveBuf")
-    set_property(SOURCE src/switch_nx.c APPEND PROPERTY
-        INCLUDE_DIRECTORIES "${XBOXRECOMP_DIR}/src/apu")
-    # switch_nx.c's loading screen asks EGL for the on-screen size.
-    target_include_directories(${PROJECT_NAME} PRIVATE "$ENV{DEVKITPRO}/portlibs/switch/include")
-
-    set(NFSU2_NACP "${CMAKE_CURRENT_BINARY_DIR}/nfsu1x.nacp")
-    nx_generate_nacp(OUTPUT "${NFSU2_NACP}"
-        NAME "${NFSU2_SWITCH_APP_NAME}"
-        AUTHOR "${NFSU2_SWITCH_AUTHOR}"
-        VERSION "${NFSU2_SWITCH_VERSION}")
-    if(NFSU2_SWITCH_ICON)
-        nx_create_nro(${PROJECT_NAME} NACP "${NFSU2_NACP}" ICON "${NFSU2_SWITCH_ICON}")
-    else()
-        nx_create_nro(${PROJECT_NAME} NACP "${NFSU2_NACP}")
-    endif()
 endif()
 
 # Unit tests (ctest): the save-folder path rules of kernel_path.c and the paths.ini parser.

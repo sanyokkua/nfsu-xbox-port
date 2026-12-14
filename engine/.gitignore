@@ -48,8 +48,6 @@ game/
 Thumbs.db
 .DS_Store
 
-# Switch SD staging (contains game data)
-switch_sd/
 !xboxrecomp/tools/conformance/test.xbe
 
 # Build outputs and captures

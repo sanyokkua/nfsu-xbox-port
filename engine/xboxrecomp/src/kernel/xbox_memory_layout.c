@@ -1226,9 +1226,7 @@ static DWORD WINAPI nv2a_flag_thread(LPVOID param)
 
 static DWORD WINAPI nv2a_ack_thread(LPVOID param)
 {
-    extern void xbox_nx_pin_executor(void);   /* win32_compat.c: core 1 (Switch) */
     volatile uint32_t *regs = (volatile uint32_t *)param;
-    xbox_nx_pin_executor();
     while (!InterlockedCompareExchange(&g_nv2a_ack_stop, 0, 0)) {
         nv2a_ack_flags(regs);
         {
@@ -2292,11 +2290,7 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
         GetSystemInfo(&si);
         host_page = (long)si.dwPageSize;
 #else
-#if defined(__SWITCH__)
-        long host_page = 4096;          /* Horizon pages are 4 KB */
-#else
         long host_page = sysconf(_SC_PAGESIZE);
-#endif
 #endif
         if (host_page > 0 && (uint32_t)host_page > XBOX_TIB_MAIN) {
             fprintf(stderr, "  RECOMP_TRAP_NULL: not available -- the host page "
