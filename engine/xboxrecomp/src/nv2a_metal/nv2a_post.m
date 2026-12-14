@@ -7,7 +7,7 @@
  * render scale and square pixels, mip level choice and sampler policy, the
  * 16:10 crop, the FPS counter and present pacing. Written from a behaviour
  * description (formulas, constants, order of passes) and the public FXAA 3.11
- * algorithm; it shares no code with the renderer it replaced.
+ * algorithm. In progress: parts are being rewritten (see TODO(rewrite)).
  *
  * Failure policy: if the effects' shaders do not compile, the effects switch
  * themselves off (one log line each) and the renderer carries on with the plain
@@ -30,9 +30,7 @@ extern volatile int nv2a_mtl_fps_overlay;
 extern volatile float nfsu2_hud_visible;
 extern volatile uint32_t nfsu2_movie_draws;
 extern int xbox_video_widescreen(void);
-extern void xbox_vblank_nudge(long long us);
 extern long long xbox_vblank_period_us(void);
-extern long long xbox_vblank_next_us(void);
 
 #define PLOG(...) fprintf(stderr, "  [MTL] " __VA_ARGS__)
 
@@ -42,216 +40,15 @@ extern long long xbox_vblank_next_us(void);
 
 #define MSL(...) #__VA_ARGS__
 
-static const char *const kPostMsl =
+/* TODO(rewrite): post-effect shader source (vertex pass plus gamma, FXAA, AO, bloom and composite
+ * fragment functions) is being rewritten. Until then the source is empty, the library compile fails and
+ * the existing "shaders failed -> effects off" path takes over. */
+static const char *const kPostMsl = "";
+
+/* FPS counter pipeline (kept): compiled separately so it does not depend on the effects source. */
+static const char *const kCounterMsl =
 "#include <metal_stdlib>\nusing namespace metal;\n"
 MSL(
-struct VOut { float4 pos [[position]]; float2 uv; };
-
-/* Full-screen strip; r = (u0, v0, u1, v1) is the part of the source to show. */
-vertex VOut post_vs(uint vid [[vertex_id]], constant float4& r [[buffer(0)]]) {
-    float2 q = float2((vid & 1) != 0 ? 1.0 : 0.0, (vid & 2) != 0 ? 1.0 : 0.0);
-    VOut o;
-    o.pos = float4(q.x * 2.0 - 1.0, 1.0 - q.y * 2.0, 0.0, 1.0);
-    o.uv = mix(r.xy, r.zw, q);
-    return o;
-}
-
-/* ---- present: gamma and FXAA ---- */
-/* G = (exponent, tint r, tint g, tint b) */
-float3 grade(float3 c, constant float4& G) {
-    return pow(max(c, float3(0.0)), float3(G.x)) * G.yzw;
-}
-
-fragment float4 gamma_fs(VOut in [[stage_in]], texture2d<float> t [[texture(0)]],
-                         sampler s [[sampler(0)]], constant float4& G [[buffer(0)]]) {
-    float4 c = t.sample(s, in.uv);
-    return float4(grade(c.rgb, G), c.a);
-}
-
-float luma_of(float3 c) { return dot(c, float3(0.299, 0.587, 0.114)); }
-
-fragment float4 fxaa_fs(VOut in [[stage_in]], texture2d<float> t [[texture(0)]],
-                        sampler s [[sampler(0)]], constant float4& G [[buffer(0)]]) {
-    float2 r = float2(1.0 / float(t.get_width()), 1.0 / float(t.get_height()));
-    float2 uv = in.uv;
-    float3 cM = t.sample(s, uv).rgb;
-    float M = luma_of(cM);
-    float U = luma_of(t.sample(s, uv + float2(0.0, -r.y)).rgb);
-    float D = luma_of(t.sample(s, uv + float2(0.0, r.y)).rgb);
-    float L = luma_of(t.sample(s, uv + float2(-r.x, 0.0)).rgb);
-    float R = luma_of(t.sample(s, uv + float2(r.x, 0.0)).rgb);
-    float hi = max(M, max(max(U, D), max(L, R)));
-    float lo = min(M, min(min(U, D), min(L, R)));
-    float range = hi - lo;
-    if (range < max(0.0312, 0.125 * hi))
-        return float4(grade(cM, G), 1.0);
-
-    float UL = luma_of(t.sample(s, uv + float2(-r.x, -r.y)).rgb);
-    float UR = luma_of(t.sample(s, uv + float2(r.x, -r.y)).rgb);
-    float DL = luma_of(t.sample(s, uv + float2(-r.x, r.y)).rgb);
-    float DR = luma_of(t.sample(s, uv + float2(r.x, r.y)).rgb);
-    float DU = D + U, LR = L + R;
-    float leftC = DL + UL, downC = DL + DR, rightC = DR + UR, upC = UR + UL;
-    float edgeH = abs(leftC - 2.0 * L) + 2.0 * abs(DU - 2.0 * M) + abs(rightC - 2.0 * R);
-    float edgeV = abs(upC - 2.0 * U) + 2.0 * abs(LR - 2.0 * M) + abs(downC - 2.0 * D);
-    bool hor = edgeH >= edgeV;
-
-    float l1 = hor ? U : L, l2 = hor ? D : R;
-    float g1 = l1 - M, g2 = l2 - M;
-    bool first = abs(g1) >= abs(g2);
-    float gradScaled = 0.25 * max(abs(g1), abs(g2));
-    float stp = hor ? r.y : r.x;
-    float avg;
-    if (first) { stp = -stp; avg = 0.5 * (l1 + M); }
-    else       { avg = 0.5 * (l2 + M); }
-
-    float2 start = uv;
-    if (hor) start.y += stp * 0.5; else start.x += stp * 0.5;
-    float2 along = hor ? float2(r.x, 0.0) : float2(0.0, r.y);
-
-    float2 p1 = start - along, p2 = start + along;
-    float e1 = luma_of(t.sample(s, p1).rgb) - avg;
-    float e2 = luma_of(t.sample(s, p2).rgb) - avg;
-    bool done1 = abs(e1) >= gradScaled, done2 = abs(e2) >= gradScaled;
-    if (!done1) p1 -= along;
-    if (!done2) p2 += along;
-    const float Q[8] = {0.0, 0.0, 1.0, 1.5, 2.0, 2.0, 4.0, 8.0};
-    for (int k = 2; k <= 7 && !(done1 && done2); k++) {
-        if (!done1) { e1 = luma_of(t.sample(s, p1).rgb) - avg; done1 = abs(e1) >= gradScaled; }
-        if (!done2) { e2 = luma_of(t.sample(s, p2).rgb) - avg; done2 = abs(e2) >= gradScaled; }
-        if (!done1) p1 -= along * Q[k];
-        if (!done2) p2 += along * Q[k];
-    }
-
-    float d1 = hor ? (uv.x - p1.x) : (uv.y - p1.y);
-    float d2 = hor ? (p2.x - uv.x) : (p2.y - uv.y);
-    bool nearFirst = d1 < d2;
-    float dNear = nearFirst ? d1 : d2;
-    float eNear = nearFirst ? e1 : e2;
-    float span = d1 + d2;
-    float pixelOffset = 0.5 - dNear / span;
-    if ((eNear < 0.0) == (M < avg)) pixelOffset = 0.0;
-
-    float lumaAvg = (2.0 * (DU + LR) + leftC + rightC) / 12.0;
-    float s1 = clamp(abs(lumaAvg - M) / range, 0.0, 1.0);
-    float s2 = (3.0 - 2.0 * s1) * s1 * s1;
-    float subpix = s2 * s2 * 0.75;
-    float fin = max(pixelOffset, subpix);
-
-    float2 at = uv;
-    if (hor) at.y += fin * stp; else at.x += fin * stp;
-    return float4(grade(t.sample(s, at).rgb, G), 1.0);
-}
-
-/* ---- scene effects ---- */
-struct Scene {
-    float nearZ, farZ, w, h;
-    float strength, radius, debug, bloom;
-    float fade, k;
-    float2 step;
-};
-
-constant int kBayer[16] = {0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5};
-
-float lin_depth(float z, constant Scene& P) {
-    return P.nearZ / max(1.0 - z * (1.0 - P.nearZ / P.farZ), 1e-6);
-}
-float depth_at(depth2d<float> d, int2 p) {
-    int2 hi = int2(int(d.get_width()) - 1, int(d.get_height()) - 1);
-    return d.read(uint2(clamp(p, int2(0), hi)));
-}
-
-fragment float4 bright_fs(VOut in [[stage_in]], texture2d<float> src [[texture(0)]],
-                          sampler s [[sampler(0)]], constant Scene& P [[buffer(0)]]) {
-    float2 d = float2(4.0 / P.w, 4.0 / P.h);
-    float3 acc = float3(0.0);
-    for (int i = 0; i < 4; i++) {
-        float2 o = float2((i & 1) != 0 ? 0.5 : -0.5, (i & 2) != 0 ? 0.5 : -0.5) * d;
-        float3 c = src.sample(s, in.uv + o).rgb;
-        float m = max(c.r, max(c.g, c.b)), n = min(c.r, min(c.g, c.b));
-        float sat = m > 0.0 ? (m - n) / m : 0.0;
-        float thr = 0.78 + (0.6 - 0.78) * sat;
-        float w = clamp((m - thr) / (1.0 - thr), 0.0, 1.0);
-        acc += c * w;
-    }
-    return float4(acc * 0.25, 1.0);
-}
-
-fragment float4 blur_fs(VOut in [[stage_in]], texture2d<float> src [[texture(0)]],
-                        sampler s [[sampler(0)]], constant Scene& P [[buffer(0)]]) {
-    const float W[5] = {0.227027, 0.1945946, 0.1216216, 0.054054, 0.016216};
-    float3 acc = src.sample(s, in.uv).rgb * W[0];
-    for (int i = 1; i <= 4; i++) {
-        float2 o = P.step * float(i);
-        acc += src.sample(s, in.uv + o).rgb * W[i];
-        acc += src.sample(s, in.uv - o).rgb * W[i];
-    }
-    return float4(acc, 1.0);
-}
-
-fragment float4 ao_fs(VOut in [[stage_in]], depth2d<float> dep [[texture(0)]],
-                      constant Scene& P [[buffer(0)]]) {
-    int2 c = int2(in.uv * float2(P.w, P.h));
-    float raw = depth_at(dep, c);
-    if (raw >= 0.99999) return float4(1.0);
-    float z = lin_depth(raw, P);
-    float zl = lin_depth(depth_at(dep, c + int2(-1, 0)), P);
-    float zr = lin_depth(depth_at(dep, c + int2(1, 0)), P);
-    float zu = lin_depth(depth_at(dep, c + int2(0, -1)), P);
-    float zd = lin_depth(depth_at(dep, c + int2(0, 1)), P);
-    float gx = abs(z - zl) < abs(zr - z) ? (z - zl) : (zr - z);
-    float gy = abs(z - zu) < abs(zd - z) ? (z - zu) : (zd - z);
-    float rpx = clamp(P.radius * P.h / z, 3.0, 0.06 * P.h);
-    if (z > P.fade) return float4(1.0);
-    uint2 hp = uint2(in.pos.xy);
-    int idx = kBayer[(hp.y & 3) * 4 + (hp.x & 3)];
-    float a0 = (float(idx) + 0.5) / 16.0 * 6.2832;
-    float occ = 0.0;
-    for (int i = 0; i < 12; i++) {
-        float t = (float(i) + 0.5) / 12.0;
-        float a = a0 + float(i) * 2.39996;
-        float2 o = float2(cos(a), sin(a)) * rpx * sqrt(t);
-        int2 q = int2(float2(c) + o);
-        float zs = lin_depth(depth_at(dep, q), P);
-        float plane = z + o.x * gx + o.y * gy;
-        float diff = plane - zs;
-        float eps = 0.004 * z + 0.02;
-        float rng = 2.0 * P.radius;
-        occ += (diff >= eps ? 1.0 : 0.0) * clamp(1.0 - (diff - eps) / rng, 0.0, 1.0);
-    }
-    float fade = 1.0 - smoothstep(P.fade * 0.5, P.fade, z);
-    return float4(clamp(1.0 - P.strength * fade * occ / 12.0, 0.0, 1.0));
-}
-
-fragment float4 aoblur_fs(VOut in [[stage_in]], depth2d<float> dep [[texture(0)]],
-                          texture2d<float> ao [[texture(1)]], constant Scene& P [[buffer(0)]]) {
-    int2 h = int2(in.pos.xy);
-    int2 hs = int2(int(ao.get_width()), int(ao.get_height()));
-    float z0 = lin_depth(depth_at(dep, h * 2 + 1), P);
-    float acc = 0.0, ws = 0.0;
-    for (int j = -2; j <= 1; j++)
-        for (int i = -2; i <= 1; i++) {
-            int2 q = clamp(h + int2(i, j), int2(0), hs - 1);
-            float zq = lin_depth(depth_at(dep, q * 2 + 1), P);
-            float w = clamp(1.0 - abs(zq - z0) / (0.05 * z0 + 0.1), 0.0, 1.0);
-            acc += ao.read(uint2(q)).r * w;
-            ws += w;
-        }
-    return float4(ws > 0.0 ? acc / ws : 1.0);
-}
-
-fragment float4 comp_fs(VOut in [[stage_in]], texture2d<float> src [[texture(0)]],
-                        texture2d<float> ao [[texture(1)]], texture2d<float> bl [[texture(2)]],
-                        sampler s [[sampler(0)]], constant Scene& P [[buffer(0)]]) {
-    float4 c = src.sample(s, in.uv);
-    float v = ao.sample(s, in.uv).r;
-    float3 b = bl.sample(s, in.uv).rgb;
-    if (P.debug > 0.5) return float4(v, v, v, c.a);
-    float keep = smoothstep(0.55, 0.9, luma_of(c.rgb));
-    float vv = 1.0 + (v - 1.0) * P.k * (1.0 - keep);
-    return float4(c.rgb * vv + b * P.bloom * P.k, c.a);
-}
-
 /* ---- FPS counter: solid rectangles in drawable pixels ---- */
 struct SolidOut { float4 pos [[position]]; };
 vertex SolidOut solid_vs(uint vid [[vertex_id]], constant float4& r [[buffer(0)]],
@@ -355,6 +152,19 @@ void nv2a_post_init(const NvPostHost *h)
     g.host = *h;
     g.inited = 1;
     read_settings();
+    /* FPS counter: its own library, independent of the effects source. */
+    lib = [h->dev newLibraryWithSource:[NSString stringWithUTF8String:kCounterMsl] options:h->copts error:&err];
+    if (lib) {
+        g.solid_pipe = make_pipe(lib, "counter", "solid_vs", "solid_fs", MTLPixelFormatBGRA8Unorm);
+        g.solid_ok = g.solid_pipe != nil;
+    } else {
+        PLOG("counter shaders: %s\n", err.localizedDescription.UTF8String);
+    }
+    /* Effects: TODO(rewrite) source is empty, so they stay off. */
+    if (!kPostMsl[0]) {
+        PLOG("post shaders: none (effects off)\n");
+        return;
+    }
     lib = [h->dev newLibraryWithSource:[NSString stringWithUTF8String:kPostMsl] options:h->copts error:&err];
     if (!lib) {
         PLOG("post shaders: %s\n", err.localizedDescription.UTF8String);   /* effects stay off */
@@ -370,8 +180,6 @@ void nv2a_post_init(const NvPostHost *h)
     g.aoblur_pipe = make_pipe(lib, "aoblur", "post_vs", "aoblur_fs", MTLPixelFormatR8Unorm);
     g.comp_pipe = make_pipe(lib, "composite", "post_vs", "comp_fs", MTLPixelFormatBGRA8Unorm);
     g.scene_ok = g.bright_pipe && g.blur_pipe && g.ao_pipe && g.aoblur_pipe && g.comp_pipe;
-    g.solid_pipe = make_pipe(lib, "counter", "solid_vs", "solid_fs", MTLPixelFormatBGRA8Unorm);
-    g.solid_ok = g.solid_pipe != nil;
 }
 
 /* ======================================================================
@@ -680,98 +488,47 @@ void nv2a_post_fps_counter(id<MTLCommandBuffer> cb, id<MTLTexture> dst)
  * Render scale and square pixels
  * ====================================================================== */
 
-static int s_native = 1;                /* no scale chosen anywhere: follow the drawable */
-static int s_square_applied = -1;       /* nv2a_vk_square as applied (changes at a flip) */
-
+/* TODO(rewrite): render scale for a drawable height (fallback: 1). */
 static double native_scale(double drawable_h)
 {
-    double k = drawable_h / 480.0;
-    return k < 1.0 ? 1.0 : k > 4.0 ? 4.0 : k;
+    (void)drawable_h;
+    return 1.0;
 }
 
+/* TODO(rewrite): square-pixel mode (fallback: off). */
 static int square_active(void)
 {
-    static int allowed = -1;
-    if (allowed < 0) {
-        const char *e = getenv("NFSU2_SQUARE");
-        allowed = xbox_video_widescreen() && !(e && *e == '0');
-    }
-    if (s_square_applied < 0)
-        s_square_applied = !!nv2a_vk_square;
-    return allowed && s_square_applied;
+    return 0;
 }
 
-/* Surfaces smaller than the frame render at no more than NFSU2_OFFSCREEN_SCALE
- * (default 1); the 320x240 ones at NFSU2_BLUR_SCALE or half the render scale. */
+/* TODO(rewrite): scale for one surface size (fallback: 1). */
 static double surface_scale(uint32_t w, uint32_t h, double render)
 {
-    static double off = -1, blur = -2;
-    if (off < 0) {
-        const char *e = getenv("NFSU2_OFFSCREEN_SCALE");
-        off = e && *e ? strtod(e, NULL) : 1.0;
-        if (off > 0 && off < 0.5) off = 0.5;
-    }
-    if (w == 320 && h == 240) {
-        if (blur == -2) {
-            const char *e = getenv("NFSU2_BLUR_SCALE");
-            blur = e && *e ? strtod(e, NULL) : -1.0;
-        }
-        if (blur < 0 && render * 0.5 > 1.0) return render * 0.5;
-        if (blur > 0) return blur < render ? blur : render;
-    }
-    if (off > 0 && (w < 512 || h < 384) && off < render)
-        return off;
-    return render;
+    (void)w; (void)h; (void)render;
+    return 1.0;
 }
 
+/* TODO(rewrite): size of a stored surface (fallback: the incoming size unchanged). */
 void nv2a_post_stored_size(uint32_t w, uint32_t h, double scale, uint32_t max_dim,
                            uint32_t *pw, uint32_t *ph)
 {
-    double sc = surface_scale(w, h, scale);
-    double kx = sc * (square_active() ? (w < 1280 ? 4.0 / 3.0 : 2.0 / 3.0) : 1.0), ky = sc;
-    if (w * kx > (double)max_dim) kx = (double)max_dim / w;
-    if (h * ky > (double)max_dim) ky = (double)max_dim / h;
-    *pw = (uint32_t)floor(w * kx + 0.5);
-    *ph = (uint32_t)floor(h * ky + 0.5);
-    if (!*pw) *pw = 1;
-    if (!*ph) *ph = 1;
+    (void)scale; (void)max_dim;
+    (void)surface_scale; (void)square_active;
+    *pw = w ? w : 1;
+    *ph = h ? h : 1;
 }
 
+/* TODO(rewrite): initial render scale (fallback: scale 1). */
 double nv2a_post_scale_start(double drawable_h, uint32_t max_dim)
 {
-    const char *e = getenv("RECOMP_GL_SCALE");
-    int option = nv2a_vk_scale_pct >= 50;
-    double k = e ? strtod(e, NULL) : 1.0;
-    s_native = !option && !(e && *e);
-    if (s_native && drawable_h > 0.0)
-        k = native_scale(drawable_h);
-    if (option)
-        k = nv2a_vk_scale_pct / 100.0;
-    if (!(k > 0.0)) k = 1.0;
-    k = k < 0.5 ? 0.5 : k > 4.0 ? 4.0 : k;
-    if (k != 1.0)
-        PLOG("rendering at %gx (%s), surfaces up to %u\n", k,
-             option ? "Options -> Video" : s_native ? "native" : "RECOMP_GL_SCALE", max_dim);
-    return k;
+    (void)max_dim;
+    return native_scale(drawable_h);
 }
 
+/* TODO(rewrite): rescale check at each flip (fallback: never rescale). */
 int nv2a_post_scale_flip(double cur, double drawable_h, double *new_scale)
 {
-    int pct = nv2a_vk_scale_pct;
-    double k = pct < 50 ? 0.0 : pct > 400 ? 4.0 : pct / 100.0;
-    if (k > 0.0)
-        s_native = 0;
-    else if (s_native && drawable_h >= 1.0)
-        k = native_scale(drawable_h);
-    if (k > 0.0 && fabs(k - cur) > 0.01) {
-        *new_scale = k;
-        return 1;
-    }
-    if (s_square_applied >= 0 && s_square_applied != !!nv2a_vk_square) {
-        s_square_applied = !!nv2a_vk_square;
-        *new_scale = cur;
-        return 1;
-    }
+    (void)cur; (void)drawable_h; (void)new_scale;
     return 0;
 }
 
@@ -834,14 +591,10 @@ static pthread_mutex_t s_pace_lock = PTHREAD_MUTEX_INITIALIZER;
 static double s_err_sum, s_err_max;
 static uint32_t s_err_n;
 
+/* TODO(rewrite): present mode (fallback: the default, display sync + minimum hold). */
 int nv2a_post_pace_mode(void)
 {
-    static int mode = -1;
-    if (mode < 0) {
-        const char *e = getenv("NFSU2_PRESENT");
-        mode = !e || !*e ? 2 : !strcmp(e, "free") ? 0 : !strcmp(e, "sync") ? 1 : 2;
-    }
-    return mode;
+    return 2;
 }
 
 double nv2a_post_pace_hold(void)
@@ -849,33 +602,10 @@ double nv2a_post_pace_hold(void)
     return xbox_vblank_period_us() < 16000 ? 1.0 / 120.0 : 1.0 / 60.0;
 }
 
-/* The drawable was shown at presented_time (media clock, s): steer the emulated vblank
- * towards a fixed phase after that display refresh. */
+/* TODO(rewrite): vblank phase adjustment after a present (fallback: none). */
 void nv2a_post_pace_shown(double presented_time)
 {
-    static long long phase = -1;
-    long long P = xbox_vblank_period_us(), grid, err, step;
-    if (phase < 0) {
-        const char *lock = getenv("NFSU2_PRESENT_LOCK");
-        const char *ph = getenv("NFSU2_PRESENT_PHASE");
-        phase = lock && *lock == '0' ? 1000000000LL : ph && *ph ? atoll(ph) : 9000;
-    }
-    if (nv2a_post_pace_mode() == 0 || phase >= 1000000000LL || P < 8000 || P > 17000)
-        return;
-    grid = (long long)(clock_gettime_nsec_np(CLOCK_MONOTONIC) / 1000)
-         - (long long)((CACurrentMediaTime() - presented_time) * 1e6);
-    err = (xbox_vblank_next_us() - grid - (P < 16000 ? phase * P / 16667 : phase)) % P;
-    if (err > P / 2) err -= P;
-    if (err <= -P / 2) err += P;
-    step = -err / 8;
-    step = step > 250 ? 250 : step < -250 ? -250 : step;
-    if (step)
-        xbox_vblank_nudge(step);
-    pthread_mutex_lock(&s_pace_lock);
-    s_err_sum += llabs(err);
-    if (llabs(err) > s_err_max) s_err_max = (double)llabs(err);
-    s_err_n++;
-    pthread_mutex_unlock(&s_pace_lock);
+    (void)presented_time;
 }
 
 void nv2a_post_pace_error_take(double *mean_ms, double *max_ms)

@@ -121,6 +121,7 @@ static id<MTLBlitCommandEncoder>   s_blit;
  * windows only when FPS diagnostics are requested; never wait for the GPU. */
 static pthread_mutex_t s_gpu_stats_lock = PTHREAD_MUTEX_INITIALIZER;
 static double s_gpu_ms, s_gpu_max_ms;
+/* TODO(rewrite): BEGIN live borrowed piece, to be replaced: frame-time metric */
 /* Frame-time metric (RECOMP_FPS_LOG=1, "[ftime]" with each "[fps]" line): flip = time between the
  * game's flips (its vblank is emulated at 59.94 Hz, so a frame that misses its vblank shows as an
  * interval > 1.5 periods = "missed vsync"; the layer presents without display sync, so drawables
@@ -154,6 +155,7 @@ static double ft_pct(const FtStat *f, double q)
     return f->max;
 }
 static uint64_t s_gpu_samples;
+/* TODO(rewrite): END frame-time metric */
 
 static void cb_new(void)
 {
@@ -216,7 +218,6 @@ typedef struct {
     uint32_t va, pw, ph;
     __strong id<MTLTexture> tex;
     uint32_t used;
-    uint32_t first_f, first_clear;   /* frame of its first pass, and whether that pass cleared it */
 } MtDepth;
 
 #define MTL_MAX_SURF 32
@@ -276,19 +277,8 @@ static void bindings_reset(void)
     for (int i = 0; i < 4; i++) { s_tex_cur[i] = nil; s_smp_cur[i] = nil; }
 }
 
-/* Depth/stencil store decided when the pass ends (MTLStoreActionUnknown at begin): the frame's
- * last pass on a depth buffer that its frame's first pass clears (depth and stencil) drops it
- * instead of writing 33 MB at 4x back. Set by the flip. Opt-in RECOMP_MTL_DEPTH_DC=1 (A/B: fewer frames over budget, but higher GPU max spikes). */
-static int s_depth_dc_on = -1, s_end_depth_dc;
 static void end_pass(void)
 {
-    if (s_enc && s_rt_depth && s_depth_dc_on > 0) {
-        MTLStoreAction a = s_end_depth_dc && s_rt_depth->first_clear && s_rt_depth->first_f == s_frame
-                         ? MTLStoreActionDontCare : MTLStoreActionStore;
-        [s_enc setDepthStoreAction:a];
-        [s_enc setStencilStoreAction:a];
-    }
-    s_end_depth_dc = 0;
     if (s_enc) {
         [s_enc endEncoding];
         s_enc = nil;
@@ -331,44 +321,6 @@ static id<MTLBlitCommandEncoder> blit(void)
     return s_blit;
 }
 
-/* Texture uploads from guest memory go to a command buffer of their own, committed just before
- * the frame's: a blit in the frame's buffer ends the render pass, and at 4x every re-entered
- * pass loads and stores the whole back buffer and its depth (~120 MB). Safe because a texture
- * is uploaded at most once a frame, before its first draw of the frame (tex_get: checked ==
- * s_frame returns early), and Metal orders the two buffers' accesses (tracked resources).
- * RECOMP_MTL_UPLOAD_CB=0: uploads in the frame's buffer (old behaviour). */
-static __strong id<MTLCommandBuffer> s_up_cb;
-static __strong id<MTLBlitCommandEncoder> s_up_blit;
-static int s_up_on = -1;
-static id<MTLBlitCommandEncoder> upload_blit(void)
-{
-    if (s_up_on < 0) {
-        const char *e = getenv("RECOMP_MTL_UPLOAD_CB");
-        s_up_on = e && *e == '1';   /* opt-in: A/B 2026-11-07 showed no gain (splits are not uploads) */
-    }
-    if (!s_up_on)
-        return blit();
-    if (!s_up_blit) {
-        if (!s_up_cb)
-            s_up_cb = [s_queue commandBuffer];
-        s_up_blit = [s_up_cb blitCommandEncoder];
-    }
-    return s_up_blit;
-}
-/* Commits the uploads (before the frame's buffer is committed); returns it or nil. */
-static id<MTLCommandBuffer> upload_commit(void)
-{
-    id<MTLCommandBuffer> cb = s_up_cb;
-    if (s_up_blit) {
-        [s_up_blit endEncoding];
-        s_up_blit = nil;
-    }
-    if (cb)
-        [cb commit];
-    s_up_cb = nil;
-    return cb;
-}
-
 static void set_viewport(uint32_t pw, uint32_t ph)
 {
     MTLViewport vp = { 0, 0, (double)pw, (double)ph, 0.0, 1.0 };
@@ -402,16 +354,6 @@ static void set_surface_scissor(const uint32_t *r, const MtSurf *s)
 /* RECOMP_DRAW_STATS: passes per frame and attachment traffic (MB loaded / stored) on the tile GPU. */
 static uint32_t s_st_pass;
 static double s_st_ld_mb, s_st_st_mb;
-/* Depth-free passes (opt-in RECOMP_MTL_LAZY_DEPTH=1, built but not measured yet): a pass that a draw begins
- * and whose draws, in the previous frame's pass at the same index, never
- * tested or wrote depth/stencil starts without the depth buffer, so the tile
- * GPU neither loads nor stores it (33 MB each way at 4x). A draw that does
- * need it splits the pass and marks the entry, so the next frame keeps it. */
-typedef struct { uint32_t s_va, d_va; uint8_t used; } PassDepth;
-static PassDepth s_pd[2][64];
-static int s_pd_idx = -1, s_pd_draw, s_lazy_on = -1;
-static uint32_t s_pd_n, s_st_nodepth;
-static MtDepth *s_pd_want;
 static void cube_refresh_from(MtSurf *s);
 static void begin_pass_clear(MtSurf *s, MtDepth *d, uint32_t flags,
                              const float *color, double depth, uint32_t stencil)
@@ -434,15 +376,10 @@ static void begin_pass_clear(MtSurf *s, MtDepth *d, uint32_t flags,
         rp.colorAttachments[0].clearColor = MTLClearColorMake(color[0], color[1], color[2], color[3]);
     rp.colorAttachments[0].storeAction = MTLStoreActionStore;
     if (d) {
-        if (s_depth_dc_on < 0) { const char *e = getenv("RECOMP_MTL_DEPTH_DC"); s_depth_dc_on = (e && *e == '1'); }
-        if (d->first_f != s_frame) {
-            d->first_f = s_frame;
-            d->first_clear = (flags & 3) == 3;
-        }
         rp.depthAttachment.texture = d->tex;
         rp.depthAttachment.loadAction = (flags & 1) ? MTLLoadActionClear : MTLLoadActionLoad;
         rp.depthAttachment.clearDepth = depth;
-        rp.depthAttachment.storeAction = s_depth_dc_on ? MTLStoreActionUnknown : MTLStoreActionStore;
+        rp.depthAttachment.storeAction = MTLStoreActionStore;
         rp.stencilAttachment.texture = d->tex;
         rp.stencilAttachment.loadAction = (flags & 2) ? MTLLoadActionClear : MTLLoadActionLoad;
         rp.stencilAttachment.clearStencil = stencil;
@@ -464,17 +401,6 @@ static void begin_pass_clear(MtSurf *s, MtDepth *d, uint32_t flags,
     s_enc = [s_cb renderCommandEncoderWithDescriptor:rp];
     s_rt = s;
     s_rt_depth = d;
-    if (d) s_pd_want = NULL;
-    s_pd_idx = s_pd_n < 64 ? (int)s_pd_n : -1;
-    s_pd_n++;
-    if (s_pd_idx >= 0) {
-        PassDepth *e = &s_pd[s_frame & 1][s_pd_idx];
-        e->s_va = s->va;
-        e->d_va = d ? d->va : s_pd_want ? s_pd_want->va : 0;
-        e->used = d && !s_pd_draw;
-    }
-    if (!d && s_pd_want) s_st_nodepth++;
-    s_pd_draw = 0;
     s_cur_pipe = nil;
     s_dyn_valid = 0;
     bindings_reset();
@@ -486,41 +412,6 @@ static void begin_pass_clear(MtSurf *s, MtDepth *d, uint32_t flags,
 static void begin_pass(MtSurf *s, MtDepth *d)
 {
     begin_pass_clear(s, d, 0, NULL, 1.0, 0);
-}
-
-/* The depth buffer a draw's pass gets (see PassDepth). */
-static MtDepth *pass_depth(MtSurf *s, MtDepth *d, const uint32_t *r)
-{
-    int need;
-    PassDepth *p;
-    if (!d)
-        return NULL;
-    if (s_lazy_on < 0) { const char *e = getenv("RECOMP_MTL_LAZY_DEPTH"); s_lazy_on = (e && *e == '1'); }
-    if (!s_lazy_on)
-        return d;
-    need = r[0x30C / 4] || r[0x35C / 4] || r[0x32C / 4];
-    if (s_enc && s_rt == s) {
-        if (s_rt_depth == d)
-            return d;
-        if (!s_rt_depth && s_pd_want == d) {
-            if (!need)
-                return NULL;
-            if (s_pd_idx >= 0) s_pd[s_frame & 1][s_pd_idx].used = 1;
-            s_pd_want = NULL;
-            s_pd_draw = 1;
-            return d;
-        }
-    }
-    s_pd_draw = 1;
-    s_pd_want = NULL;
-    if (!need && s_pd_n < 64) {
-        p = &s_pd[(s_frame & 1) ^ 1][s_pd_n];
-        if (p->s_va == s->va && p->d_va == d->va && !p->used) {
-            s_pd_want = d;
-            return NULL;
-        }
-    }
-    return d;
 }
 
 /* A texture cleared by an empty pass (new surfaces and depth buffers). */
@@ -581,11 +472,7 @@ static void flush_frame_wait(void)
     nv2a_mtl_host_gate();
     cb = s_cb;
     watch_errors(cb);
-    {
-        id<MTLCommandBuffer> up = upload_commit();
-        [cb commit];
-        [up waitUntilCompleted];
-    }
+    [cb commit];
     [cb waitUntilCompleted];
     s_f->off = 0;
     cb_new();
@@ -741,12 +628,8 @@ typedef struct {
     __strong id<MTLTexture> tex;
     MTLPixelFormat fmt;
     uint32_t used, checked;
-    uint32_t rgen, rk;          /* replacement generation asked, scale (0 = original) */
     uint32_t levels;            /* mip levels of tex (the title's count, 1 = none) */
 } MtTex;
-
-const uint32_t *(*nv2a_tex_replace_hook)(const Nv2aTexInfo *ti, uint32_t *k);
-volatile uint32_t nv2a_tex_replace_gen = 1;
 
 #define MTL_MAX_TEX 1024
 #define TEX_BUCKETS 2048
@@ -875,7 +758,6 @@ static void tex_free(MtTex *t)
     t->va = t->color = t->w = t->h = t->pitch = t->hash = t->bytes = t->face = 0;
     t->fmt = MTLPixelFormatInvalid;
     t->used = t->checked = 0;
-    t->rgen = t->rk = 0;
 }
 
 static void tex_account(MtTex *t, uint32_t bytes)
@@ -908,26 +790,6 @@ static int is_bc(MTLPixelFormat f)
     return f == MTLPixelFormatBC1_RGBA || f == MTLPixelFormatBC2_RGBA || f == MTLPixelFormatBC3_RGBA;
 }
 
-/* `bytes` at `src`, rows `row_bytes` apart, into slice `layer` of t. */
-static void tex_upload_level(MtTex *t, const void *src, uint32_t bytes, uint32_t row_bytes,
-                             uint32_t rows, uint32_t layer, uint32_t level, uint32_t w, uint32_t h)
-{
-    void *dst;
-    size_t at = ring_alloc(bytes, 16, &dst);
-    if (!dst)
-        return;
-    memcpy(dst, src, bytes);
-    [upload_blit() copyFromBuffer:s_f->ring
-              sourceOffset:at
-         sourceBytesPerRow:row_bytes
-       sourceBytesPerImage:(NSUInteger)row_bytes * rows
-                sourceSize:MTLSizeMake(w, h, 1)
-                 toTexture:t->tex
-          destinationSlice:layer
-          destinationLevel:level
-         destinationOrigin:MTLOriginMake(0, 0, 0)];
-}
-
 static void tex_upload(MtTex *t, const void *src, uint32_t bytes, uint32_t row_bytes,
                        uint32_t rows, uint32_t layer)
 {
@@ -936,7 +798,7 @@ static void tex_upload(MtTex *t, const void *src, uint32_t bytes, uint32_t row_b
     if (!dst)
         return;
     memcpy(dst, src, bytes);
-    [upload_blit() copyFromBuffer:s_f->ring
+    [blit() copyFromBuffer:s_f->ring
               sourceOffset:at
          sourceBytesPerRow:row_bytes
        sourceBytesPerImage:(NSUInteger)row_bytes * rows
@@ -970,16 +832,10 @@ static void tex_fill(MtTex *t, uint32_t va, uint32_t layer)
     uint32_t color = t->color, w = t->w, h = t->h, pitch = t->pitch;
     Nv2aTexture nt;
 
-    if (is_bc(t->fmt)) {                                    /* DXT as it is, with its levels */
-        /* Levels follow each other in guest memory, each half the size of the last. */
-        uint32_t block = color == 0x0C ? 8 : 16, at = 0, lw = w, lh = h;
-        for (uint32_t lv = 0; lv < (t->levels ? t->levels : 1); lv++) {
-            uint32_t bytes = tex_bytes(color, lw, lh, 0);
-            tex_upload_level(t, mem + va + at, bytes, ((lw + 3) / 4) * block, (lh + 3) / 4, layer, lv, lw, lh);
-            at += bytes;
-            if (lw > 1) lw /= 2;
-            if (lh > 1) lh /= 2;
-        }
+    if (is_bc(t->fmt)) {                                    /* DXT as it is: level 0 only */
+        /* TODO(rewrite): upload the title's lower DXT levels. */
+        uint32_t block = color == 0x0C ? 8 : 16;
+        tex_upload(t, mem + va, tex_bytes(color, w, h, 0), ((w + 3) / 4) * block, (h + 3) / 4, layer);
         return;
     }
     if (color == 0x12 && pitch && !(pitch & 3) && pitch / 4 >= w) {
@@ -1017,85 +873,7 @@ static void tex_fill(MtTex *t, uint32_t va, uint32_t layer)
     }
     tex_upload(t, s_decode, w * h * 4, w * 4, h, layer);
     if (t->levels > 1 && !t->face)                  /* decoded formats: the GPU makes the lower levels */
-        [upload_blit() generateMipmapsForTexture:t->tex];
-}
-
-static uint64_t fnv64(const uint8_t *p, size_t n, uint64_t h)
-{
-    size_t i;
-    for (i = 0; i < n; i++)
-        h = (h ^ p[i]) * 0x100000001B3ull;
-    return h;
-}
-
-/* Asks the title's hook for a replacement of a 2D texture; on yes, t->tex is
- * a BGRA8 texture k times larger with the replacement in it (rk = k). */
-static int tex_replace(MtTex *t, uint32_t va)
-{
-    const uint8_t *mem = (const uint8_t *)xbox_GetMemoryOffset();
-    Nv2aTexInfo ti;
-    Nv2aTexture nt;
-    const uint32_t *px;
-    uint32_t k = 1, w = t->w, h = t->h;
-    id<MTLTexture> tex;
-    void *dst;
-    size_t at, bytes;
-
-    t->rgen = nv2a_tex_replace_gen;
-    t->rk = 0;
-    if (!nv2a_tex_replace_hook || t->face || (t->pitch && t->color != 0x0B))
-        return 0;
-    if ((size_t)w * h > s_decode_cap) {
-        free(s_decode);
-        s_decode_cap = (size_t)w * h;
-        s_decode = (uint32_t *)malloc(s_decode_cap * 4);
-    }
-    if (!s_decode)
-        return 0;
-    memset(&nt, 0, sizeof nt);
-    nt.offset = va; nt.width = w; nt.height = h; nt.color = t->color;
-    nt.addr_u = nt.addr_v = 1;
-    if (!(t->color == 0x0B ? decode_indexed(va, w, h, s_decode)
-                           : nv2a_backend_decode_texture(&nt, s_decode)))
-        return 0;
-    memset(&ti, 0, sizeof ti);
-    ti.color = t->color; ti.w = w; ti.h = h;
-    ti.flat = s_batch && !s_batch->regs[0x30C / 4];
-    ti.bytes = tex_bytes(t->color, w, h, 0);
-    ti.hash = fnv64(mem + va, ti.bytes, 0xCBF29CE484222325ull);
-    if (t->color == 0x0B)
-        ti.hash = fnv64(mem + s_palette_va, 1024, ti.hash);
-    ti.argb = s_decode;
-    px = nv2a_tex_replace_hook(&ti, &k);
-    if (!px || k < 1 || k > 16)
-        return 0;
-    {
-        /* With mips (PIT-H03: a larger picture without them shimmers). */
-        MTLTextureDescriptor *td = [MTLTextureDescriptor
-            texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm width:w * k height:h * k
-                                     mipmapped:YES];
-        td.usage = MTLTextureUsageShaderRead;
-        td.storageMode = MTLStorageModePrivate;
-        tex = [s_dev newTextureWithDescriptor:td];
-    }
-    if (!tex)
-        return 0;
-    bytes = (size_t)w * k * h * k * 4;
-    at = ring_alloc(bytes, 16, &dst);
-    if (!dst)
-        return 0;
-    memcpy(dst, px, bytes);
-    [upload_blit() copyFromBuffer:s_f->ring sourceOffset:at sourceBytesPerRow:w * k * 4
-       sourceBytesPerImage:bytes sourceSize:MTLSizeMake(w * k, h * k, 1)
-                 toTexture:tex destinationSlice:0 destinationLevel:0
-         destinationOrigin:MTLOriginMake(0, 0, 0)];
-    if (tex.mipmapLevelCount > 1)
-        [upload_blit() generateMipmapsForTexture:tex];
-    t->tex = tex;
-    t->fmt = MTLPixelFormatBGRA8Unorm;
-    t->rk = k;
-    tex_account(t, (uint32_t)(bytes * 4 / 3));
-    return 1;
+        [blit() generateMipmapsForTexture:t->tex];
 }
 
 /* face: bytes per cube face (cube_face_bytes), 0 for a 2D texture. */
@@ -1108,6 +886,8 @@ static id<MTLTexture> tex_get(uint32_t va, uint32_t color, uint32_t w, uint32_t 
     uint32_t layers = face ? 6 : 1, f, size;
 
     levels = nv2a_post_mip_levels(levels, w, h, !face && !pitch);
+    if (s_have_bc && (color == 0x0C || color == 0x0E || color == 0x0F))
+        levels = 1;                             /* DXT: level 0 only (see tex_fill) */
 
     for (i = s_tex_head[tex_bucket(va, color, w, h)]; i; i = s_tex_next[i - 1]) {
         MtTex *c = &s_tex[i - 1];
@@ -1127,7 +907,7 @@ static id<MTLTexture> tex_get(uint32_t va, uint32_t color, uint32_t w, uint32_t 
         hash = bytes_hash(va, face ? face * 6 : tex_bytes(color, w, h, pitch));
     if (color == 0x0B)
         hash ^= bytes_hash(s_palette_va, 1024) * 31u;
-    if (t && t->hash == hash && t->rgen == nv2a_tex_replace_gen) {
+    if (t && t->hash == hash) {
         t->used = t->checked = s_frame;
         return t->tex;
     }
@@ -1142,7 +922,7 @@ static id<MTLTexture> tex_get(uint32_t va, uint32_t color, uint32_t w, uint32_t 
     if (s_have_bc && color == 0x0C) fmt = MTLPixelFormatBC1_RGBA;
     if (s_have_bc && color == 0x0E) fmt = MTLPixelFormatBC2_RGBA;
     if (s_have_bc && color == 0x0F) fmt = MTLPixelFormatBC3_RGBA;
-    if (t && (t->fmt != fmt || t->pitch != pitch || t->rk)) {
+    if (t && (t->fmt != fmt || t->pitch != pitch)) {
         tex_free(t);
         t = NULL;
     }
@@ -1174,10 +954,6 @@ static id<MTLTexture> tex_get(uint32_t va, uint32_t color, uint32_t w, uint32_t 
     }
     t->hash = hash;
     t->used = t->checked = s_frame;
-    if (tex_replace(t, va)) {
-        s_hz_tex_ns += hz_now() - upload_start;
-        return t->tex;
-    }
 
     for (f = 0; f < layers; f++)
         tex_fill(t, va + f * face, f);
@@ -1363,6 +1139,7 @@ static id<MTLTexture> cube_from_surfaces(uint32_t va, uint32_t w, uint32_t h, ui
     return c->tex;
 }
 
+/* TODO(rewrite): BEGIN live borrowed piece, to be replaced: early cube refresh */
 /* A pass into a cube face just ended: copy the face now, between passes. Done at the first
  * sample instead, the copy ended the 4x back buffer's pass mid-scene (one more full reload and
  * store of colour + depth, ~118 MB a frame). The sample-time check still catches anything else.
@@ -1389,6 +1166,7 @@ static void cube_refresh_from(MtSurf *s)
     }
 }
 
+/* TODO(rewrite): END early cube refresh */
 /* Samplers: wrap u, wrap v, mag, min. */
 typedef struct { uint32_t key; __strong id<MTLSamplerState> s; } SamplerEnt;
 static SamplerEnt s_samplers[64];
@@ -2352,6 +2130,7 @@ static int ready(void)
         LOGE("shader language %u.%u\n", (unsigned)(s_copts.languageVersion >> 16),
              (unsigned)(s_copts.languageVersion & 0xFFFF));
     }
+/* TODO(rewrite): BEGIN live borrowed piece, to be replaced: invariant positions (RECOMP_MTL_INVARIANT) */
     {   /* Invariant positions (nv2a_metal_msl.c VOut): without them the compiler may fuse a
          * program's multiply-adds differently from another's, and layers drawn over the same
          * geometry got different depths and flickered. RECOMP_MTL_INVARIANT=0 off. */
@@ -2362,6 +2141,7 @@ static int ready(void)
         }
         LOGE("invariant positions %s\n", (e && *e == '0') ? "off" : "on");
     }
+/* TODO(rewrite): END invariant positions (RECOMP_MTL_INVARIANT) */
     s_max_size = [s_dev supportsFamily:MTLGPUFamilyApple3] ? 16384 : 8192;
     /* Apple4+ (every Apple-silicon Mac and A11+ device; the builds are
      * arm64 only). */
@@ -2536,6 +2316,7 @@ static int apply_dynamic(const uint32_t *r, int has_depth, uint32_t cls, float s
         d.sref = r[0x368 / 4] & 0xFF;
     }
     d.bcolor = r[0x34C / 4];
+/* TODO(rewrite): BEGIN live borrowed piece, to be replaced: polygon offset, state */
     /* Polygon offset (owner 2026-11-09 "текстури стрибають"): decals, road paint and
      * shadows lie on their surface with a depth bias; without it they z-fight. NV2A's
      * bias is in Z-buffer units; Metal's float-depth unit near z = 1 is 2^-24, about one
@@ -2578,6 +2359,7 @@ static int apply_dynamic(const uint32_t *r, int has_depth, uint32_t cls, float s
             }
         }
     }
+/* TODO(rewrite): END polygon offset, state */
     if (d.cull && d.cullmode == 0x408 && cls == 2)
         return 0;
     if (s_dyn_valid && !memcmp(&d, &s_dyn, sizeof d))
@@ -2596,6 +2378,7 @@ static int apply_dynamic(const uint32_t *r, int has_depth, uint32_t cls, float s
         [s_enc setStencilReferenceValue:d.sref];
     if (!s_dyn_valid || d.zb_on != s_dyn.zb_on || d.zb_scale != s_dyn.zb_scale
         || d.zb_bias != s_dyn.zb_bias) {
+/* TODO(rewrite): BEGIN live borrowed piece, to be replaced: polygon offset, encoder apply */
         float a = 0, b = 0;
         if (d.zb_on) {
             memcpy(&a, &d.zb_scale, 4);
@@ -2603,6 +2386,7 @@ static int apply_dynamic(const uint32_t *r, int has_depth, uint32_t cls, float s
         }
         [s_enc setDepthBias:b slopeScale:a clamp:0];
     }
+/* TODO(rewrite): END polygon offset, encoder apply */
     if (!s_dyn_valid || d.bcolor != s_dyn.bcolor) {
         float bc[4];
         argb_vec4(d.bcolor, bc);
@@ -3203,7 +2987,7 @@ static void mtl_draw_raw_inner(const Nv2aRawBatch *b)
         if (cm & 0x01000000u) m |= MTLColorWriteMaskAlpha;
         key.cmask = m;
     }
-    dp = pass_depth(s, d, r);
+    dp = d;
     key.depth = dp != NULL;
     key.points = cls == 0;
     vertex_formats_key(b, key.vfmt);
@@ -3235,9 +3019,6 @@ static void mtl_draw_raw_inner(const Nv2aRawBatch *b)
         nv2a_post_scene_draw(&ps, d ? &pd : NULL, r);
     }
     begin_pass(s, dp);
-    s_pd_draw = 0;
-    if (dp && s_pd_idx >= 0 && (r[0x30C / 4] || r[0x35C / 4] || r[0x32C / 4]))
-        s_pd[s_frame & 1][s_pd_idx].used = 1;
     if (!apply_dynamic(r, dp != NULL, cls, s->w ? (float)s->pw / (float)s->w : 1.0f))
         return;
     s->gen++;
@@ -3656,7 +3437,6 @@ static void mtl_flip_inner(void)
     xbox_apple_limit_frame();
     pend_flush();
     s_frame++;
-    s_pd_n = 0;
     if (s_inst_alt)
         s_inst_on = s_frame & 1;
     {
@@ -3667,12 +3447,11 @@ static void mtl_flip_inner(void)
             st = e && *e == '1';
         }
         if (st && s_frame - st_frame >= 300) {
-            fprintf(stderr, "[mtl] per frame: %u draws -> %u draw calls (%u instances appended), %u passes (%u split by blits, %u without depth), load %.0f MB store %.0f MB\n",
+            fprintf(stderr, "[mtl] per frame: %u draws -> %u draw calls (%u instances appended), %u passes (%u split by blits), load %.0f MB store %.0f MB\n",
                     s_st_draws / (s_frame - st_frame), s_st_calls / (s_frame - st_frame),
                     s_st_inst / (s_frame - st_frame), s_st_pass / (s_frame - st_frame), s_st_split / (s_frame - st_frame),
-                    s_st_nodepth / (s_frame - st_frame),
                     s_st_ld_mb / (s_frame - st_frame), s_st_st_mb / (s_frame - st_frame));
-            s_st_draws = s_st_calls = s_st_inst = s_st_pass = s_st_split = s_st_nodepth = 0; s_st_ld_mb = s_st_st_mb = 0;
+            s_st_draws = s_st_calls = s_st_inst = s_st_pass = s_st_split = 0; s_st_ld_mb = s_st_st_mb = 0;
             st_frame = s_frame;
         }
     }
@@ -3819,7 +3598,6 @@ static void mtl_flip_inner(void)
         }
     }
     VT("flip %u: surface %08X drew %d\n", s_frame, s ? s->va : 0, s_drew_any);
-    s_end_depth_dc = 1;
     if (!s_headless)
         present(s);
     if (s && s->tex) {
@@ -3834,20 +3612,13 @@ static void mtl_flip_inner(void)
     cb = s_cb;
     watch_errors(cb);
     {
-        /* The frame slot (its ring) is free once both buffers are done with it. */
+        /* The frame slot (its ring) is free once the buffer is done with it. */
         dispatch_semaphore_t sem = s_inflight;
-        id<MTLCommandBuffer> up = s_up_cb;
-        __block int left = up ? 2 : 1;
-        void (^done)(id<MTLCommandBuffer>) = ^(id<MTLCommandBuffer> b) {
+        [cb addCompletedHandler:^(id<MTLCommandBuffer> b) {
             if (b.status == MTLCommandBufferStatusError)
                 fprintf(stderr, "  [MTL] command buffer failed: %s\n", b.error.localizedDescription.UTF8String);
-            if (__atomic_sub_fetch(&left, 1, __ATOMIC_ACQ_REL) == 0)
-                dispatch_semaphore_signal(sem);
-        };
-        if (up)
-            [up addCompletedHandler:done];
-        [cb addCompletedHandler:done];
-        upload_commit();
+            dispatch_semaphore_signal(sem);
+        }];
     }
     __atomic_add_fetch(&s_cb_sent, 1, __ATOMIC_RELAXED);
     [cb addCompletedHandler:^(id<MTLCommandBuffer> b) { (void)b; __atomic_add_fetch(&s_cb_done, 1, __ATOMIC_RELAXED); }];

@@ -2961,21 +2961,13 @@ static int kernel_raise_interrupt(uint32_t vector)
  * Late frames need nothing more: NFSU2's D3D flips a frame that missed its
  * vblank as soon as it is queued (sub_002F2080, the immediate-when-late
  * flag), so frame times are not quantised to whole vblanks. */
-#define VBLANK_PERIOD_60_US 16683                 /* 59.94 Hz */
-/* Period of the emulated vblank, read once. The Xbox's 59.94 Hz is the base; unless the
- * presenter runs free (NFSU2_PRESENT=free) it is 60.00 Hz (16667 us), the display's own
- * rate, so the title's frames line up with the panel and none is shown twice. A half
- * period (RECOMP_VBLANK_HZ=120) is kept for experiments; RECOMP_VBLANK_US = 4000..40000
- * overrides everything. The presenter reads the period and the next due time and may
- * shift that time (xbox_vblank_nudge) to hold a fixed phase to the display. */
+/* TODO(rewrite): vblank period (stub: 16667 us fixed; RECOMP_VBLANK_US = 4000..40000 overrides). */
 static long long vblank_period_us(void)
 {
     static long long p;
     if (!p) {
-        const char *hz = getenv("RECOMP_VBLANK_HZ"), *mode = getenv("NFSU2_PRESENT"), *us = getenv("RECOMP_VBLANK_US");
-        int half = hz && atoi(hz) == 120;
-        int locked = !mode || strcmp(mode, "free") != 0;
-        p = locked ? (half ? 8333 : 16667) : (half ? VBLANK_PERIOD_60_US / 2 : VBLANK_PERIOD_60_US);
+        const char *us = getenv("RECOMP_VBLANK_US");
+        p = 16667;
         if (us && atoi(us) >= 4000 && atoi(us) <= 40000)
             p = atoi(us);
     }
@@ -3028,25 +3020,10 @@ void xbox_vblank_report(double dt, char *buf, size_t n)
     last = c;
 }
 
-/* How long the timer thread may block before the next vblank is due. A whole-millisecond
- * wait can overshoot by a millisecond or more, so on POSIX the thread stops waiting
- * VB_FINE_US early and kernel_vblank_tick sleeps the remainder to the microsecond. */
-#ifndef _WIN32
-#define VB_FINE_US 1500
-#endif
+/* TODO(rewrite): wait before the next vblank is due (stub: a plain sleep to the deadline in 1 ms steps). */
 static DWORD kernel_vblank_wait_ms(void)
 {
-    long long left = s_vb_next_us - vb_now_us();
-#ifdef VB_FINE_US
-    if (left <= VB_FINE_US)
-        return 0;
-    left -= VB_FINE_US;
-#else
-    if (left <= 0)
-        return 1;
-#endif
-    left = (left + 999) / 1000;
-    return left > 10 ? 10 : (DWORD)left;
+    return 1;
 }
 
 static void kernel_vblank_tick(void)
@@ -3070,12 +3047,7 @@ static void kernel_vblank_tick(void)
     } else {
         if (!s_vb_next_us)
             s_vb_next_us = now;
-#ifdef VB_FINE_US
-        if (now < s_vb_next_us && s_vb_next_us - now <= VB_FINE_US) {
-            usleep((useconds_t)(s_vb_next_us - now));
-            now = vb_now_us();
-        }
-#endif
+        /* TODO(rewrite): fine sleep to the deadline removed; the 1 ms wait above is the only pacing. */
         if (now < s_vb_next_us)
             return;
         if (now - s_vb_next_us > VBLANK_PERIOD_US / 2)

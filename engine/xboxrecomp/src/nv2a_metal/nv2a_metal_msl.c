@@ -84,6 +84,7 @@ static const char s_vs_head[] =
     "    float4 v12 [[attribute(12)]]; float4 v13 [[attribute(13)]];\n"
     "    float4 v14 [[attribute(14)]]; float4 v15 [[attribute(15)]];\n"
     "};\n"
+/* TODO(rewrite): BEGIN live borrowed piece, to be replaced: invariant positions (RECOMP_MTL_INVARIANT) */
     /* NV2A_INV = 1 (nv2a_metal.m, RECOMP_MTL_INVARIANT): one position for the same
      * vertex in every program, so multi-pass layers (road decals, lightmaps, the car's paint and
      * reflection passes) depth-test equal instead of z-fighting (owner 2026-11-09 "текстури
@@ -100,6 +101,8 @@ static const char s_vs_head[] =
     "    float2 vZw;\n"               /* z / zmax and w, unclamped: the clip-range cull */
     "    float psize [[point_size, function_constant(nv2a_points)]];\n"
     "};\n"
+/* TODO(rewrite): END invariant positions (RECOMP_MTL_INVARIANT) */
+/* TODO(rewrite): BEGIN live borrowed piece, to be replaced: vertex coverage snap */
     /* gl_vsh.c's NV2A_SNAP_GLSL and Vulkan nv2a_clip, with y negated: real
      * pixel rows run top-first, and Metal's NDC y = +1 is the top row. */
     /* NV2A_SNAP_VK_GLSL: the smallest shift that keeps 1x coverage at any
@@ -119,6 +122,7 @@ static const char s_vs_head[] =
     "    float2 edge = step(abs(r * 2.0 - round(r * 2.0)), float2(0.004)) * step(abs(f * 2.0 - round(f * 2.0)), float2(0.002));\n"
     "    return (p - d * edge) * w;\n"
     "}\n"
+/* TODO(rewrite): END vertex coverage snap */
     "static float4 nv2a_clip(constant VsU& U, float3 sw, float w) {\n"
     "    float z = sw.z * U.u_surf.z;\n"
     "    sw.xy = nv2a_snap(U, sw.xy, w);\n"

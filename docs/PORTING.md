@@ -301,12 +301,16 @@ shot), Exit Game -> confirm -> `[apple] quit (Exit Game)` with exit 0, `tools/sm
 
 ## Own picture effects (2026-12-14)
 
+Status: in progress: parts being rewritten. The shader source, render scale / square pixels / stored size and the pacing
+phase adjustment were removed again and are stubs (effects off, scale 1, no phase adjustment) until the rewrite; the text below
+describes the earlier state and its evidence no longer applies to those parts.
+
 The Metal picture effects that came with patch 0007 from NFSU2Deadware (MIT) were removed (commit "Remove the borrowed picture
 effects; hook points kept": the renderer then built and ran with every effect off) and written again from a behaviour
 description: formulas, constants, order of passes, and the public FXAA 3.11 description. The code is
 `engine/xboxrecomp/src/nv2a_metal/nv2a_post.m` and `nv2a_post.h` (MIT, ours); `nv2a_metal.m` only calls it at fixed hook points
 (scene hook per draw, flip, present copy, sampler, stored size, mip levels, pacing). Vblank period and fine timer wait are in
-`kernel_bridge.c`. Default period stays 16667 us (60.00 Hz), 16683 us with `NFSU2_PRESENT=free`.
+`kernel_bridge.c`. Period is a fixed 16667 us stub (`RECOMP_VBLANK_US` still overrides); the wait is a plain 1 ms sleep (`TODO(rewrite)`).
 
 Changes on purpose:
 - A post shader or pipeline that fails to compile turns the effects off with `[MTL] post shaders: ...` or
@@ -341,5 +345,6 @@ nine `[fps]` windows of a run (flip fps) and mean of the `[ftime]` gpu p50 (ms):
 Not worse than noise (the route's scene mix varies from run to run).
 
 Not rewritten, still derived from NFSU2Deadware's patches (credit kept for them): the vertex coverage snap
-(`nv2a_metal_msl.c`), the polygon offset, the early cube-face refresh, the texture replacement hook, the frame-time metric and
-the opt-in depth / upload-buffer / lazy-depth switches.
+(`nv2a_metal_msl.c`), the polygon offset, the early cube-face refresh, the frame-time metric and the invariant positions
+(`RECOMP_MTL_INVARIANT`). They are marked `TODO(rewrite)` in the source. The texture replacement hook, the opt-in depth /
+upload-buffer / lazy-depth switches and the DXT mip upload were removed (DXT uploads level 0 only).
