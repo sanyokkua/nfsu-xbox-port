@@ -307,9 +307,10 @@ void sub_001410D0(void)
  * with the steps instead of the wall clock. */
 void sub_00123280(void)
 {
-    nfsu1_steplock_probe(2, MEM32(esp), 0);
+    uint32_t from = MEM32(esp);
+    nfsu1_steplock_probe(2, from, 0);
     sub_00123280_gen();
-    eax = nfsu1_steplock_clock(eax);
+    eax = nfsu1_steplock_clock(eax, from);
 }
 
 /* NFSU1_PAD_STEPS: the script replaces what the title reads, on its own thread. */

@@ -36,7 +36,7 @@ float    nfsu1_steplock_dt(float measured); /* before the title's step: the fram
 void     nfsu1_steplock_after_step(void);   /* after it: counters, step log */
 unsigned nfsu1_steplock_flip(unsigned field);   /* a Present's interval field -> the field to flip with */
 void     nfsu1_steplock_pad_state(uint32_t state);   /* NFSU1_PAD_STEPS: after XInputGetState, its XINPUT_STATE */
-uint32_t nfsu1_steplock_clock(uint32_t real);
+uint32_t nfsu1_steplock_clock(uint32_t real, uint32_t from);   /* the step clock: a counter read's value */
 int      nfsu1_steplock_seed(uint32_t *seed);  /* NFSU1_SEED=<hex>: 1 and the seed when set */  /* NFSU1_STEP_CLOCK: the title's counter read */
 void     nfsu1_steplock_probe(int kind, uint32_t ret, uint32_t ret2);  /* NFSU1_PROBE: 1 random draw, 2 clock read */
 

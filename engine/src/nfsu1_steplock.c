@@ -206,19 +206,44 @@ unsigned nfsu1_steplock_flip(unsigned field)
 static pthread_t s_main;
 static int s_main_set;
 #define TSC_PER_VBLANK 12233333u         /* the runtime's counter is scaled to 733.33 MHz; x 1001/60000 s */
-static uint32_t s_clock_reads;           /* this step's reads on the step thread */
+static uint32_t s_clock_reads;           /* this step's step-clock reads */
 static uint32_t s_clock_steps;           /* vblanks of steps since the race's first read */
 
-/* The step clock: in a race the step thread's reads of the time-stamp counter (sub_00123280, low 32 bits) come from
- * the step count: one locked step of counts per step, plus the read's index within the step so that a difference of
- * two reads is never 0. Code that mixes the clock into its state (sub_00077310 seeds effect elements with it) then
- * sees the same values in every run, so wall time cannot change a race. Other threads and the front end keep the
- * real counter. Every reader and why it is safe: docs/research/step-lock-30.md, section 9. */
-uint32_t nfsu1_steplock_clock(uint32_t real)
+/* The step clock. Of the title's 61 reads of the time-stamp counter (sub_00123280, low 32 bits), these feed game state
+ * in a race (each a return address in the caller): the effect-element seed (sub_00077310), and stamps and per-frame
+ * deltas that drive timed blends and timers (sub_000FBD10, sub_00110FC0, sub_00111990, sub_00111FE0, sub_001142A0,
+ * sub_001157E0, sub_001168D0). In a race, on the step thread, they read a counter that follows the steps: one locked
+ * step of counts per step, plus the read's index among these within the step (so two reads never differ by 0). The
+ * game then sees the same values in every run, so wall time cannot change a race. Every other read keeps the real
+ * counter: the main loop's own frame time (the lock replaces it), profiling and statistics, reads whose value is
+ * dropped, the streaming code (its reads come when I/O finishes, so counting them would shift the others), the
+ * replay's spin-wait (sub_0002F0E0, which would spin for millions of reads on a counter that moves one per read),
+ * other threads and the front end. The list and why: docs/research/step-lock-30.md, section 9. */
+static int clock_follows_steps(uint32_t from)
+{
+    static const uint32_t sites[] = {
+        0x0007733Cu,                          /* sub_00077310: element seed = rand(0xFFFF) + counter */
+        0x000FBD40u, 0x000FBD61u,             /* sub_000FBD10: ms since the last frame, and its stamp */
+        0x0011127Fu,                          /* sub_00110FC0: slot stamp */
+        0x00111C07u,                          /* sub_00111990: timer reset stamp */
+        0x00111FF3u, 0x0011200Bu,             /* sub_00111FE0: ms since the stamp into timed blends, new stamp */
+        0x001142B6u,                          /* sub_001142A0: stamp */
+        0x001157EBu, 0x00115803u,             /* sub_001157E0: ms since the last frame, and its stamp */
+        0x00116A21u,                          /* sub_001168D0: start stamp of a timed item */
+    };
+    size_t i;
+    for (i = 0; i < sizeof sites / sizeof sites[0]; i++)
+        if (sites[i] == from)
+            return 1;
+    return 0;
+}
+
+uint32_t nfsu1_steplock_clock(uint32_t real, uint32_t from)
 {
     static uint32_t base;
     static int in_race;
-    if (!s_vclock || G32(FLOW_STATE) != 6 || !s_main_set || !pthread_equal(pthread_self(), s_main)) {
+    if (!s_vclock || G32(FLOW_STATE) != 6 || !s_main_set || !pthread_equal(pthread_self(), s_main) ||
+        !clock_follows_steps(from)) {
         if (G32(FLOW_STATE) != 6)
             in_race = 0;
         return real;
