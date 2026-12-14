@@ -91,9 +91,9 @@ void apple_set_fullscreen(int on) { set_full(s_win, on); }
 int apple_is_fullscreen(void) { return s_full; }
 
 /* The one way out: Exit Game in the overlay, the window's close button, the smoke timer. The overlay has saved
- * settings.ini at each change; here a save the game is writing finishes first (no guest file open for writing, and
- * none touched for half a second, at most 5 s), then the sound stops and the GPU finishes its last frame before the
- * process ends. */
+ * settings.ini at each change; here a save the game is writing finishes first (no guest file created, truncated,
+ * written or closed for half a second, at most 5 s; a handle left open without writes does not hold it up), then the
+ * sound stops and the GPU finishes its last frame before the process ends. */
 static void quit_app(const char *why)
 {
     fprintf(stderr, "[apple] quit (%s)\n", why);

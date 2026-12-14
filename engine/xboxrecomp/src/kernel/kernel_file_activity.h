@@ -15,7 +15,8 @@ void xbox_file_note_activity(void);
 int xbox_file_writers_open(void);
 /* CLOCK_MONOTONIC microseconds of the last activity, 0 when there was none. */
 long long xbox_file_last_activity_us(void);
-/* Waits (polling every 5 ms) until no writer is open and quiet_ms passed since the last activity, at most cap_ms.
+/* Waits (polling every 5 ms) until quiet_ms passed since the last activity (create, truncate, write,
+ * set-information, close of a writer), at most cap_ms. A writer handle left open without writing counts as quiet.
  * 1 = quiet, 0 = timed out. */
 int xbox_file_wait_quiet(int quiet_ms, int cap_ms);
 

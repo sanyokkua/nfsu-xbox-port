@@ -72,7 +72,9 @@ int xbox_file_wait_quiet(int quiet_ms, int cap_ms)
     for (;;) {
         long long now = clock_us(), last = xbox_file_last_activity_us();
         struct timespec nap = { 0, 5 * 1000000 };
-        if (xbox_file_writers_open() == 0 && (!last || now - last >= (long long)quiet_ms * 1000))
+        /* quiet = no create, truncate, write, set-information or writer close for quiet_ms. A writer handle that
+         * stays open without writing (a profile kept open read-write) does not hold the quit up. */
+        if (!last || now - last >= (long long)quiet_ms * 1000)
             return 1;
         if (now - start >= (long long)cap_ms * 1000)
             return 0;
