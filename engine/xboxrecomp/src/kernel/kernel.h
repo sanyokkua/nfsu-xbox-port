@@ -802,7 +802,60 @@ int     xbox_IrqlRaisedCount(void);
 int     xbox_IrqlTransitions(void);
 void    xbox_IrqlDumpHolders(void);
 VOID    __fastcall xbox_KfLowerIrql(KIRQL NewIrql);
-/* clean-room: K3 (see facts-rt-kernel.md) */
+/* ---- Guest scheduling (guest_sched.c) ----------------------------------
+ *
+ * The guest lock: lifted code runs one host thread at a time, as on the
+ * Xbox's single CPU. Hand-over is FIFO by ticket; RECOMP_GIL=0 turns it off.
+ * Nesting is per thread; suspend gives the lock up whatever the depth and
+ * returns the depth for resume. */
+int      guest_lock_enabled(void);
+uint64_t guest_lock_tickets(void);      /* tickets handed out so far (no lock) */
+int      guest_lock_kernel_fast(void);  /* clock and IRQL calls keep the lock */
+void     xbox_gil_enter(void);
+void     xbox_gil_leave(void);
+int      xbox_gil_suspend(void);
+void     xbox_gil_resume(int depth);
+void     xbox_gil_isr_begin(void);      /* enter, and never pre-empted until end */
+void     xbox_gil_isr_end(void);
+void     xbox_gil_mark_main(void);
+int      xbox_gil_held_here(void);
+void     recomp_spin_yield(void);
+void     recomp_preempt(void);
+extern volatile int g_gil_contended;
+
+/* The dispatch lock: a thread at DISPATCH_LEVEL or above holds it, so no ISR
+ * or DPC (the timer thread raises first) runs beside it. Called by the IRQL
+ * calls with the thread's old and new level. */
+void     xbox_dispatch_transition(KIRQL old_irql, KIRQL new_irql);
+int      xbox_dispatch_held_here(void);
+KIRQL    xbox_CurrentIrql(void);
+/* Run a host-delivered ISR or DPC at its level; returns the level to restore. */
+int      xbox_IrqlEnterInterrupt(int level);
+void     xbox_IrqlLeaveInterrupt(int saved);
+
+/* Kernel depth per host thread: +1 in a kernel call or while raised, -1 while
+ * blocked in a host wait. NtSuspendThread stops a thread only at depth 0. */
+void     xbox_kernel_depth_add(int delta);
+int      xbox_kernel_depth_of(DWORD tid);     /* -1: never seen */
+void     xbox_kernel_depth_forget(void);
+
+/* Guest threads: KTHREAD (= the thread's TIB VA) <-> host thread. */
+uint32_t xbox_guest_thread_self(uint32_t kthread);
+void     xbox_guest_thread_register(uint32_t kthread, HANDLE thread);
+void     xbox_guest_thread_forget(void);
+HANDLE   xbox_guest_thread_handle(uint32_t kthread);  /* borrowed; NULL if unknown */
+uint32_t xbox_guest_thread_of_tid(DWORD tid);         /* 0 if unknown */
+
+/* Deferred start: a new guest thread runs once its creator blocks or yields. */
+int      xbox_deferred_start_add(HANDLE thread);      /* 0: list full, start it now */
+void     xbox_deferred_start_mine(void);
+void     xbox_deferred_start_older_than(unsigned ms);
+
+/* Host-side switches. */
+void     xbox_guest_pin(int interrupt);
+int      xbox_log_quiet(void);
+int      xbox_video_widescreen(void);
+
 KIRQL   __stdcall xbox_KeRaiseIrqlToDpcLevel(void);
 
 VOID    __stdcall xbox_KeStallExecutionProcessor(ULONG MicroSeconds);
@@ -1052,12 +1105,14 @@ NTSTATUS __stdcall xbox_ExSaveNonVolatileSetting(ULONG ValueIndex, ULONG Type, P
 #define XC_PARENTAL_CONTROL       XC_P_CONTROL_GAMES
 #define XC_PARENTAL_PASSWORD      XC_P_CONTROL_PASSWORD
 
-/* clean-room: K20 (see facts-rt-kernel.md) */
-/* Video standard flags in XC_VIDEO */
-#define XC_VIDEO_FLAGS_WIDESCREEN   0x01
-#define XC_VIDEO_FLAGS_HDTV         0x02
-#define XC_VIDEO_FLAGS_PAL_I        0x04
-#define XC_VIDEO_FLAGS_LETTERBOX    0x10
+/* Flags in the XC_VIDEO setting word, as the console stores them. */
+#define XC_VIDEO_FLAGS_WIDESCREEN   0x00010000u
+#define XC_VIDEO_FLAGS_HDTV_720p    0x00020000u
+#define XC_VIDEO_FLAGS_HDTV_1080i   0x00040000u
+#define XC_VIDEO_FLAGS_HDTV_480p    0x00080000u
+#define XC_VIDEO_FLAGS_LETTERBOX    0x00100000u
+#define XC_VIDEO_FLAGS_PAL_60Hz     0x00400000u
+#define XC_VIDEO_FLAGS(value)       (((value) >> 16) & 0x5F)
 
 /* Unknown ordinals - stub */
 VOID    __stdcall xbox_Unknown_8(void);

@@ -187,13 +187,55 @@ uint32_t xbox_GetDisplayFramebuffer(uint32_t *pitch);
 /* Allocate from the contiguous (physical-mirror) arena. Returns a guest VA
  * below 256 MB, or 0 when the arena is exhausted. */
 uint32_t xbox_ContiguousAlloc(uint32_t size, uint32_t alignment);
-/* clean-room: K11 (see facts-rt-kernel.md) */
+/* Give a block back (0 for an address the arena never handed out), and the
+ * size of the live block holding a VA (0 if none). */
+uint32_t xbox_ContiguousFree(uint32_t va);
+uint32_t xbox_ContiguousBlockSize(uint32_t va);
+/* High-water mark of the arena, in bytes from the window base. */
 uint32_t xbox_ContiguousAllocatedBytes(void);
+
+/* xbox_devbus.c: interrupt lines and the arena's physical range, for device
+ * models. A raised line wakes the kernel timer thread, which calls the ISR
+ * connected on that vector on every pass until the line drops. */
+void     xbox_set_irq_line(uint32_t vector, int level);
+HANDLE   xbox_irq_wake_event(void);
+uint32_t xbox_irq_pending_mask(void);
+void     xbox_contig_publish_range(uint32_t lo, uint32_t hi);
+int      xbox_ContiguousIsPhysical(uint32_t phys);
 
 int xbox_Nv2aMirrorFence(uint32_t device_ptr_va,
                          uint32_t put_off, uint32_t get_ptr_off);
 
-/* clean-room: K8, K14, K15, K16 (see facts-rt-kernel.md) */
+/* Vblank register hold (K8). The timer's vblank tick arms it before raising
+ * the GPU interrupt; it keeps PMC_INTR_0 bit 24 and PCRTC_INTR_0 bit 0 set
+ * against the register thread's acknowledge pass until D3D's vblank DPC has
+ * read them. Taken = D3D's handler is about to run: drop the hold and the two
+ * bits now. */
+void xbox_Nv2aVblankArm(void);
+void xbox_Nv2aVblankDpcStarted(void);
+void xbox_Nv2aVblankCancel(void);
+void xbox_Nv2aVblankTaken(void);
+/* Counted hold: while above 0 the acknowledge pass leaves PGRAPH_INTR and
+ * PMC_INTR_0 bit 12 alone (a software-method trap is pending). */
+void xbox_Nv2aHoldInterrupts(int on);
+/* Wake the GPU register threads now (a guest poll loop is spinning on them),
+ * and clear the write-combine flush request first. */
+void recomp_spin_wake(void);
+
+/* MMIO routed to device models (functions lifted with --mmio-sections send
+ * every access at or above 0xFD000000 here). First registered range wins;
+ * the rest reads and writes the backing memory. -1 when the table is full. */
+typedef uint32_t (*xbox_mmio_read_fn)(void *opaque, uint32_t offset, unsigned size);
+typedef void     (*xbox_mmio_write_fn)(void *opaque, uint32_t offset, uint32_t value, unsigned size);
+int      xbox_MmioRegister(uint32_t lo, uint32_t hi, xbox_mmio_read_fn rd,
+                           xbox_mmio_write_fn wr, void *opaque);
+uint32_t xbox_mmio_read(uint32_t va, unsigned size);
+void     xbox_mmio_write(uint32_t va, uint32_t val, unsigned size);
+
+/* A guest word the DSP stub completes: zeroed whenever it is non-zero.
+ * Idempotent; -1 when the table is full. */
+int xbox_ApuDspAckWord(uint32_t va);
+
 void xbox_MemoryLayoutShutdown(void);
 
 /**
