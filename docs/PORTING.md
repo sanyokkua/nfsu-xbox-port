@@ -9,7 +9,7 @@ engine; this file says where NFSU1 differs.
 | What | Where | Pin |
 |---|---|---|
 | Base | [antoxa2584x/nfsu1-sw](https://github.com/antoxa2584x/nfsu1-sw), branch `main` | `d597e08f` (v0.4.0, Linux and Switch; a fork of nfsu2-sw) |
-| Apple host (and at first the Metal renderer, since replaced by our own) | [myUdav4iik/nfsu2-ios](https://github.com/myUdav4iik/nfsu2-ios), branch `ios` | `85d2cbf` |
+| Apple host and at first the Metal renderer (both since replaced by our own; see "Own Mac host") | [myUdav4iik/nfsu2-ios](https://github.com/myUdav4iik/nfsu2-ios), branch `ios` | `85d2cbf` |
 | Engine patches, overlay menu, installer | [sanyokkua/nfsu2-xbox-port](https://github.com/sanyokkua/nfsu2-xbox-port) | v0.1.0 (NFSU2Deadware's patches inside; none of their code is left here, see "Own Metal renderer") |
 | Disc | Xbox USA, `default.xbe` title `0x45410047`, XDK 5558, entry `0x164356`, `.text` 1,819,996 bytes | section digests in `mac/xbe_check.py` |
 
@@ -350,7 +350,8 @@ Test hooks are `NFSU1_OVERLAY_SCRIPT`, `NFSU1_OVERLAY_PAD`, `NFSU1_OVERLAY_SHOT`
 
 The old file lived in the working directory (`player/`); the overlay reads `<player folder>/player/settings.ini`, which is
 the same place for the installed app. Exit Game, the window's close button and the smoke timer all end in one function
-(`quit_app` in `apple_main.c`): log `[apple] quit`, `xa2_pause(1)`, wait up to 500 ms for the committed Metal frames
+(`host_quit` in `mac_main.c` since the own Mac host; `quit_app` in the old `apple_main.c` before): log `[apple] quit`, save
+`settings.ini`, `xa2_pause(1)`, wait for the game's file writes, wait up to 500 ms for the committed Metal frames
 (`nv2a_mtl_wait_gpu`), `_exit(0)`. No row posts a game job, so `overlay_drain_game_jobs()` is not wired.
 Game-owned rows (`nfsu1_option_set`) still run on the render thread, as before.
 Verified in the running game (throwaway HOME, 2026-12-14): every row changed by script (log line per change: `[overlay] <row> = <value>`,
@@ -434,7 +435,7 @@ left in the engine (see below); its credit row and license file are removed.
    outside the repository); it now reports 0 hits.
 4. `docs/upstream-patches/` is removed. With the effects (written earlier) and this renderer, none of NFSU2Deadware's code is
    left, so their license file and credit row are gone (they are still thanked in the README for starting the Mac work).
-   nfsu2-ios stays credited for the Apple host (`apple_main.c`, `apple_perf.m`).
+   nfsu2-ios stayed credited for the Apple host (`apple_main.c`, `apple_perf.m`) until it was replaced too ("Own Mac host").
 
 What this does not prove: a gate over identifiers cannot show that no structure was carried over by the first writer outside
 the rewritten blocks; the second writer read the first writer's tree (as instructed), so its layout influenced the result.
@@ -450,7 +451,7 @@ The behaviour is meant to be the same as before (same fact sheets), so similar b
 | `nv2a_metal/mtl_render.m`, `mtl_renderer.h` | the back end: targets and depth, passes, texture cache, samplers, state mapping, vertex staging, instancing, clears, flip, present, dumps, statistics |
 | `nv2a_metal/mtl_util.c/.h` | plain C helpers: primitives, texture layout, unswizzle, hashes, rectangles, BMP |
 | `nv2a_post.m` | the picture effects (written earlier); the FPS counter switch fix below |
-| `kernel_file_activity.c/.h`, `kernel_file.c`, `apple_main.c` | quit waits for the game's file writes |
+| `kernel_file_activity.c/.h`, `kernel_file.c`, `apple_main.c` (now `mac_main.c`) | quit waits for the game's file writes |
 
 ### Review findings fixed
 
@@ -574,3 +575,58 @@ nothing; the S30/S60 split once seen was the proof tool's own pad timing (fixed:
 - The readers of the stamps at +0x294, +0x238, +0x7C were not found (section 9); not seen to matter in any run.
 - Career, replays and split screen were not run with the lock.
 
+## Own Mac host (2026-12-15)
+
+The Mac host that came from nfsu2-ios (`apple_main.c`, `apple_perf.m`, and `apple_qos.c` in the platform library; no license
+upstream) was removed unread (`19ef9f4`) and written again as this project's own MIT code. The writer worked clean room: only
+the fact sheet's "Mac host" section (boot order, threads and QoS, game files check, window, full screen and menu, overlay
+hooks, event loop, quit, env switches, log lines) and the declarations of the rest of this tree; never the removed files, the
+git history before the removal, the other repositories or the upstream copies. The dead NFSU2 mobile file `apple_game_state.*`
+was deleted, not rewritten. `apple_window.m`, `apple_menu.m`, `apple_player.c` and `paths_ini.c` were already ours.
+
+| File | What |
+|---|---|
+| `engine/src/apple/mac_main.c` | `main()`: boot order, game thread (16 MB stack, "game", user-interactive -1), event loop, full screen, Metal layer, the one quit |
+| `engine/src/apple/mac_perf.m` | `RECOMP_FPS_LOG=1` `[perf]` lines (threads, thermal, APU, audio, frames) and `RECOMP_FRAME_CSV` |
+| `engine/src/apple/host_calc.c/.h` | pure parts: env values, percentiles, stutters, busiest threads (test `host_calc`) |
+| `engine/xboxrecomp/src/platform/darwin_qos.c/.h` | Win32 priority -> Darwin QoS class (test `darwin_qos`) |
+
+Changes on purpose (against the fact sheet's description of the old host):
+
+- **Layer made at boot.** The Metal view and its layer are made on the main thread right after the window, before the game
+  thread starts; the renderer's `nv2a_mtl_host_layer()` only returns it. The old host made it on the renderer's first call with
+  a synchronous dispatch to the main thread (a stall on the render thread at the first frame).
+- **Quit** (`host_quit`): `[apple] quit (<reason>)`, `settings.ini` written once more, `xa2_pause(1)`, wait for the game's file
+  writes (`xbox_file_wait_quiet(500, 5000)`, `[apple] quit: waited N ms ...` / `TIMEOUT ...`), `nv2a_mtl_wait_gpu(500)` (GPU and
+  shader cache file), the frame CSV drained, `_exit(0)`. Cmd+Q and the close button arrive as `SDL_QUIT` (`window closed`).
+- **Windowed again** goes back to the `NFSU2_WINDOW` size (1280x720 when unset) and resets the window level and shadow that
+  the full-panel window set (it floated above other apps otherwise).
+- **QoS:** priorities between LOWEST (-2) and IDLE (-15), which the table did not name, map to utility. `RECOMP_QOS=0` only
+  when exactly `0`.
+- **Frame times** (new, for `tools/bench.sh`): with `RECOMP_FPS_LOG=1` the perf thread prints every 10 s
+  `[perf] frames: N flips in S s (F fps), frame ms p50 A p95 B p99 C max D, stutters K (> L ms)`; a stutter is an interval over
+  twice the target (the step lock's 33.4 ms, 16.7 ms with the 60 fps tweak; with the lock off 16.7 ms, 33.3 ms with `NFSU2_FPS_CAP=30`, a lower `NFSU2_FPS_LIMIT` wins). `RECOMP_FRAME_CSV=<path>` writes
+  `flip,host_us,interval_us` per flip (host time: `CLOCK_UPTIME_RAW` microseconds). The time is taken in the renderer's overlay
+  hook (once per presented frame, after the drawable was acquired; the renderer offers no presented time to the host); the
+  render thread only stores the stamp in a ring, the perf thread writes and counts every 250 ms. Off: the hook is the overlay's
+  own function, no cost. Frames written as dumps (`RECOMP_GL_DUMP`) count as stutters here (the renderer's `[ftime]` skips them).
+
+### Evidence (2026-12-15, M1 Pro, shared machine: no timing claims)
+
+| Check | Result |
+|---|---|
+| Build, CTest | `tools/build_release.sh` OK; CTest 17/17 (new: `host_calc`, `darwin_qos`) |
+| Smoke | `tools/smoke.sh` OK (75 s, 7 frames, last mean 17), exit by the smoke timer through the quit path |
+| Static frames | route (`scratch/nfsu-migrate/bin/route.sh`, 95 s): f01200 pixel data bit-identical to `b2_r1` and `b2_r2` (the BMP header's image-size field differs: the renderer's dump writer fills it now); f01200_fxaa 2 bytes off by 1, as in the renderer's evidence |
+| `[perf]` | `RECOMP_FPS_LOG=1` route: CPU, APU, pacing, audio, ring and frames lines every 10 s; in race e.g. `596 flips in 10.0 s (59.6 fps), frame ms p50 16.69 p95 16.99 p99 17.20 max 79.69, stutters 2 (> 33.3 ms)` (the 2 are the dump frames); the game thread and guest threads at p47 (user-interactive) |
+| CSV | `RECOMP_FRAME_CSV`: 4,955 lines for 95 s, header and intervals as above |
+| Exit Game | overlay script (open, rows down to the bar, Exit Game, confirm): `[apple] quit (Exit Game)`, `waited 0 ms`, exit 0 |
+| Cmd+Q | System Events keystroke: `[apple] window closed`, `[apple] quit (window closed)`, exit 0 |
+| Full screen | overlay Display row Window / Full Screen twice: `full screen off`, `window over the whole panel`, `full screen on` |
+| Cmd+Option+F | `[fps] counter on` |
+| Crash reports | none in `~/Library/Logs/DiagnosticReports` (real and throwaway HOMEs) for these runs |
+| Gate | `clean-room-gate.sh engine/src/apple`: 0 hits. On `engine/xboxrecomp/src/platform` the gate (its list updated during this work) reports 92 hits, all in `win32_compat.c` code older than this rewrite (xboxrecomp's Win32 shim; only the QoS include line is new); the new `darwin_qos.c/.h` alone: 0 hits |
+
+Not proven: F11 (a synthetic F11 did not reach the game; macOS may take it for Show Desktop; the same function is proven
+through the overlay), the window level after leaving full screen (logged, not looked at), the virtual pad hotplug test, the error box without game files, headless mode, a save written at the
+moment of quit, and any timing claim.

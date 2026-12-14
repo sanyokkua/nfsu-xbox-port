@@ -26,7 +26,7 @@ if(WIN32)
 else()
     add_library(platform STATIC win32_compat.c)
     if(APPLE)
-        target_sources(platform PRIVATE apple_qos.c)  # thread QoS classes
+        target_sources(platform PRIVATE darwin_qos.c)  # thread QoS classes
     endif()
     if(IOS)
         target_sources(platform PRIVATE ios_vm.c)   # file mappings without shm_open

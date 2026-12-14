@@ -2,7 +2,7 @@
  *
  * Boot of NFS Underground (Xbox): load default.xbe, bring up the runtime, run the lifted entry point. The order
  * follows the toolkit's new-game template (xboxrecomp/templates/new-game/src/main.c, MIT, (c) sp00nz). On macOS
- * apple_main.c owns main() and runs nfsu2_game_main() on the game thread. */
+ * mac_main.c owns main() and runs nfsu2_game_main() on the game thread. */
 #include "nfsu1_game.h"
 
 #include <execinfo.h>

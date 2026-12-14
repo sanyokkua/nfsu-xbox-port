@@ -14,6 +14,10 @@
   with a constant shorter step (61/3600 s); this changes the game (cars handle about 1-3 % differently), experimental.
   An old `fps=60` / `NFSU2_FPS_CAP=60` line in `settings.ini` is dropped on update: the old 60 was not the original game.
 
+- Mac host: the app's main loop, window, quit and performance report are now this project's own code. Quitting saves the
+  settings, stops the sound, waits for a save in progress and for the GPU, as before. With `RECOMP_FPS_LOG=1` a new
+  `[perf] frames:` line gives frame-time percentiles and stutters every 10 s; `RECOMP_FRAME_CSV=<path>` writes every frame's time.
+- Going back from full screen to a window no longer leaves the window floating above other apps.
 - Graphics: the Metal renderer, its shader translator and the picture effects are now this project's own code, written from
   behaviour descriptions. The picture should look the same.
 - Graphics: on the first start (no shader cache yet) draws now wait for their new shaders instead of being left out, within a

@@ -5,7 +5,7 @@
  * at the top of a 16:10 MacBook. Hiding the menu bar and the Dock and giving
  * the window the screen's whole frame puts the picture there too (the
  * camera covers a few pixels in the middle). The window is SDL's, borderless
- * (apple_main.c), not in fullscreen mode: AppKit keeps a fullscreen window's
+ * (mac_main.c), not in fullscreen mode: AppKit keeps a fullscreen window's
  * frame. NFSU2_NOTCH=0: SDL's fullscreen as before.
  */
 #import <AppKit/AppKit.h>
@@ -77,7 +77,14 @@ int apple_window_notch_on(void)
     return !(e && *e == '0');
 }
 
-void apple_window_restore(void)
+/* Back to a normal window: menu bar and Dock, the normal window level and shadow (the full-panel window sat above the
+ * menu bar, so it would otherwise float over every other app). */
+void apple_window_restore(void *nswindow)
 {
+    NSWindow *w = (__bridge NSWindow *)nswindow;
     [NSApp setPresentationOptions:NSApplicationPresentationDefault];
+    if (!w)
+        return;
+    w.level = NSNormalWindowLevel;
+    w.hasShadow = YES;
 }

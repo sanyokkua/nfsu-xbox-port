@@ -66,18 +66,18 @@ endif()
 target_link_libraries(${PROJECT_NAME} PRIVATE xboxrecomp)
 
 # AppKit owns the main thread: window and events there, the title on its own
-# thread (src/apple/apple_main.c).
+# thread (src/apple/mac_main.c, our own Mac host).
 if(APPLE)
     enable_language(OBJC)
     enable_language(CXX)
     enable_language(OBJCXX)
-    target_sources(${PROJECT_NAME} PRIVATE src/apple/apple_main.c src/apple/apple_game_state.c src/apple/apple_perf.m
+    target_sources(${PROJECT_NAME} PRIVATE src/apple/mac_main.c src/apple/mac_perf.m src/apple/host_calc.c
                                            src/overlay/nfsu1_pad.cpp src/apple/apple_window.m
                                            src/apple/apple_menu.m src/apple/apple_player.c src/apple/paths_ini.c)
-    set_source_files_properties(src/apple/apple_window.m src/apple/apple_menu.m
+    set_source_files_properties(src/apple/apple_window.m src/apple/apple_menu.m src/apple/mac_perf.m
                                 PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
-    set_source_files_properties(src/apple/apple_perf.m PROPERTIES COMPILE_OPTIONS "-fobjc-arc"
-                                INCLUDE_DIRECTORIES "${XBOXRECOMP_DIR}/src/apu")
+    set_source_files_properties(src/apple/mac_main.c src/apple/mac_perf.m
+                                PROPERTIES INCLUDE_DIRECTORIES "${XBOXRECOMP_DIR}/src/apu;${XBOXRECOMP_DIR}/src")
     target_link_libraries(${PROJECT_NAME} PRIVATE "-framework Foundation" "-framework CoreGraphics"
                           "-framework CoreText" "-framework AppKit")
 
@@ -196,6 +196,13 @@ if(APPLE)
     add_executable(test_quit_wait tests/test_quit_wait.c ${XBOXRECOMP_DIR}/src/kernel/kernel_file_activity.c)
     target_include_directories(test_quit_wait PRIVATE ${XBOXRECOMP_DIR}/src/kernel)
     add_test(NAME quit_wait COMMAND test_quit_wait)
+    # The Mac host's pure parts and the thread QoS map.
+    add_executable(test_host_calc tests/test_host_calc.c src/apple/host_calc.c)
+    target_include_directories(test_host_calc PRIVATE src)
+    add_test(NAME host_calc COMMAND test_host_calc)
+    add_executable(test_darwin_qos tests/test_darwin_qos.c)
+    target_link_libraries(test_darwin_qos PRIVATE platform)
+    add_test(NAME darwin_qos COMMAND test_darwin_qos)
     add_test(NAME vblank_sched COMMAND test_vblank_sched)
     add_test(NAME kernel_path COMMAND test_kernel_path)
     add_test(NAME paths_ini COMMAND test_paths_ini)
