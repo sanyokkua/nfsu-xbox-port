@@ -659,7 +659,18 @@ NTSTATUS __stdcall xbox_NtReadFile(
     PXBOX_IO_STATUS_BLOCK IoStatusBlock, PVOID Buffer, ULONG Length,
     PLARGE_INTEGER ByteOffset);
 
-/* clean-room: K28 (see facts-rt-kernel.md) */
+/* I/O counters (diagnostics): out = opens, failed opens, reads, bytes read,
+ * slowest read in microseconds (reset by each call); last = host path of the
+ * last opened file. */
+void xbox_io_get_stats(uint64_t out[5], char *last, int n);
+
+/* Drop a closed handle's directory-enumeration state (NtClose). */
+void xbox_dir_context_drop(HANDLE h);
+
+/* Size in bytes of a partition device image: "Partition<N>.img" (N 1..5)
+ * after the last separator of host_path; 0 for anything else. */
+uint64_t xbox_partition_bytes(const char *host_path);
+
 NTSTATUS __stdcall xbox_NtWriteFile(
     HANDLE FileHandle, HANDLE Event, PIO_APC_ROUTINE ApcRoutine, PVOID ApcContext,
     PXBOX_IO_STATUS_BLOCK IoStatusBlock, PVOID Buffer, ULONG Length,

@@ -750,10 +750,7 @@ static void bridge_NtClose(void)
     if (raw_handle && raw_handle != 0xDEAD0001u && raw_handle != 0xBEEF0010u) {
         HANDLE h = bridge_take_handle(raw_handle);
         if (h && h != INVALID_HANDLE_VALUE) {
-            /* clean-room: K18, K27 (see facts-rt-kernel.md) */
-#ifdef _WIN32
-            xbox_dir_context_drop(h);
-#endif
+            xbox_dir_context_drop(h);    /* a directory's enumeration state */
             xbox_file_note_close(h);     /* a writer's count, for the quit wait */
             CloseHandle(h);
         }
@@ -4031,7 +4028,15 @@ static void bridge_NtDeviceIoControlFile(void)
         size.QuadPart = 0;
         if (h && h != INVALID_HANDLE_VALUE)
             GetFileSizeEx(h, &size);
-/* clean-room: K29 (see facts-rt-kernel.md) */
+#if !defined(_WIN32)
+        /* A partition device reports its table size even when its image file
+         * is smaller. */
+        if (h && h != INVALID_HANDLE_VALUE) {
+            uint64_t want = xbox_partition_bytes(w32_handle_path(h));
+            if ((uint64_t)size.QuadPart < want)
+                size.QuadPart = (LONGLONG)want;
+        }
+#endif
         BRIDGE_MEM32(out_va +  0) = 0;                       /* StartingOffset */
         BRIDGE_MEM32(out_va +  4) = 0;
         BRIDGE_MEM32(out_va +  8) = (uint32_t)size.LowPart;  /* PartitionLength */

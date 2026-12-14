@@ -70,7 +70,6 @@ uint32_t xbox_LastFileError(void)
 }
 
 #if defined(_WIN32)
-/* clean-room: K27 (see facts-rt-kernel.md) */
 /* ====================  Win32 backend  =================================== */
 /* ======================================================================== */
 
@@ -312,7 +311,7 @@ NTSTATUS __stdcall xbox_NtClose(HANDLE Handle)
 {
     XBOX_TRACE(XBOX_LOG_FILE, "NtClose(handle=%p)", Handle);
     if (Handle && Handle != INVALID_HANDLE_VALUE) {
-        /* clean-room: K27 (see facts-rt-kernel.md) */
+        xbox_dir_context_drop(Handle);
         CloseHandle(Handle);
         return STATUS_SUCCESS;
     }
@@ -618,7 +617,22 @@ static DIR_CONTEXT* find_or_create_dir_context(HANDLE FileHandle, BOOL create)
     return NULL;
 }
 
-/* clean-room: K27 (see facts-rt-kernel.md) */
+/* Drop the enumeration state of a handle that is being closed, so a later
+ * handle with the same value starts a new enumeration. */
+void xbox_dir_context_drop(HANDLE h)
+{
+    DIR_CONTEXT* ctx = find_or_create_dir_context(h, FALSE);
+    if (!ctx)
+        return;
+    EnterCriticalSection(&s_dir_cs);
+    if (ctx->find_handle && ctx->find_handle != INVALID_HANDLE_VALUE)
+        FindClose(ctx->find_handle);
+    ctx->find_handle = NULL;
+    ctx->file_handle = NULL;
+    ctx->first_done = FALSE;
+    LeaveCriticalSection(&s_dir_cs);
+}
+
 NTSTATUS __stdcall xbox_NtQueryDirectoryFile(
     HANDLE FileHandle, HANDLE Event, PIO_APC_ROUTINE ApcRoutine, PVOID ApcContext,
     PXBOX_IO_STATUS_BLOCK IoStatusBlock, PVOID FileInformation, ULONG Length,
@@ -787,9 +801,54 @@ static NTSTATUS errno_to_status(int e)
     }
 }
 
-/* clean-room: K18, K27, K28 (see facts-rt-kernel.md) */
+/* Host file calls. Plain POSIX here; a port to a host with other calls
+ * changes only these lines. */
+#define host_read   read
+#define host_write  write
 #define host_pread  pread
 #define host_pwrite pwrite
+
+#ifndef XBOX_FILE_DELETE_ON_CLOSE
+#define XBOX_FILE_DELETE_ON_CLOSE   0x00001000   /* NtCreateFile CreateOptions */
+#endif
+
+/* A host file operation that failed for a reason other than "not there": a
+ * full disk or a read-only folder, which the title reports as a damaged
+ * memory unit. The first 64 are logged. */
+static void report_host_error(const char *op, int e, const char *path)
+{
+    static volatile LONG s_reported;
+    int saved = errno;
+    if (e != ENOENT && InterlockedIncrement(&s_reported) <= 64)
+        fprintf(stderr, "[file] %s failed, errno %d: %s\n", op, e, path ? path : "?");
+    errno = saved;
+}
+
+/* I/O counters for xbox_io_get_stats. Unlocked: a reader once a second may
+ * see a count one behind, which does not matter for a diagnostic. */
+static uint64_t s_io_opens, s_io_open_fails, s_io_reads, s_io_read_bytes;
+static uint64_t s_io_slowest_us;
+static char     s_io_last[MAX_PATH];
+
+static uint64_t io_now_us(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000000u + (uint64_t)ts.tv_nsec / 1000u;
+}
+
+void xbox_io_get_stats(uint64_t out[5], char *last, int n)
+{
+    out[0] = s_io_opens;
+    out[1] = s_io_open_fails;
+    out[2] = s_io_reads;
+    out[3] = s_io_read_bytes;
+    out[4] = s_io_slowest_us;
+    s_io_slowest_us = 0;
+    if (last && n > 0)
+        snprintf(last, (size_t)n, "%s", s_io_last);
+}
+
 NTSTATUS __stdcall xbox_NtCreateFile(
     PHANDLE FileHandle, ACCESS_MASK DesiredAccess,
     PXBOX_OBJECT_ATTRIBUTES ObjectAttributes, PXBOX_IO_STATUS_BLOCK IoStatusBlock,
@@ -817,11 +876,11 @@ NTSTATUS __stdcall xbox_NtCreateFile(
         fd = open(host_path, posix_open_flags(DesiredAccess, CreateDisposition), 0644);
     }
 
-    /* clean-room: K27 (see facts-rt-kernel.md) */
     if (fd < 0) {
         int e = errno;
         XBOX_TRACE(XBOX_LOG_FILE, "NtCreateFile FAILED: %s (errno=%d)", host_path, e);
-        /* clean-room: K28 (see facts-rt-kernel.md) */
+        s_io_open_fails++;
+        report_host_error("open", e, host_path);
         if (IoStatusBlock) {
             IoStatusBlock->Status = STATUS_OBJECT_NAME_NOT_FOUND;
             IoStatusBlock->Information = 0;
@@ -830,7 +889,10 @@ NTSTATUS __stdcall xbox_NtCreateFile(
     }
 
     *FileHandle = w32_open_handle(fd, host_path);
-    /* clean-room: K23, K18 (see facts-rt-kernel.md) */
+    if (CreateOptions & XBOX_FILE_DELETE_ON_CLOSE)
+        w32_handle_set_delete_on_close(*FileHandle, 1);
+    s_io_opens++;
+    snprintf(s_io_last, sizeof(s_io_last), "%s", host_path);
     /* A writer: the open flags allow writing (write access, or a create/truncate disposition). */
     xbox_file_note_open(*FileHandle, !(CreateOptions & XBOX_FILE_DIRECTORY_FILE) &&
                         (posix_open_flags(DesiredAccess, CreateDisposition) & O_ACCMODE) != O_RDONLY);
@@ -842,7 +904,6 @@ NTSTATUS __stdcall xbox_NtCreateFile(
     return STATUS_SUCCESS;
 }
 
-/* clean-room: K28 (see facts-rt-kernel.md) */
 NTSTATUS __stdcall xbox_NtReadFile(
     HANDLE FileHandle, HANDLE Event, PIO_APC_ROUTINE ApcRoutine, PVOID ApcContext,
     PXBOX_IO_STATUS_BLOCK IoStatusBlock, PVOID Buffer, ULONG Length,
@@ -863,18 +924,20 @@ NTSTATUS __stdcall xbox_NtReadFile(
      * their own offsets (the file cache's worker and the streamer) each got the
      * other's bytes between a seek and a read. The file pointer still ends after
      * the bytes read, as NtReadFile leaves it. */
-    /* clean-room: K28 (see facts-rt-kernel.md) */
+    int64_t pos = ByteOffset ? (int64_t)ByteOffset->QuadPart : -1;   /* explicit byte offset, or -1 */
+    uint64_t t0 = io_now_us();
     ssize_t n;
-    if (ByteOffset && ByteOffset->QuadPart >= 0) {
+    if (pos >= 0) {
         n = host_pread(fd, Buffer, Length, (off_t)pos);
         if (n >= 0) lseek(fd, (off_t)(pos + n), SEEK_SET);
     } else {
         n = host_read(fd, Buffer, Length);
     }
+    if (n < 0)
+        report_host_error("read", errno, w32_handle_path(FileHandle));
     { int e = errno; w32_handle_put(ref); errno = e; }   /* the errno of the read/write, below */
     if (n < 0) {
         XBOX_TRACE(XBOX_LOG_FILE, "NtReadFile(handle=%p) errno=%d", FileHandle, errno);
-        /* clean-room: K28 (see facts-rt-kernel.md) */
         IoStatusBlock->Status = STATUS_UNSUCCESSFUL;
         IoStatusBlock->Information = 0;
         return STATUS_UNSUCCESSFUL;
@@ -885,7 +948,12 @@ NTSTATUS __stdcall xbox_NtReadFile(
         IoStatusBlock->Status = STATUS_END_OF_FILE;
         return STATUS_END_OF_FILE;
     }
-    /* clean-room: K28 (see facts-rt-kernel.md) */
+    {
+        uint64_t us = io_now_us() - t0;
+        s_io_reads++;
+        s_io_read_bytes += (uint64_t)n;
+        if (us > s_io_slowest_us) s_io_slowest_us = us;
+    }
     IoStatusBlock->Status = STATUS_SUCCESS;
     if (Event) SetEvent(Event);
     return STATUS_SUCCESS;
@@ -914,10 +982,11 @@ NTSTATUS __stdcall xbox_NtWriteFile(
     } else {
         n = host_write(fd, Buffer, Length);
     }
+    if (n < 0)
+        report_host_error("write", errno, w32_handle_path(FileHandle));
     { int e = errno; w32_handle_put(ref); errno = e; }   /* the errno of the read/write, below */
     if (n < 0) {
         XBOX_TRACE(XBOX_LOG_FILE, "NtWriteFile(handle=%p) errno=%d", FileHandle, errno);
-        /* clean-room: K28 (see facts-rt-kernel.md) */
         IoStatusBlock->Status = STATUS_UNSUCCESSFUL;
         IoStatusBlock->Information = 0;
         return STATUS_UNSUCCESSFUL;
@@ -930,12 +999,11 @@ NTSTATUS __stdcall xbox_NtWriteFile(
     return STATUS_SUCCESS;
 }
 
-/* clean-room: K27 (see facts-rt-kernel.md) */
 NTSTATUS __stdcall xbox_NtClose(HANDLE Handle)
 {
     XBOX_TRACE(XBOX_LOG_FILE, "NtClose(handle=%p)", Handle);
     if (Handle && Handle != INVALID_HANDLE_VALUE) {
-        /* clean-room: K27 (see facts-rt-kernel.md) */
+        xbox_dir_context_drop(Handle);
         xbox_file_note_close(Handle);
         CloseHandle(Handle);
         return STATUS_SUCCESS;
@@ -964,13 +1032,11 @@ NTSTATUS __stdcall xbox_NtQueryInformationFile(
         return STATUS_INVALID_PARAMETER;
 
     int fd = w32_handle_fd(FileHandle);
-    /* clean-room: K27 (see facts-rt-kernel.md) */
     if (fd < 0)
         return STATUS_INVALID_HANDLE;
 
     struct stat st;
     if (FileInformationClass != XboxFilePositionInformation) {
-        /* clean-room: K27 (see facts-rt-kernel.md) */
         if (fstat(fd, &st) != 0)
             return STATUS_UNSUCCESSFUL;
     }
@@ -1058,13 +1124,9 @@ NTSTATUS __stdcall xbox_NtSetInformationFile(
         }
         case XboxFileDispositionInformation: {
             PXBOX_FILE_DISPOSITION_INFORMATION info = (PXBOX_FILE_DISPOSITION_INFORMATION)FileInformation;
-            /* clean-room: K23 (see facts-rt-kernel.md) */
-            /* POSIX: unlinking an open file removes it on last close -- this
-             * matches NT "delete on close" semantics exactly. */
-            if (info->DeleteFile) {
-                const char* p = w32_handle_path(FileHandle);
-                if (p) unlink(p);
-            }
+            /* As NT: the file is deleted when its last handle closes, and a
+             * later call with DeleteFile FALSE cancels that. */
+            w32_handle_set_delete_on_close(FileHandle, info->DeleteFile ? 1 : 0);
             IoStatusBlock->Status = STATUS_SUCCESS;
             return STATUS_SUCCESS;
         }
@@ -1171,7 +1233,24 @@ static DIR_CONTEXT s_dir_contexts[MAX_DIR_CONTEXTS];
 static CRITICAL_SECTION s_dir_cs;
 static BOOL s_dir_cs_init = FALSE;
 
-/* clean-room: K27 (see facts-rt-kernel.md) */
+/* Drop the enumeration state of a handle that is being closed, so a later
+ * handle with the same value starts a new enumeration. */
+void xbox_dir_context_drop(HANDLE h)
+{
+    if (!h || !s_dir_cs_init)
+        return;
+    EnterCriticalSection(&s_dir_cs);
+    for (int i = 0; i < MAX_DIR_CONTEXTS; i++) {
+        if (s_dir_contexts[i].handle == h) {
+            if (s_dir_contexts[i].dir)
+                closedir(s_dir_contexts[i].dir);
+            s_dir_contexts[i].dir = NULL;
+            s_dir_contexts[i].handle = NULL;
+        }
+    }
+    LeaveCriticalSection(&s_dir_cs);
+}
+
 NTSTATUS __stdcall xbox_NtQueryDirectoryFile(
     HANDLE FileHandle, HANDLE Event, PIO_APC_ROUTINE ApcRoutine, PVOID ApcContext,
     PXBOX_IO_STATUS_BLOCK IoStatusBlock, PVOID FileInformation, ULONG Length,
