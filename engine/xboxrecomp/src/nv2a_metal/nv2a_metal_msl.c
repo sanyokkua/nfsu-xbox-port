@@ -84,48 +84,42 @@ static const char s_vs_head[] =
     "    float4 v12 [[attribute(12)]]; float4 v13 [[attribute(13)]];\n"
     "    float4 v14 [[attribute(14)]]; float4 v15 [[attribute(15)]];\n"
     "};\n"
-/* TODO(rewrite): BEGIN live borrowed piece, to be replaced: invariant positions (RECOMP_MTL_INVARIANT) */
-    /* NV2A_INV = 1 (nv2a_metal.m, RECOMP_MTL_INVARIANT): one position for the same
-     * vertex in every program, so multi-pass layers (road decals, lightmaps, the car's paint and
-     * reflection passes) depth-test equal instead of z-fighting (owner 2026-11-09 "текстури
-     * стрибають"). */
-    "struct VOut {\n"
-    "#if defined(NV2A_INV) && NV2A_INV\n"
-    "    float4 pos [[position, invariant]];\n"
+    /* NV2A_INVARIANT_POS (compile option macro, nv2a_metal.m, RECOMP_MTL_INVARIANT): the position is
+     * computed the same way in every pipeline, so multi-pass geometry lands on the same depth. */
+    "#ifdef NV2A_INVARIANT_POS\n"
+    "#define NV2A_POSITION [[position, invariant]]\n"
     "#else\n"
-    "    float4 pos [[position]];\n"
+    "#define NV2A_POSITION [[position]]\n"
     "#endif\n"
+    "struct VOut {\n"
+    "    float4 pos NV2A_POSITION;\n"
     "    float4 vD0; float4 vD1;\n"
     "    float4 vT0; float4 vT1; float4 vT2; float4 vT3;\n"
     "    float vFog;\n"
-    "    float2 vZw;\n"               /* z / zmax and w, unclamped: the clip-range cull */
+    "    float2 vZw;\n"
     "    float psize [[point_size, function_constant(nv2a_points)]];\n"
     "};\n"
-/* TODO(rewrite): END invariant positions (RECOMP_MTL_INVARIANT) */
-/* TODO(rewrite): BEGIN live borrowed piece, to be replaced: vertex coverage snap */
-    /* gl_vsh.c's NV2A_SNAP_GLSL and Vulkan nv2a_clip, with y negated: real
-     * pixel rows run top-first, and Metal's NDC y = +1 is the top row. */
-    /* NV2A_SNAP_VK_GLSL: the smallest shift that keeps 1x coverage at any
-     * per-axis scale (square pixels, native resolution up to 4x). */
-    "static float2 nv2a_snap(constant VsU& U, float2 sw, float w) {\n"
+    /* Sub-pixel grid, x and y apart (square pixels scale them differently). The NV2A keeps screen
+     * positions in 1/16 pixel; those are truncated to that grid. A vertex lying on a whole or half
+     * title pixel (on the 1/32 grid: full-screen passes, copies, 2D with D3D's 0.53125 offset) is then
+     * pulled by at most half a stored pixel so its edge falls on a stored pixel boundary; moving
+     * geometry keeps its exact position. half_px = half a stored pixel in title pixels (the CPU sends
+     * 0.5 - half_px per axis). sw is the screen position times w. */
+    "static float2 nv2a_grid_pos(constant VsU& U, float2 sw, float w) {\n"
     "    if (w <= 0.0) return sw;\n"
-    "    float2 h = float2(0.5) - float2(U.u_surf.w, U.u_snap_y);\n"
     "    float2 r = sw / w * 16.0;\n"
     "    float2 p = trunc(r) / 16.0;\n"
-    "    float2 f = p - floor(p);\n"
-    "    float2 c = f - select(float2(0.0), float2(1.0), f > float2(0.5));\n"
-    "    float2 d = clamp(float2(0.0), c - h, c + h - 1.0 / 64.0);\n"
-    /* Deadware (owner 2026-11-09, trees/walls step at 4x): the coverage
-     * shift is for edges on whole or half title pixels -- full-screen
-     * passes, copies, 2D (on the 1/32 grid: D3D's 0.53125 offset). Applied to every vertex it held a moving vertex
-     * at int+h for 3/4 of each title pixel and then jumped ~3 px at 4x. */
-    "    float2 edge = step(abs(r * 2.0 - round(r * 2.0)), float2(0.004)) * step(abs(f * 2.0 - round(f * 2.0)), float2(0.002));\n"
-    "    return (p - d * edge) * w;\n"
+    "    float2 frac_px = p - floor(p);\n"
+    "    float2 centred = frac_px - float2(frac_px > 0.5);\n"
+    "    float2 half_px = 0.5 - float2(U.u_surf.w, U.u_snap_y);\n"
+    "    float2 pull = min(max(0.0, centred - half_px), centred + half_px - 1.0 / 64.0);\n"
+    "    float2 on_grid = float2(abs(2.0 * r - round(2.0 * r)) <= 0.004) *\n"
+    "                     float2(abs(2.0 * frac_px - round(2.0 * frac_px)) <= 0.002);\n"
+    "    return (p - pull * on_grid) * w;\n"
     "}\n"
-/* TODO(rewrite): END vertex coverage snap */
     "static float4 nv2a_clip(constant VsU& U, float3 sw, float w) {\n"
     "    float z = sw.z * U.u_surf.z;\n"
-    "    sw.xy = nv2a_snap(U, sw.xy, w);\n"
+    "    sw.xy = nv2a_grid_pos(U, sw.xy, w);\n"
     /* Depth is clamped per pixel (the encoder's MTLDepthClipModeClamp), as on the NV2A and in
      * xemu (depth clamp, glsl/psh.c clipRange), never per vertex: clamping one vertex of a triangle
      * that crosses the near or far plane tilts the depth of the whole triangle, and coplanar meshes

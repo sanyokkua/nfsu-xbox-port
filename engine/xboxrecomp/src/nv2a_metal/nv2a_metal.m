@@ -42,6 +42,7 @@
 #include "nv2a_metal.h"
 #include "nv2a_metal_msl.h"
 #include "nv2a_post.h"
+#include "nv2a_frametime.h"
 #include "../kernel/nv2a_backend.h"
 
 #include <dispatch/dispatch.h>
@@ -121,41 +122,7 @@ static id<MTLBlitCommandEncoder>   s_blit;
  * windows only when FPS diagnostics are requested; never wait for the GPU. */
 static pthread_mutex_t s_gpu_stats_lock = PTHREAD_MUTEX_INITIALIZER;
 static double s_gpu_ms, s_gpu_max_ms;
-/* TODO(rewrite): BEGIN live borrowed piece, to be replaced: frame-time metric */
-/* Frame-time metric (RECOMP_FPS_LOG=1, "[ftime]" with each "[fps]" line): flip = time between the
- * game's flips (its vblank is emulated at 59.94 Hz, so a frame that misses its vblank shows as an
- * interval > 1.5 periods = "missed vsync"; the layer presents without display sync, so drawables
- * carry no presentedTime); gpu = each frame's command buffer GPU time (the budget: <= 16.7 ms);
- * ready = time between consecutive frames' GPU completions = when the display can show each new frame
- * (> 25 ms: the display repeats a frame = missed vsync).
- * Frames stalled by our own RECOMP_GL_DUMP are not counted. Histograms in 0.1 ms bins to 100 ms. */
-#define FT_BINS 1000
-typedef struct { uint32_t hist[FT_BINS + 1]; uint32_t n, missed, dropped, over; double max; } FtStat;
-static pthread_mutex_t s_ft_lock = PTHREAD_MUTEX_INITIALIZER;
-static FtStat s_ft_gpu, s_ft_flip, s_ft_ready, s_ft_pres;
-static double s_pres_last;
-static uint32_t s_pres_never;
-static double s_ft_last_end;
-static int s_ft_dumped;            /* this flip wrote a dump: its present and the next flip are skipped */
-static void ft_add(FtStat *f, double ms)
-{
-    int b = (int)(ms * 10.0);
-    f->hist[b < 0 ? 0 : b > FT_BINS ? FT_BINS : b]++;
-    f->n++;
-    if (ms > f->max) f->max = ms;
-    if (ms > 16.7) f->over++;
-    if (ms > 25.0) f->missed++;
-}
-static double ft_pct(const FtStat *f, double q)
-{
-    uint32_t want = (uint32_t)(f->n * q), acc = 0;
-    for (int b = 0; b <= FT_BINS; b++)
-        if ((acc += f->hist[b]) > want)
-            return b / 10.0 + 0.05;
-    return f->max;
-}
 static uint64_t s_gpu_samples;
-/* TODO(rewrite): END frame-time metric */
 
 static void cb_new(void)
 {
@@ -183,12 +150,7 @@ static void watch_errors(id<MTLCommandBuffer> cb)
                 if (ms > s_gpu_max_ms) s_gpu_max_ms = ms;
                 s_gpu_samples++;
                 pthread_mutex_unlock(&s_gpu_stats_lock);
-                pthread_mutex_lock(&s_ft_lock);
-                ft_add(&s_ft_gpu, ms);
-                if (s_ft_last_end > 0.0)
-                    ft_add(&s_ft_ready, (b.GPUEndTime - s_ft_last_end) * 1000.0);
-                s_ft_last_end = b.GPUEndTime;
-                pthread_mutex_unlock(&s_ft_lock);
+                nv2a_ft_gpu_done(b.GPUStartTime, b.GPUEndTime);
             }
         }
     }];
@@ -245,9 +207,9 @@ __attribute__((weak)) volatile int nv2a_vk_square = 1;
 __attribute__((weak)) volatile float nfsu2_hud_visible = 1.0f;
 __attribute__((weak)) volatile uint32_t nfsu2_movie_draws = 0;   /* movie_crop.c */
 
-static void stored_size(uint32_t w, uint32_t h, uint32_t *pw, uint32_t *ph)
+static void surf_dims(uint32_t w, uint32_t h, uint32_t *pw, uint32_t *ph)
 {
-    nv2a_post_stored_size(w, h, s_scale, s_max_size, pw, ph);
+    nv2a_post_surface_dims(w, h, s_scale, s_max_size, pw, ph);
 }
 
 static uint32_t to_stored(uint32_t v, uint32_t p, uint32_t l)
@@ -548,7 +510,7 @@ static MtSurf *surf_get(uint32_t va, uint32_t w, uint32_t h, uint32_t aa_sx, uin
     surf_reset(s);
     s->va = va; s->w = w; s->h = h; s->used = s_frame;
     s->aa_sx = aa_sx; s->aa_sy = aa_sy;
-    stored_size(w, h, &s->pw, &s->ph);
+    surf_dims(w, h, &s->pw, &s->ph);
     {   /* RECOMP_SURF_LOG=1: each new surface size once (dev census) */
         static int on = -1, n;
         if (on < 0) { const char *e = getenv("RECOMP_SURF_LOG"); on = e && *e == '1'; }
@@ -790,9 +752,11 @@ static int is_bc(MTLPixelFormat f)
     return f == MTLPixelFormatBC1_RGBA || f == MTLPixelFormatBC2_RGBA || f == MTLPixelFormatBC3_RGBA;
 }
 
+/* One mip level (level) of one layer, from src (rows of row_bytes). */
 static void tex_upload(MtTex *t, const void *src, uint32_t bytes, uint32_t row_bytes,
-                       uint32_t rows, uint32_t layer)
+                       uint32_t rows, uint32_t layer, uint32_t level)
 {
+    uint32_t lw = t->w >> level ? t->w >> level : 1, lh = t->h >> level ? t->h >> level : 1;
     void *dst;
     size_t at = ring_alloc(bytes, 16, &dst);
     if (!dst)
@@ -802,10 +766,10 @@ static void tex_upload(MtTex *t, const void *src, uint32_t bytes, uint32_t row_b
               sourceOffset:at
          sourceBytesPerRow:row_bytes
        sourceBytesPerImage:(NSUInteger)row_bytes * rows
-                sourceSize:MTLSizeMake(t->w, t->h, 1)
+                sourceSize:MTLSizeMake(lw, lh, 1)
                  toTexture:t->tex
           destinationSlice:layer
-          destinationLevel:0
+          destinationLevel:level
          destinationOrigin:MTLOriginMake(0, 0, 0)];
 }
 
@@ -832,15 +796,20 @@ static void tex_fill(MtTex *t, uint32_t va, uint32_t layer)
     uint32_t color = t->color, w = t->w, h = t->h, pitch = t->pitch;
     Nv2aTexture nt;
 
-    if (is_bc(t->fmt)) {                                    /* DXT as it is: level 0 only */
-        /* TODO(rewrite): upload the title's lower DXT levels. */
-        uint32_t block = color == 0x0C ? 8 : 16;
-        tex_upload(t, mem + va, tex_bytes(color, w, h, 0), ((w + 3) / 4) * block, (h + 3) / 4, layer);
+    if (is_bc(t->fmt)) {
+        /* DXT as it is, every level the title has: they follow each other in guest memory. */
+        uint32_t block = color == 0x0C ? 8 : 16, lv, at = va;
+        for (lv = 0; lv < (t->levels ? t->levels : 1); lv++) {
+            uint32_t lw = w >> lv ? w >> lv : 1, lh = h >> lv ? h >> lv : 1;
+            uint32_t row = ((lw + 3) / 4) * block, rows = (lh + 3) / 4;
+            tex_upload(t, mem + at, row * rows, row, rows, layer, lv);
+            at += row * rows;
+        }
         return;
     }
     if (color == 0x12 && pitch && !(pitch & 3) && pitch / 4 >= w) {
         /* Linear A8R8G8B8 (movie frames): the bytes are BGRA8 already. */
-        tex_upload(t, mem + va, pitch * (h - 1) + w * 4, pitch, h, layer);
+        tex_upload(t, mem + va, pitch * (h - 1) + w * 4, pitch, h, layer, 0);
         return;
     }
     if ((size_t)w * h > s_decode_cap) {
@@ -871,7 +840,7 @@ static void tex_fill(MtTex *t, uint32_t va, uint32_t layer)
                 LOGE("texture 0x%08X format 0x%02X not decodable\n", va, color);
         }
     }
-    tex_upload(t, s_decode, w * h * 4, w * 4, h, layer);
+    tex_upload(t, s_decode, w * h * 4, w * 4, h, layer, 0);
     if (t->levels > 1 && !t->face)                  /* decoded formats: the GPU makes the lower levels */
         [blit() generateMipmapsForTexture:t->tex];
 }
@@ -886,8 +855,6 @@ static id<MTLTexture> tex_get(uint32_t va, uint32_t color, uint32_t w, uint32_t 
     uint32_t layers = face ? 6 : 1, f, size;
 
     levels = nv2a_post_mip_levels(levels, w, h, !face && !pitch);
-    if (s_have_bc && (color == 0x0C || color == 0x0E || color == 0x0F))
-        levels = 1;                             /* DXT: level 0 only (see tex_fill) */
 
     for (i = s_tex_head[tex_bucket(va, color, w, h)]; i; i = s_tex_next[i - 1]) {
         MtTex *c = &s_tex[i - 1];
@@ -1059,7 +1026,7 @@ static void rescale_surfaces(double k)
         uint32_t pw, ph;
         if (!s->tex)
             continue;
-        stored_size(s->w, s->h, &pw, &ph);
+        surf_dims(s->w, s->h, &pw, &ph);
         if (pw == s->pw && ph == s->ph)
             continue;
         tex = make_texture(MTLTextureType2D, MTLPixelFormatBGRA8Unorm, pw, ph,
@@ -1139,25 +1106,26 @@ static id<MTLTexture> cube_from_surfaces(uint32_t va, uint32_t w, uint32_t h, ui
     return c->tex;
 }
 
-/* TODO(rewrite): BEGIN live borrowed piece, to be replaced: early cube refresh */
-/* A pass into a cube face just ended: copy the face now, between passes. Done at the first
- * sample instead, the copy ended the 4x back buffer's pass mid-scene (one more full reload and
- * store of colour + depth, ~118 MB a frame). The sample-time check still catches anything else.
- * RECOMP_MTL_CUBE_EARLY=0 off. */
+/* A pass on s has just ended and the next one draws elsewhere: bring the cube faces copied from s up
+ * to date now, while s is fresh in the GPU's caches, instead of at the next bind of the cube (that
+ * bind then finds them current). RECOMP_MTL_CUBE_EARLY=0: only at the bind. */
 static void cube_refresh_from(MtSurf *s)
 {
     static int on = -1;
     int i;
     uint32_t f;
-    if (on < 0) { const char *e = getenv("RECOMP_MTL_CUBE_EARLY"); on = !(e && *e == '0'); }
-    if (!on)
+    if (on < 0) {
+        const char *e = getenv("RECOMP_MTL_CUBE_EARLY");
+        on = !(e && *e == '0');
+    }
+    if (!on || !s || !s->tex)
         return;
     for (i = 0; i < MTL_MAX_CUBE; i++) {
         MtCube *c = &s_cube[i];
         if (!c->tex)
             continue;
         for (f = 0; f < 6; f++) {
-            if (c->src[f] != s || c->gen[f] == s->gen || c->src_va[f] != s->va)
+            if (c->src[f] != s || c->src_va[f] != s->va || c->gen[f] == s->gen)
                 continue;
             draw_copy(s->tex, to_stored(c->w, s->pw, s->w), to_stored(c->h, s->ph, s->h), c->tex, f, 0,
                       0, 0, c->size, c->size);
@@ -1166,7 +1134,6 @@ static void cube_refresh_from(MtSurf *s)
     }
 }
 
-/* TODO(rewrite): END early cube refresh */
 /* Samplers: wrap u, wrap v, mag, min. */
 typedef struct { uint32_t key; __strong id<MTLSamplerState> s; } SamplerEnt;
 static SamplerEnt s_samplers[64];
@@ -2130,18 +2097,17 @@ static int ready(void)
         LOGE("shader language %u.%u\n", (unsigned)(s_copts.languageVersion >> 16),
              (unsigned)(s_copts.languageVersion & 0xFFFF));
     }
-/* TODO(rewrite): BEGIN live borrowed piece, to be replaced: invariant positions (RECOMP_MTL_INVARIANT) */
-    {   /* Invariant positions (nv2a_metal_msl.c VOut): without them the compiler may fuse a
-         * program's multiply-adds differently from another's, and layers drawn over the same
-         * geometry got different depths and flickered. RECOMP_MTL_INVARIANT=0 off. */
+    {   /* Invariant positions: every pipeline computes a vertex's position bit for bit the same, so
+         * geometry drawn again in a later pass (decals, glow, multi-pass materials) passes its depth
+         * test. RECOMP_MTL_INVARIANT=0: off. */
         const char *e = getenv("RECOMP_MTL_INVARIANT");
-        if (!(e && *e == '0')) {
+        int inv = !(e && *e == '0');
+        if (inv) {
             s_copts.preserveInvariance = YES;
-            s_copts.preprocessorMacros = @{ @"NV2A_INV": @1 };
+            s_copts.preprocessorMacros = @{ @"NV2A_INVARIANT_POS" : @1 };
         }
-        LOGE("invariant positions %s\n", (e && *e == '0') ? "off" : "on");
+        LOGE("invariant positions %s\n", inv ? "on" : "off");
     }
-/* TODO(rewrite): END invariant positions (RECOMP_MTL_INVARIANT) */
     s_max_size = [s_dev supportsFamily:MTLGPUFamilyApple3] ? 16384 : 8192;
     /* Apple4+ (every Apple-silicon Mac and A11+ device; the builds are
      * arm64 only). */
@@ -2283,6 +2249,17 @@ static DynState s_dyn;
 static uint32_t zmax_of(const uint32_t *r);
 static int s_zb_seen;
 
+/* Polygon offset (fill) as Metal depth bias; RECOMP_MTL_ZBIAS=0 turns it off. */
+static int zbias_wanted(void)
+{
+    static int on = -1;
+    if (on < 0) {
+        const char *e = getenv("RECOMP_MTL_ZBIAS");
+        on = !(e && *e == '0');
+    }
+    return on;
+}
+
 /* hppoa play test 3: depth is clamped per pixel (MTLDepthClipModeClamp), not per vertex (nv2a_metal_msl.c
  * nv2a_clip), so coplanar meshes do not cut each other along triangle edges. RECOMP_MTL_ZCLAMP_PIXEL=0 clamps
  * each vertex's z to [0, w] as before. */
@@ -2316,52 +2293,26 @@ static int apply_dynamic(const uint32_t *r, int has_depth, uint32_t cls, float s
         d.sref = r[0x368 / 4] & 0xFF;
     }
     d.bcolor = r[0x34C / 4];
-/* TODO(rewrite): BEGIN live borrowed piece, to be replaced: polygon offset, state */
-    /* Polygon offset (owner 2026-11-09 "текстури стрибають"): decals, road paint and
-     * shadows lie on their surface with a depth bias; without it they z-fight. NV2A's
-     * bias is in Z-buffer units; Metal's float-depth unit near z = 1 is 2^-24, about one
-     * Z24 step, so Z24 passes it as is and Z16 x256. RECOMP_MTL_ZBIAS=0 off. */
-    {
-        static int zb = -1;
-        if (zb < 0) {
-            const char *e = getenv("RECOMP_MTL_ZBIAS");
-            zb = !(e && *e == '0');
-        }
-        if (zb && has_depth && cls == 2 && r[0x338 / 4]) {
-            d.zb_on = 1;
-            d.zb_scale = r[0x384 / 4];
-            d.zb_bias = r[0x388 / 4];
-            /* hppoa: Metal's slope term is per pixel of the target, the NV2A's per pixel of the title's
-             * surface; at a render scale of k the target's slope is k times smaller, so the factor is k
-             * times larger. RECOMP_MTL_ZSLOPE=0 keeps the factor as the title set it. */
-            {
-                static int zs = -1;
-                if (zs < 0) { const char *e = getenv("RECOMP_MTL_ZSLOPE"); zs = !(e && *e == '0'); }
-                if (zs && slope_k > 1.0f) {
-                    float a;
-                    memcpy(&a, &d.zb_scale, 4);
-                    a *= slope_k;
-                    memcpy(&d.zb_scale, &a, 4);
-                }
-            }
-            if (zmax_of(r) == 0xFFFFu) {
-                float b;
-                memcpy(&b, &d.zb_bias, 4);
-                b *= 256.0f;
-                memcpy(&d.zb_bias, &b, 4);
-            }
-            if (!s_zb_seen) {
-                float a, b;
-                memcpy(&a, &d.zb_scale, 4);
-                memcpy(&b, &d.zb_bias, 4);
-                fprintf(stderr, "[mtl] polygon offset in use (scale %.3f, bias %.1f; target scale %.2f)\n", a, b, slope_k);
-                s_zb_seen = 1;
-            }
-        }
-    }
-/* TODO(rewrite): END polygon offset, state */
     if (d.cull && d.cullmode == 0x408 && cls == 2)
         return 0;
+    if (cls == 2 && has_depth && r[0x338 / 4] && zbias_wanted()) {
+        /* SET_POLY_OFFSET_FILL_ENABLE: SET_POLYGON_OFFSET_BIAS in depth units (a Z16 unit is 256 of
+         * Z24's), SET_POLYGON_OFFSET_SCALE_FACTOR per title pixel, so times the target's scale. */
+        float slope, units;
+        memcpy(&slope, &r[0x384 / 4], 4);
+        memcpy(&units, &r[0x388 / 4], 4);
+        if (!s_zb_seen) {
+            s_zb_seen = 1;
+            fprintf(stderr, "[mtl] polygon offset in use (scale %g, bias %g; target scale %g)\n",
+                    slope, units, slope_k);
+        }
+        if (zmax_of(r) == 0xFFFFu)
+            units *= 256.0f;
+        slope *= slope_k;
+        d.zb_on = 1;
+        memcpy(&d.zb_scale, &slope, 4);
+        memcpy(&d.zb_bias, &units, 4);
+    }
     if (s_dyn_valid && !memcmp(&d, &s_dyn, sizeof d))
         return 1;
     if (!s_dyn_valid || d.cull != s_dyn.cull || d.cullmode != s_dyn.cullmode)
@@ -2378,15 +2329,13 @@ static int apply_dynamic(const uint32_t *r, int has_depth, uint32_t cls, float s
         [s_enc setStencilReferenceValue:d.sref];
     if (!s_dyn_valid || d.zb_on != s_dyn.zb_on || d.zb_scale != s_dyn.zb_scale
         || d.zb_bias != s_dyn.zb_bias) {
-/* TODO(rewrite): BEGIN live borrowed piece, to be replaced: polygon offset, encoder apply */
-        float a = 0, b = 0;
+        float slope = 0.0f, units = 0.0f;
         if (d.zb_on) {
-            memcpy(&a, &d.zb_scale, 4);
-            memcpy(&b, &d.zb_bias, 4);
+            memcpy(&slope, &d.zb_scale, 4);
+            memcpy(&units, &d.zb_bias, 4);
         }
-        [s_enc setDepthBias:b slopeScale:a clamp:0];
+        [s_enc setDepthBias:units slopeScale:slope clamp:0.0f];
     }
-/* TODO(rewrite): END polygon offset, encoder apply */
     if (!s_dyn_valid || d.bcolor != s_dyn.bcolor) {
         float bc[4];
         argb_vec4(d.bcolor, bc);
@@ -3396,17 +3345,8 @@ static void present(MtSurf *s)
                 CFTimeInterval t = d.presentedTime;
                 if (t > 0.0 && nv2a_post_pace_mode())
                     nv2a_post_pace_shown(t);
-                if (!timing)
-                    return;
-                pthread_mutex_lock(&s_ft_lock);
-                if (t <= 0.0)
-                    s_pres_never++;
-                else {
-                    if (s_pres_last > 0.0 && t > s_pres_last)
-                        ft_add(&s_ft_pres, (t - s_pres_last) * 1000.0);
-                    s_pres_last = t;
-                }
-                pthread_mutex_unlock(&s_ft_lock);
+                if (timing)
+                    nv2a_ft_presented(t);
             }];
     }
     if (nv2a_post_pace_mode() == 2 && nv2a_post_pace_hold() > 0.0)
@@ -3461,12 +3401,7 @@ static void mtl_flip_inner(void)
         uint64_t now = hz_now();
         if (last_ns) {
             uint64_t dt = now - last_ns;
-            if (!s_ft_dumped) {
-                pthread_mutex_lock(&s_ft_lock);
-                ft_add(&s_ft_flip, dt / 1e6);
-                pthread_mutex_unlock(&s_ft_lock);
-            }
-            s_ft_dumped = 0;
+            nv2a_ft_flip(dt / 1e6);
             if (now - window_ns > 10000000000ull) { window_ns = now; lines = 0; }
             if (dt > 50000000ull && lines++ < 30)
                 fprintf(stderr, "[hitch] frame %u: %.0f ms -- %u programs compiled (%.0f ms),"
@@ -3499,31 +3434,7 @@ static void mtl_flip_inner(void)
                 xbox_vblank_report(dt, vb, sizeof vb);
                 fprintf(stderr, "[fps] %.1f fps (frame %u), %s\n",
                         (s_frame - last_frame) / dt, s_frame, vb);
-                pthread_mutex_lock(&s_ft_lock);
-                fprintf(stderr, "[ftime] flip: %u frames, p50 %.1f p99 %.1f max %.1f ms, missed vsync %u;"
-                        " gpu: p50 %.1f p99 %.1f max %.1f ms, over 16.7 ms %u;"
-                        " ready: p99 %.1f max %.1f ms, missed vsync %u\n",
-                        s_ft_flip.n, ft_pct(&s_ft_flip, 0.5), ft_pct(&s_ft_flip, 0.99), s_ft_flip.max,
-                        s_ft_flip.missed, ft_pct(&s_ft_gpu, 0.5), ft_pct(&s_ft_gpu, 0.99), s_ft_gpu.max,
-                        s_ft_gpu.over, ft_pct(&s_ft_ready, 0.99), s_ft_ready.max, s_ft_ready.missed);
-                if (s_ft_pres.n || s_pres_never) {
-                    uint32_t fast = 0;
-                    double err_mean, err_max;
-                    nv2a_post_pace_error_take(&err_mean, &err_max);
-                    for (int b = 0; b < 140; b++) fast += s_ft_pres.hist[b];
-                    fprintf(stderr, "[present] %u shown (%.1f/s), p50 %.1f p99 %.1f max %.1f ms,"
-                            " held > 25 ms %u, under 14 ms %u, never shown %u; vblank phase error"
-                            " mean %.2f max %.2f ms\n",
-                            s_ft_pres.n, s_ft_pres.n / dt, ft_pct(&s_ft_pres, 0.5),
-                            ft_pct(&s_ft_pres, 0.99), s_ft_pres.max, s_ft_pres.missed, fast,
-                            s_pres_never, err_mean, err_max);
-                }
-                memset(&s_ft_pres, 0, sizeof s_ft_pres);
-                s_pres_never = 0;
-                memset(&s_ft_gpu, 0, sizeof s_ft_gpu);
-                memset(&s_ft_ready, 0, sizeof s_ft_ready);
-                memset(&s_ft_flip, 0, sizeof s_ft_flip);
-                pthread_mutex_unlock(&s_ft_lock);
+                nv2a_ft_report(dt);
                 pthread_mutex_lock(&s_gpu_stats_lock);
                 double gpu_ms = s_gpu_ms, gpu_max_ms = s_gpu_max_ms;
                 uint64_t gpu_samples = s_gpu_samples;
@@ -3581,7 +3492,7 @@ static void mtl_flip_inner(void)
                     e = strchr(e, ',');
                     if (e) e++;
                 }
-                s_ft_dumped = 1;
+                nv2a_ft_dump_written();
                 left--;
             }
         }
@@ -3591,7 +3502,7 @@ static void mtl_flip_inner(void)
         char path[320];
         snprintf(path, sizeof path, "%s%05u.bmp", dump_prefix, s_frame);
         dump_surface(s, path);
-        s_ft_dumped = 1;
+        nv2a_ft_dump_written();
         if (nv2a_post_fxaa_on()) {
             snprintf(path, sizeof path, "%s%05u_fxaa.bmp", dump_prefix, s_frame);
             dump_fxaa(s, path);

@@ -8,6 +8,7 @@ add_library(xbox_nv2a_metal STATIC
     nv2a_metal.m
     nv2a_post.m
     nv2a_metal_msl.c
+    nv2a_frametime.c
 )
 # The generators are compiled once: by nv2a_vk when it is built too.
 if(NOT TARGET xbox_nv2a_vk)
