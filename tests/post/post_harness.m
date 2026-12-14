@@ -256,7 +256,7 @@ static int test_scene(const uint8_t *bgra, int W, int H, int ao, float bloomv, i
                     for (int i = 0; i < 12; i++) {
                         float t = (i + 0.5f) / 12.0f, a = a0 + i * 2.39996f;
                         float ox = cosf(a) * rpx * sqrtf(t), oy = sinf(a) * rpx * sqrtf(t);
-                        int qx = (int)((float)cx + ox), qy = (int)((float)cy + oy);
+                        int qx = cx + (int)ox, qy = cy + (int)oy;
                         float zs = lin(dat(dz, W, H, qx, qy), n, f), plane = z + ox * gx + oy * gy, diff = plane - zs;
                         float eps = 0.004f * z + 0.02f, rng = 2 * R;
                         occ += (diff >= eps ? 1.0f : 0.0f) * fminf(fmaxf(1.0f - (diff - eps) / rng, 0), 1);

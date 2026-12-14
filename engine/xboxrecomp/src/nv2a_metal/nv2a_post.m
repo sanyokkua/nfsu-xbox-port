@@ -223,7 +223,7 @@ fragment float fx_occlusion(FxV in [[stage_in]], depth2d<float, access::read> de
     for (int i = 0; i < 12; i++) {
         float a = spin + float(i) * 2.39996;              /* golden angle spiral */
         float2 o = float2(cos(a), sin(a)) * reach * sqrt((float(i) + 0.5) / 12.0);
-        float behind = (z + o.x * slope.x + o.y * slope.y) - fx_distance(dep, int2(float2(c) + o), nf);
+        float behind = (z + o.x * slope.x + o.y * slope.y) - fx_distance(dep, c + int2(o), nf);
         hidden += (behind >= bias ? 1.0 : 0.0) * saturate(1.0 - (behind - bias) / falloff);
     }
     float fade = 1.0 - smoothstep(0.5 * fade_far, fade_far, z);
@@ -613,10 +613,15 @@ static void run_scene_effects(const NvPostSurf *s, const NvPostDepth *d)
  * scene (a surface as wide as the last presented one, nearly: reflection maps
  * are narrower); the first draw without depth testing after enough votes is the
  * HUD, and the effects run on the scene just before it. */
+int nv2a_post_scene_active(void)
+{
+    return s_inited && s_pipe.scene_ok && !s_scene.ran && scene_effects_wanted();
+}
+
 void nv2a_post_scene_draw(const NvPostSurf *s, const NvPostDepth *d, const uint32_t *regs)
 {
     SceneCandidate *c = &s_scene.cand;
-    if (!s_inited || !s_pipe.scene_ok || s_scene.ran || !scene_effects_wanted())
+    if (!nv2a_post_scene_active())
         return;
     if (d && d->tex && regs[0x30C / 4]) {              /* SET_DEPTH_TEST_ENABLE */
         if (c->set && c->surf.key == s->key) {
@@ -647,6 +652,8 @@ void nv2a_post_flip(const NvPostSurf *presented)
         return;
     if (s_cfg.stale)
         load_settings();
+    if (!scene_effects_wanted())
+        s_work.copy = s_work.occ_raw = s_work.occ_soft = s_work.glow_a = s_work.glow_b = nil;   /* free them */
     if (++s_scene.flips % 600 == 0 && scene_effects_wanted()) {
         fprintf(stderr, "[post] scene effects ran in %u of the last 600 frames\n", s_scene.runs);
         s_scene.runs = 0;
@@ -692,16 +699,18 @@ static double scale_for_height(double drawable_h)
  * at render time instead of at present (NFSU2_SQUARE=0 never). */
 static int square_pixels(void)
 {
-    static int allowed = -1;
+    static int allowed = -1, widescreen = -1;
     if (allowed < 0) {
         const char *e = getenv("NFSU2_SQUARE");
-        allowed = !(e && !strcmp(e, "0"));
+        allowed = !(e && e[0] == '0');
     }
+    if (widescreen < 0)
+        widescreen = xbox_video_widescreen() != 0;
     if (!s_rs.square_seen) {
         s_rs.square_seen = 1;
         s_rs.square_applied = nv2a_vk_square != 0;
     }
-    return allowed && s_rs.square_applied && xbox_video_widescreen();
+    return allowed && s_rs.square_applied && widescreen;
 }
 
 /* The render scale of one surface. 320x240 targets (the blur ring) render at
@@ -715,10 +724,10 @@ static double scale_of_surface(uint32_t w, uint32_t h, double render)
     if (!read) {
         const char *e = getenv("NFSU2_OFFSCREEN_SCALE"), *b = getenv("NFSU2_BLUR_SCALE");
         read = 1;
-        offscreen = e ? strtod(e, NULL) : 1.0;
+        offscreen = e && *e ? strtod(e, NULL) : 1.0;
         if (offscreen > 0.0 && offscreen < 0.5)
             offscreen = 0.5;
-        ring = b ? strtod(b, NULL) : -1.0;
+        ring = b && *b ? strtod(b, NULL) : -1.0;
     }
     if (w == 320 && h == 240) {
         if (ring < 0.0 && render / 2.0 > 1.0)

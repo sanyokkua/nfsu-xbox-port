@@ -2193,18 +2193,25 @@ static int apply_dynamic(const uint32_t *r, int has_depth, uint32_t cls, float s
         return 0;
     if (cls == 2 && has_depth && r[0x338 / 4] && zbias_wanted()) {
         /* SET_POLY_OFFSET_FILL_ENABLE: SET_POLYGON_OFFSET_BIAS in depth units (a Z16 unit is 256 of
-         * Z24's), SET_POLYGON_OFFSET_SCALE_FACTOR per title pixel, so times the target's scale. */
+         * Z24's), SET_POLYGON_OFFSET_SCALE_FACTOR per title pixel. Metal's slope is per target pixel, so
+         * above 1x the factor is multiplied by the target's scale; RECOMP_MTL_ZSLOPE=0 keeps it as set. */
+        static int slope_scaled = -1;
         float slope, units;
         memcpy(&slope, &r[0x384 / 4], 4);
         memcpy(&units, &r[0x388 / 4], 4);
+        if (slope_scaled < 0) {
+            const char *e = getenv("RECOMP_MTL_ZSLOPE");
+            slope_scaled = !(e && *e == '0');
+        }
+        if (zmax_of(r) == 0xFFFFu)
+            units *= 256.0f;
+        if (slope_scaled && slope_k > 1.0f)
+            slope *= slope_k;
         if (!s_zb_seen) {
             s_zb_seen = 1;
             fprintf(stderr, "[mtl] polygon offset in use (scale %g, bias %g; target scale %g)\n",
                     slope, units, slope_k);
         }
-        if (zmax_of(r) == 0xFFFFu)
-            units *= 256.0f;
-        slope *= slope_k;
         d.zb_on = 1;
         memcpy(&d.zb_scale, &slope, 4);
         memcpy(&d.zb_bias, &units, 4);
@@ -2858,7 +2865,7 @@ static void mtl_draw_raw_inner(const Nv2aRawBatch *b)
             flush_frame_wait();
         }
     }
-    if (s) {
+    if (s && nv2a_post_scene_active()) {
         NvPostSurf ps = { s, s->tex, s->pw, s->ph, &s->gen };
         NvPostDepth pd = { d ? d->tex : nil, d ? d->pw : 0, d ? d->ph : 0 };
         nv2a_post_scene_draw(&ps, d ? &pd : NULL, r);

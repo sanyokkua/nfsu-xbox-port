@@ -45,6 +45,7 @@ void nv2a_post_reload(void);                    /* NFSU2_GAMMA / _AO / _BLOOM ch
 void nv2a_post_init(const NvPostHost *h);       /* never fails: a broken shader turns the effects off */
 
 /* ---- scene effects (bloom, ambient occlusion) ---- */
+int nv2a_post_scene_active(void);                                                              /* cheap: is a scene effect wanted and not yet run this frame */
 void nv2a_post_scene_draw(const NvPostSurf *s, const NvPostDepth *d, const uint32_t *regs);   /* every draw, before its pass */
 void nv2a_post_flip(const NvPostSurf *presented);                                             /* every flip, after present */
 
