@@ -121,7 +121,9 @@ void overlay_init(SDL_Window *window) {
 int overlay_sdl_event(const SDL_Event *e) {
   switch (e->type) {
     case SDL_KEYDOWN: case SDL_KEYUP: {
-      const char *name = SDL_GetKeyName(e->key.keysym.sym);
+      // The physical key, as SDL names its scancode ("W" is the key where QWERTY has W, on any layout): the table, the
+      // settings.ini and the capture in Controls all use these names.
+      const char *name = SDL_GetScancodeName(e->key.keysym.scancode);
       bool down = e->type == SDL_KEYDOWN;
       int mods = mods_of(e->key.keysym.mod);
       bool used = key_would_be_used(name, down, mods);

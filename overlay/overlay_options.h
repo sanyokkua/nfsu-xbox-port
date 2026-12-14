@@ -39,6 +39,7 @@ typedef struct OverlayGameInfo {
   int pad;                     /* OV_PAD_PS, OV_PAD_XBOX, OV_PAD_X360, OV_PAD_KEYBOARD */
 } OverlayGameInfo;
 
+/* Key names are SDL_GetScancodeName names: the physical key (QWERTY position), the same on every keyboard layout. */
 /* One line of the controls table: a control of the source console (input_map.h), what it does here, its default key. */
 typedef struct OverlayControl {
   int console_control;

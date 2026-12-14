@@ -117,6 +117,15 @@ if(APPLE)
     target_compile_definitions(nfsu1_pad_test PRIVATE OVERLAY_PREFIX="NFSU1")
     target_compile_features(nfsu1_pad_test PRIVATE cxx_std_17)
     add_test(NAME nfsu1_pad COMMAND nfsu1_pad_test)
+    # Keys are physical keys (scancodes), not the letters of a layout.
+    add_executable(nfsu1_key_test tests/nfsu1_key_test.cpp src/overlay/nfsu1_options.cpp ${OVERLAY_CORE_SOURCES}
+                                  ${OVERLAY_DIR}/sdl/overlay_sdl2.cpp)
+    target_include_directories(nfsu1_key_test PRIVATE ${OVERLAY_DIR})
+    target_compile_definitions(nfsu1_key_test PRIVATE OVERLAY_PREFIX="NFSU1")
+    target_compile_features(nfsu1_key_test PRIVATE cxx_std_17)
+    find_package(SDL2 REQUIRED)
+    target_link_libraries(nfsu1_key_test PRIVATE SDL2::SDL2)
+    add_test(NAME nfsu1_key COMMAND nfsu1_key_test)
 endif()
 
 # Movies: VP6 decoded by FFmpeg instead of the lifted On2 decoder
