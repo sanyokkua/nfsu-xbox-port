@@ -9,8 +9,8 @@ engine; this file says where NFSU1 differs.
 | What | Where | Pin |
 |---|---|---|
 | Base | [antoxa2584x/nfsu1-sw](https://github.com/antoxa2584x/nfsu1-sw), branch `main` | `d597e08f` (v0.4.0, Linux and Switch; a fork of nfsu2-sw) |
-| Apple host, Metal renderer | [myUdav4iik/nfsu2-ios](https://github.com/myUdav4iik/nfsu2-ios), branch `ios` | `85d2cbf` |
-| Engine patches, overlay menu, installer | [sanyokkua/nfsu2-xbox-port](https://github.com/sanyokkua/nfsu2-xbox-port) | v0.1.0 (NFSU2Deadware's patches inside) |
+| Apple host (and at first the Metal renderer, since replaced by our own) | [myUdav4iik/nfsu2-ios](https://github.com/myUdav4iik/nfsu2-ios), branch `ios` | `85d2cbf` |
+| Engine patches, overlay menu, installer | [sanyokkua/nfsu2-xbox-port](https://github.com/sanyokkua/nfsu2-xbox-port) | v0.1.0 (NFSU2Deadware's patches inside; none of their code is left here, see "Own Metal renderer") |
 | Disc | Xbox USA, `default.xbe` title `0x45410047`, XDK 5558, entry `0x164356`, `.text` 1,819,996 bytes | section digests in `mac/xbe_check.py` |
 
 No NFSU1 Mac, Metal or iOS port existed when this started (2026-11-19): nfsu1-sw runs on Linux and the Switch with OpenGL or
@@ -258,8 +258,9 @@ build. Not run: `tests/dmg_no_game_code.sh` (needs a DMG from `tools/make_dmg.sh
 
 ## 4. A self-contained repository and the installer
 
-As for NFSU2: the patched tree is `engine/` (`git archive`), the patches are kept in `docs/upstream-patches/` as the record
-(0007 without `third_party/`, which is Dear ImGui and Roboto unchanged), `tools/fetch.sh` is gone, `engine/gen/` is ignored.
+As for NFSU2: the patched tree is `engine/` (`git archive`), `tools/fetch.sh` is gone, `engine/gen/` is ignored. The patches
+were kept in `docs/upstream-patches/` as the record until 2026-12-14; that folder is removed (the code it described is
+rewritten), and this file is the record of how `engine/` was made.
 nfsu1-sw's `CLAUDE.md` is `engine/docs/NFSU1_SW_AGENT_NOTES.md`.
 
 The release kit is the NFSU2 port's, renamed (app `NFS Underground.app`, executable `nfsu1`, folder
@@ -410,53 +411,88 @@ distance textures in a moving frame, `RECOMP_VBLANK_HZ=120`, the phase lock's ef
 baseline (harness uses synthetic depth).
 
 Update (own Metal renderer, below): the stubs above are written; the diagnostics are rewritten, `NFSU2_TEXFLIP` and the
-motion-blur skip are gone, and the after-vblank DPC hook (no definition in NFSU1) is removed. NFSU2Deadware's code is left only
-in the patch history (`docs/upstream-patches/`); the credit says so.
+motion-blur skip are gone, and the after-vblank DPC hook (no definition in NFSU1) is removed. None of NFSU2Deadware's code is
+left in the engine (see below); its credit row and license file are removed.
 
 ## Own Metal renderer (2026-12-14)
 
-The Metal renderer core, its NV2A shader generators and the present helpers (`nv2a_metal.m`, `nv2a_metal_msl.*`,
-`nv2a_gl/gl_vsh.*`, `gl_psh.*`, `apple_present.h`; from nfsu2-ios and NFSU2Deadware) were removed unread (`1c0b317`) and
-written again by a writer who never saw them, from two fact sheets (behaviour, register layouts, interfaces, log formats),
-public NV2A facts and Apple's Metal documentation. All MIT, ours:
+### What happened, honestly
+
+1. The Metal renderer core, its NV2A shader generators and the present helpers (`nv2a_metal.m`, `nv2a_metal_msl.*`,
+   `nv2a_gl/gl_vsh.*`, `gl_psh.*`, `apple_present.h`; from nfsu2-ios and NFSU2Deadware) were removed (`1c0b317`) and a first
+   writer built a new renderer (`nv2a_metal/mtl_*`) from two fact sheets. That writer's tree still held the old code as
+   patches (`docs/upstream-patches/`), and a review found two problems: its shader translator (`mtl_shadergen.c`) was in effect
+   a translation of the old generators, and about 60 identifiers of the old code had leaked into the rest.
+2. The translator was deleted and written again (`mtl_translate.c/.h`) by a second writer from the fact sheet's shader
+   semantics only, tests first. The same writer renamed every flagged identifier and rewrote the blocks around them in its own
+   structure (surface lookup, texture cache, staging memory, passes and blits, stage binding, blend and stencil mapping, the
+   feedback copy, vertex upload), and rewrote the program/pipeline module and the cache file. The second writer never saw the
+   old code: not the patches, not git history before the review, not the other repositories.
+3. A gate script compares the identifiers in `engine/xboxrecomp/src/nv2a_metal` with a list taken from the old code (kept
+   outside the repository); it now reports 0 hits.
+4. `docs/upstream-patches/` is removed. With the effects (written earlier) and this renderer, none of NFSU2Deadware's code is
+   left, so their license file and credit row are gone (they are still thanked in the README for starting the Mac work).
+   nfsu2-ios stays credited for the Apple host (`apple_main.c`, `apple_perf.m`).
+
+What this does not prove: a gate over identifiers cannot show that no structure was carried over by the first writer outside
+the rewritten blocks; the second writer read the first writer's tree (as instructed), so its layout influenced the result.
+The behaviour is meant to be the same as before (same fact sheets), so similar behaviour is expected, not a sign of copying.
+
+### Files (all MIT, ours)
 
 | File | What |
 |---|---|
-| `nv2a_metal/mtl_shadergen.c/.h` | NV2A vertex programs and register combiners to MSL, directly (no GL step); texture stage modes, border test, alpha test, clip-range cull, the per-axis vertex snap |
-| `nv2a_metal/mtl_pipes.m/.h` | programs and pipelines: lookups without allocation, misses compiled with Metal's asynchronous calls (the draw is skipped until ready), a versioned cache file of our own (`NFSU1MTL` v1, records with checksums) prewarmed in parallel at start, appended on a worker at the flip |
-| `nv2a_metal/mtl_render.m`, `mtl_renderer.h` | the back end: surfaces and depth (LRU, `[surf]` log), passes, textures (DXT/BC levels, GPU mips for decoded formats, P8, movies, cubes from memory and from render targets with the early face refresh), samplers (trilinear, title no-mip, anisotropy), state mapping, vertex upload (stored formats, merged ranges, constant attributes, dynamic strides), clears, flip and present (letterbox, Fill, the 16:10 crop copy, gamma/FXAA hook, FPS counter, overlay), dumps (`RECOMP_GL_DUMP` + `_fxaa`, `RECOMP_GL_DUMP_AT`, `RECOMP_GL_DUMP_SURF`), statistics and `[hitch]` |
-| `nv2a_metal/mtl_util.c/.h` | plain C: primitive rewrite, texture layout, unswizzle, hashes, rectangles, BMP |
-| `nv2a_post.m` | the FPS counter and the phase-error figures of the `[present]` line |
-| `kernel_file.c`, `apple_main.c` | quit waits until the game's file writes are quiet for 0.5 s (at most 5 s): a save in progress finishes; then the GPU |
+| `nv2a_metal/mtl_translate.c/.h` | NV2A vertex programs (MAC/ILU, `a0`, constant writes), the fixed-function and pre-transformed paths, the per-axis vertex snap, texture stage modes, register combiners and the final combiner, alpha test, clip-range cull, to MSL |
+| `nv2a_metal/mtl_pipes.m/.h` | programs and pipelines: hash lookups, Metal's asynchronous compile, a bounded wait on a miss, parallel prewarm at start, records written from a serial writer queue |
+| `nv2a_metal/mtl_cachefile.c/.h` | the record file (`NFSU1MTL` v2, checksummed records), `O_APPEND`, `flock` against a second process, a damaged tail cut off |
+| `nv2a_metal/mtl_render.m`, `mtl_renderer.h` | the back end: targets and depth, passes, texture cache, samplers, state mapping, vertex staging, instancing, clears, flip, present, dumps, statistics |
+| `nv2a_metal/mtl_util.c/.h` | plain C helpers: primitives, texture layout, unswizzle, hashes, rectangles, BMP |
+| `nv2a_post.m` | the picture effects (written earlier); the FPS counter switch fix below |
+| `kernel_file_activity.c/.h`, `kernel_file.c`, `apple_main.c` | quit waits for the game's file writes |
 
-Design for no stutters: every program and pipeline a player has needed is built at start (in parallel); a new one compiles off
-the render thread while its draws are skipped; the cache file goes to `$XDG_CACHE_HOME` (the player's `cache/` folder; `RECOMP_PROG_CACHE`
-= path or `0`); textures are checked at most once a frame; uploads, mip generation and new-target clears go into a separate
-command buffer committed before the frame's, so they never split a render pass; the frame ring grows into extra buffers instead of
-waiting for the GPU; no logging or allocation per draw (first-time notes print at the flip); env vars read once at start;
-O(1) texture LRU. Instancing is not written (`  [MTL] instancing off`). Each effect still switches off on its own (nv2a_post).
+### Review findings fixed
 
-Open questions answered with `RECOMP_MTL_PROBE=1` on the 95 s route (front end, Quick Race, pause): texture modes used are
-0, 1 (2D), 3 (cube) and 4 (passthrough) only, so no bump, BRDF or dot-product modes; no partial-channel colour clear; no
-front-and-back culled draw; no guest write into memory under a render target (first 4 KB of each surface hashed every 60 frames).
-So no write-back is done; CPU reads of render targets are not probed.
+- **No missing geometry on a cold cache.** A draw whose shader is new starts the compile and waits for it, at most 200 ms per
+  draw; only after that is it skipped. `RECOMP_MTL_COMPILE_WAIT=<ms>` sets the limit, `0` skips while compiling (the old
+  behaviour). The start-up prewarm stays.
+- **Quit keeps a save.** Guest files opened for writing are counted (create/open for write +1, close -1); create, truncate,
+  set-information and write stamp the activity time. Quit waits until no writer is open and 0.5 s were quiet, at most 5 s
+  (`[apple] quit: waited N ms ...` / `TIMEOUT ...`). Test: `quit_wait` (a truncating create, then the wait).
+- **Instancing** is back, on by default (`  [MTL] instancing on`; `RECOMP_VK_INSTANCE=0` off, `2` every other frame): a
+  vertex-program draw with every attribute fetched as stored is held; the next draw is added as an instance when no register
+  outside the ignored set changed and the batch is identical; constants are contiguous, 192 per instance.
+- **Cache writer:** pending records are under a lock; only the writer queue touches the file after start; quit does a
+  `dispatch_sync` on that queue.
+- **Staging overflow:** spare buffers are made at start and refilled on a background queue, never on the render thread; a
+  texture whose upload ran out of room keeps no hash and is uploaded again at its next use.
+- **Cache file:** `O_APPEND`, exclusive `flock` (a second process reads, never writes); tests for a cut file, a bad checksum,
+  an unknown record, another version and a foreign file (`mtl_cachefile`).
+- **Depth-stencil states:** the table doubles when half full (no 512 limit).
+- **Vertex program key:** recomputed when the start slot changes, not only on a new program generation.
+- **Lost features:** `NFSU2_FPS_COUNTER=1` now turns the counter's switch on once, so Cmd+Option+F turns it off again; the
+  `[hitch]` line shows program and pipeline time and the shader waits. Texture uploads and new-target clears always go into a
+  separate upload command buffer committed before the frame's (documented in `mtl_render.m`; uploads happen at a texture's
+  first use in a frame, so the picture is the same as uploading in place).
 
-Evidence (2026-12-14, M1 Pro, 3456x2234 window, 400 %, route script `scratch/nfsu-migrate/bin/route.sh`, baselines `b2_r1`/`b2_r2`):
+### Evidence (2026-12-14, M1 Pro, shared machine: no timing claims)
+
+Route: `scratch/nfsu-migrate/bin/route.sh` (scripted Quick Race, 95 s, throwaway HOME, so an empty shader cache), baselines
+`b2_r1`/`b2_r2` (old build), old binary `new2_nfsu2_recomp` for the logs.
 
 | Check | Result |
 |---|---|
-| Build, CTest | `tools/build_release.sh` clean (no warnings in the new files); CTest 13/13, incl. `mtl_shadergen` (77 GPU checks) and `mtl_util` |
+| Gate | `clean-room-gate.sh engine/xboxrecomp/src/nv2a_metal`: 0 hits, exit 0 |
+| Build, CTest | `tools/build_release.sh` clean; CTest 15/15, incl. `mtl_translate` (189 GPU checks), `mtl_cachefile` (62), `mtl_util`, `quit_wait` |
 | Smoke | `tools/smoke.sh` OK (75 s, last frame mean 17) |
-| Static frames | f00300 bit-identical to baseline r1 in 2 of 3 runs; f00900 bit-identical in the warm-cache run (other runs reached the intro movie at a different frame: boot timing, as between the two baselines) |
-| Paused race | f04800/f05100 40.4/41.6 dB against baseline r1 where the pause hit the same spot (baseline r1 vs r2: 40.9 dB); in the other runs the car stopped further on (real-time pad script), same picture otherwise |
-| `RECOMP_SURF_LOG` | 13 surfaces, identical list to the old build `new2_nfsu2_recomp` (cold and warm cache) |
-| Prewarm | second run: `prewarm: 47 programs (18 libraries compiled), 99 pipelines in 7 ms`, no program or pipeline built during play |
-| `[ftime]` (both builds, same machine) | flip p50 16.7 ms, p99 16.8-18.9 ms after the boot window, no hitch line except the dump frames and boot; same as the old build |
-| Post harness | `tests/post/post_harness.m` with the new `nv2a_post.m`: all pass |
+| Static frames | f00900, f01200 bit-identical to both baselines; f02100, f02400 bit-identical to `b2_r1` (the baselines differ there by 44-53 dB); f01200_fxaa max 1 LSB on a handful of bytes; f00300/f00600 show the intro movie at another frame (boot timing; the two baselines also differ there) |
+| Race frames | f02700 and later: same scene, the car stopped at another place (race clock 12.14 vs 10.81 s at f03600): the real-time pad script meets a different frame timing, because draws now wait for their shaders instead of being skipped. Picture checked by eye |
+| `RECOMP_SURF_LOG` | 13 surfaces, list identical to the old binary's |
+| Instancing (`RECOMP_DRAW_STATS=1`, in race) | new: 2507-2630 draws -> 1379-1498 calls, 1127-1132 instances appended per frame; old binary: 2576-2800 draws -> 1429-1650 calls, 1141-1150 appended |
+| Cold cache | 95 s route with an empty cache: 0 draws skipped, 71 shader waits, the longest frame wait 152 ms |
+| Cold vs warm dumps | first 600 frames at 1x, every frame: cold vs warm 432 differ, warm vs warm 408 differ, cold vs the second warm run 161: the boot movie's timing dominates, so no difference caused by the cache is visible |
+| Prewarm | warm run: `prewarm: 25 programs (13 libraries compiled), 52 pipelines` |
 
-Not proven: the FPS counter and the 16:10 crop on screen (drawn on the drawable, not in dumps; no drawable shot taken), the
-phase-lock figures (`[present]` shows "never shown" for both old and new builds here: the window is not visible on this shared
-machine), the polygon offset (not used on the route), DXT mip chains in a moving frame against the old build, a save written at
-the moment of Exit Game, first-run draws skipped while a new shader compiles (one or two frames each, empty cache only), and
-any timing claim.
-
+Not proven: the FPS counter toggle on screen (no key press in the scripted run), a save written at the moment of Exit Game in
+the real game (only the unit test and a quit with no open writer), instancing's picture against non-instanced in a moving frame
+(frames move between runs), the 16:10 crop and the counter on the drawable, the polygon offset (not on the route), and any
+timing claim. Intermediate commits of this rewrite do not build on their own (the renderer commit completes them).

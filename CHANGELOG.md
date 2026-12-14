@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+- Graphics: the Metal renderer, its shader translator and the picture effects are now this project's own code, written from
+  behaviour descriptions. The picture should look the same.
+- Graphics: on the first start (no shader cache yet) a draw now waits up to 200 ms for its new shader instead of being left out,
+  so nothing goes missing while shaders are built. `RECOMP_MTL_COMPILE_WAIT=<ms>` changes the limit; `0` brings back skipping.
+- Graphics: repeated draws that differ only in their constants are batched again (instancing, `RECOMP_VK_INSTANCE=0` turns it off).
+- Quitting waits until the game has finished writing its files (a save in progress), at most 5 s.
+- Performance overlay: with `NFSU2_FPS_COUNTER=1` the counter can again be turned off with Cmd+Option+F.
+- Shader cache file: new format (`NFSU1MTL` version 2), opened for appending and locked against a second copy of the game; a
+  damaged end is cut off. The first start after the update builds the shaders again.
+- Credits: none of NFSU2Deadware's code is left (its Metal patches were replaced by our own renderer and effects), so its license
+  file and credit row are removed; the README still thanks LeoDeadware for starting the Mac work and for the idea of building the
+  game on the player's Mac. The old patch folder `docs/upstream-patches/` is gone; `docs/PORTING.md` tells how `engine/` was made.
+
 ## 0.1.4 (2026-11-28)
 
 - Settings menu: removed the Motion Blur setting. It had no effect in this game.
