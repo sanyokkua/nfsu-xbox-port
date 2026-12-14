@@ -7,14 +7,15 @@ published by the Free Software Foundation, either version 3 of the License, or (
 This project is built on nfsu1-sw by antoxa2584x (Anton Artemov, https://github.com/antoxa2584x/nfsu1-sw): the way the game
 is statically recompiled, and the lifter and runtime fixes in engine/xboxrecomp that came with it. The game's hand-written
 hooks (boot, overrides, Options rows, widescreen, autoload) and the seed notes were rewritten from facts about the game on
-2026-12-14 and are this project's own MIT code (Copyright (c) 2026 sanyokkua and contributors). The Apple host comes from
-nfsu2-ios by myUdav4iik (https://github.com/myUdav4iik/nfsu2-ios): engine/src/apple, in particular apple_main.c and
-apple_perf.m; its files keep their authorship. The Metal renderer, its NV2A shader translator and the picture effects
-(engine/xboxrecomp/src/nv2a_metal) were written again from behaviour descriptions in 2026-12 and are this project's own MIT
-code (Copyright (c) 2026 sanyokkua and contributors).
-engine/ started as nfsu1-sw's tree with nfsu2-ios's Apple host and the NFS Underground 2 port's engine changes applied (see
-docs/PORTING.md); this project's later changes are in its git history. Anyone reusing their files: keep this credit, and the
-links to their projects, with it.
+2026-12-14 and are this project's own MIT code (Copyright (c) 2026 sanyokkua and contributors). The Metal renderer, its NV2A
+shader translator and the picture effects (engine/xboxrecomp/src/nv2a_metal) and the Mac host (engine/src/apple: main, event
+loop, window, quit, thread QoS, performance report) were written again from behaviour descriptions in 2026-12 and are this
+project's own MIT code (Copyright (c) 2026 sanyokkua and contributors).
+engine/ started as nfsu1-sw's tree with the Apple host and generic engine changes of nfsu2-ios by myUdav4iik
+(https://github.com/myUdav4iik/nfsu2-ios) and the NFS Underground 2 port's engine changes applied (see docs/PORTING.md); the
+Apple host has since been replaced by our own, and what may remain of nfsu2-ios's generic engine changes in engine/xboxrecomp
+keeps its authorship. This project's later changes are in its git history. Anyone reusing their files: keep this credit, and
+the links to their projects, with it.
 
 Ideas from cherepavel's nfsu1-android (https://github.com/cherepavel/nfsu1-android, GPL-3.0-or-later), which nfsu1-sw's notes
 say they were reconstructed from: the multimedia-timer watchdog, R3 = next song, reading the flip-retire index under the
