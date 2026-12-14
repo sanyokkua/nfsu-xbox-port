@@ -53,7 +53,7 @@ run_relayed() {
 
 step_clt() {
   if ! { dir="$(xcode-select -p 2>/dev/null)" && [ -d "$dir" ] && xcrun --find clang >/dev/null 2>&1 &&
-         /usr/bin/python3 -I -c pass >/dev/null 2>&1; }; then
+         /usr/bin/python3 -IB -c pass >/dev/null 2>&1; }; then
     fail "Apple's Command Line Tools are missing. Open Terminal, type: xcode-select --install   Wait until it finishes, then press Try again."
   fi
 }
@@ -61,17 +61,17 @@ step_clt() {
 step_disc() {
   if [ "$PORT_MODE" = rebuild ]; then
     # the game's files are already in place: check the program the build starts from
-    /usr/bin/python3 -I "$PORT_KIT/mac/xbe_check.py" "$PORT_DATA/default.xbe" >/dev/null 2>&1 ||
+    /usr/bin/python3 -IB "$PORT_KIT/mac/xbe_check.py" "$PORT_DATA/default.xbe" >/dev/null 2>&1 ||
       fail "The game files in $PORT_DATA are missing or are not the supported disc. Choose Reinstall and pick your disc image again."
     return 0
   fi
   # the probe already said ok when the disc was chosen; the player may have swapped the file since
   local answer verdict message
-  answer="$(/usr/bin/python3 -I "$PORT_KIT/bin/probe" "$PORT_SOURCE")" ||
+  answer="$(/usr/bin/python3 -IB "$PORT_KIT/bin/probe" "$PORT_SOURCE")" ||
     fail "The disc image could not be read. Check that the file is still there and try again."
-  verdict="$(printf '%s' "$answer" | /usr/bin/python3 -I -c 'import json,sys; print(json.load(sys.stdin)["verdict"])')"
+  verdict="$(printf '%s' "$answer" | /usr/bin/python3 -IB -c 'import json,sys; print(json.load(sys.stdin)["verdict"])')"
   if [ "$verdict" != ok ]; then
-    message="$(printf '%s' "$answer" | /usr/bin/python3 -I -c 'import json,sys; print(json.load(sys.stdin).get("message", ""))')"
+    message="$(printf '%s' "$answer" | /usr/bin/python3 -IB -c 'import json,sys; print(json.load(sys.stdin).get("message", ""))')"
     fail "${message:-That disc image is not the one this port supports.}"
   fi
 }
@@ -82,7 +82,7 @@ step_copy() {
   trap 'rm -rf "$PORT_DATA.part"; exit 143' TERM INT
   [ -e "$PORT_DATA" ] || created "$PORT_DATA"
   run_relayed "The game files could not be copied from the disc image." \
-    /usr/bin/python3 -I "$PORT_KIT/mac/copy_disc.py" "$PORT_SOURCE" "$PORT_DATA"
+    /usr/bin/python3 -IB "$PORT_KIT/mac/copy_disc.py" "$PORT_SOURCE" "$PORT_DATA"
   trap - TERM INT
 }
 

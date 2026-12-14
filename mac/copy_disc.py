@@ -1,4 +1,4 @@
-#!/usr/bin/python3
+#!/usr/bin/python3 -IB
 # SPDX-License-Identifier: MIT
 # Copyright (c) 2026 sanyokkua and contributors
 """The installer's copy step: the player's disc image or folder into the game folder.

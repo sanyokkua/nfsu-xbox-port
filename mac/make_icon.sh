@@ -17,7 +17,7 @@ XBE="$1" OUT="$2"
 TMP="$(mktemp -d "${TMPDIR:-/tmp}/nfsu1-icon.XXXXXX")"
 trap 'rm -rf "$TMP"' EXIT
 
-/usr/bin/python3 -I "$HERE/icon/xbe_title_image.py" "$XBE" "$TMP/title.png" >/dev/null
+/usr/bin/python3 -IB "$HERE/icon/xbe_title_image.py" "$XBE" "$TMP/title.png" >/dev/null
 if [ -x "$HERE/icon/squircle" ]; then
   "$HERE/icon/squircle" "$TMP/title.png" "$TMP/shaped.png"
 else
