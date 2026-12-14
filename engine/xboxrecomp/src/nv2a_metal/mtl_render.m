@@ -603,15 +603,15 @@ static void stored_dims(uint32_t w, uint32_t h, uint32_t *sw, uint32_t *sh)
 }
 
 /* A free slot, else the one used longest ago. */
-static int oldest_slot(const int *live, const uint32_t *used, size_t stride_ints, int n)
+static int oldest_slot(const int *live, const uint32_t *used, size_t stride_bytes, int n)
 {
     int pick = -1;
     for (int k = 0; k < n; k++) {
-        const int *l = (const int *)((const char *)live + (size_t)k * stride_ints);
-        const uint32_t *u = (const uint32_t *)((const char *)used + (size_t)k * stride_ints);
+        const int *l = (const int *)((const char *)live + (size_t)k * stride_bytes);
+        const uint32_t *u = (const uint32_t *)((const char *)used + (size_t)k * stride_bytes);
         if (!*l)
             return k;
-        if (pick < 0 || *u < *(const uint32_t *)((const char *)used + (size_t)pick * stride_ints))
+        if (pick < 0 || *u < *(const uint32_t *)((const char *)used + (size_t)pick * stride_bytes))
             pick = k;
     }
     return pick;
@@ -1022,12 +1022,14 @@ static int texcache_fill(TexSlot *s)
     return 1;
 }
 
-/* Upload and record the content hash only when the upload went through. */
+/* Upload; the content hash is recorded only when the upload went through, else the next
+ * lookup uploads again. */
 static void texcache_refresh(TexSlot *s, uint32_t digest)
 {
     s->content_valid = texcache_fill(s);
-    s->content = digest;
-    if (!s->content_valid)
+    if (s->content_valid)
+        s->content = digest;
+    else
         Note.tex_failures++;
 }
 
