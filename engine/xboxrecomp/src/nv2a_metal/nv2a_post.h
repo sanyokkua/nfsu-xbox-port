@@ -7,8 +7,6 @@
  * its own: gamma, FXAA, bloom, ambient occlusion, render scale, square pixels,
  * the 16:10 crop, the FPS counter and present pacing all live behind them.
  *
- * Phase 1 (this state): every function is empty, so the renderer builds and
- * runs with all effects off. Phase 2 replaces the inline stubs by nv2a_post.m.
  */
 #ifndef NV2A_POST_H
 #define NV2A_POST_H
@@ -42,44 +40,40 @@ typedef struct {
 } NvPostDepth;
 
 /* ---- settings ---- */
-static inline void nv2a_post_reload(void) {}
-static inline void nv2a_post_init(const NvPostHost *h) { (void)h; }
+void nv2a_post_reload(void);                    /* NFSU2_GAMMA / _AO / _BLOOM changed: read them again at the next flip */
+void nv2a_post_init(const NvPostHost *h);       /* never fails: a broken shader turns the effects off */
 
 /* ---- scene effects (bloom, ambient occlusion) ---- */
-static inline void nv2a_post_scene_draw(const NvPostSurf *s, const NvPostDepth *d, const uint32_t *regs)
-{ (void)s; (void)d; (void)regs; }
-static inline void nv2a_post_flip(const NvPostSurf *presented) { (void)presented; }
+void nv2a_post_scene_draw(const NvPostSurf *s, const NvPostDepth *d, const uint32_t *regs);   /* every draw, before its pass */
+void nv2a_post_flip(const NvPostSurf *presented);                                             /* every flip, after present */
 
-/* ---- present: gamma and FXAA ---- */
-static inline int nv2a_post_fxaa_on(void) { return 0; }
+/* ---- present: gamma, FXAA, crop, counter ---- */
+int nv2a_post_fxaa_on(void);
 /* After the plain copy pipeline is set on e: swap in the gamma / FXAA one when due. */
-static inline void nv2a_post_bind_copy(id<MTLRenderCommandEncoder> e, int force_fxaa)
-{ (void)e; (void)force_fxaa; }
+void nv2a_post_bind_copy(id<MTLRenderCommandEncoder> e, int force_fxaa);
 /* 16:10 crop: 1 and the uv columns u0..u1 when the picture is cut at the sides. */
-static inline int nv2a_post_crop(double ww, double wh, double lw, double lh, uint32_t sw, uint32_t aa_sx,
-                                 double *u0, double *u1)
-{ (void)ww; (void)wh; (void)lw; (void)lh; (void)sw; (void)aa_sx; (void)u0; (void)u1; return 0; }
-static inline void nv2a_post_fps_counter(id<MTLCommandBuffer> cb, id<MTLTexture> dst)
-{ (void)cb; (void)dst; }
+int nv2a_post_crop(double ww, double wh, double lw, double lh, uint32_t sw, uint32_t aa_sx,
+                   double *u0, double *u1);
+void nv2a_post_fps_counter(id<MTLCommandBuffer> cb, id<MTLTexture> dst);
 
 /* ---- render scale and square pixels ---- */
-static inline void nv2a_post_stored_size(uint32_t w, uint32_t h, double scale, uint32_t max_dim,
-                                         uint32_t *pw, uint32_t *ph)
-{ *pw = (uint32_t)(w * scale + 0.5); *ph = (uint32_t)(h * scale + 0.5); if (!*pw) *pw = 1; if (!*ph) *ph = 1; }
-static inline double nv2a_post_scale_start(double drawable_h, uint32_t max_dim)
-{ (void)drawable_h; (void)max_dim; return 1.0; }
+void nv2a_post_stored_size(uint32_t w, uint32_t h, double scale, uint32_t max_dim, uint32_t *pw, uint32_t *ph);
+double nv2a_post_scale_start(double drawable_h, uint32_t max_dim);
 /* At every flip: 1 and *new_scale when the surfaces must be rebuilt. */
-static inline int nv2a_post_scale_flip(double cur, double drawable_h, double *new_scale)
-{ (void)cur; (void)drawable_h; (void)new_scale; return 0; }
+int nv2a_post_scale_flip(double cur, double drawable_h, double *new_scale);
 
 /* ---- textures ---- */
-static inline uint32_t nv2a_post_mip_levels(uint32_t title_levels, uint32_t w, uint32_t h, int is_2d_tiled)
-{ (void)title_levels; (void)w; (void)h; (void)is_2d_tiled; return 1; }
+uint32_t nv2a_post_mip_levels(uint32_t title_levels, uint32_t w, uint32_t h, int is_2d_tiled);
+#define NV2A_POST_SMP_NOMIP 0x40000u            /* sampler key bits owned by the effects */
+#define NV2A_POST_SMP_ANISO_SHIFT 20
+uint32_t nv2a_post_sampler_bits(uint32_t min_filter_field, int is_render_target, uint32_t tex_levels,
+                                uint32_t tex_w, uint32_t title_w, int nearest);
+void nv2a_post_sampler_apply(MTLSamplerDescriptor *d, uint32_t key);
 
 /* ---- pacing: 0 free, 1 display sync, 2 display sync + minimum hold ---- */
-static inline int nv2a_post_pace_mode(void) { return 0; }
-static inline double nv2a_post_pace_hold(void) { return 0.0; }
-static inline void nv2a_post_pace_shown(double presented_time) { (void)presented_time; }
-static inline void nv2a_post_pace_error_take(double *mean_ms, double *max_ms) { *mean_ms = *max_ms = 0.0; }
+int nv2a_post_pace_mode(void);
+double nv2a_post_pace_hold(void);
+void nv2a_post_pace_shown(double presented_time);
+void nv2a_post_pace_error_take(double *mean_ms, double *max_ms);
 
 #endif

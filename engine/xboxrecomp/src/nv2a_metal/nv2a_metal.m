@@ -971,8 +971,15 @@ static void tex_fill(MtTex *t, uint32_t va, uint32_t layer)
     Nv2aTexture nt;
 
     if (is_bc(t->fmt)) {                                    /* DXT as it is, with its levels */
-        uint32_t block = color == 0x0C ? 8 : 16;
-        tex_upload_level(t, mem + va, tex_bytes(color, w, h, 0), ((w + 3) / 4) * block, (h + 3) / 4, layer, 0, w, h);
+        /* Levels follow each other in guest memory, each half the size of the last. */
+        uint32_t block = color == 0x0C ? 8 : 16, at = 0, lw = w, lh = h;
+        for (uint32_t lv = 0; lv < (t->levels ? t->levels : 1); lv++) {
+            uint32_t bytes = tex_bytes(color, lw, lh, 0);
+            tex_upload_level(t, mem + va + at, bytes, ((lw + 3) / 4) * block, (lh + 3) / 4, layer, lv, lw, lh);
+            at += bytes;
+            if (lw > 1) lw /= 2;
+            if (lh > 1) lh /= 2;
+        }
         return;
     }
     if (color == 0x12 && pitch && !(pitch & 3) && pitch / 4 >= w) {
@@ -1009,6 +1016,8 @@ static void tex_fill(MtTex *t, uint32_t va, uint32_t layer)
         }
     }
     tex_upload(t, s_decode, w * h * 4, w * 4, h, layer);
+    if (t->levels > 1 && !t->face)                  /* decoded formats: the GPU makes the lower levels */
+        [upload_blit() generateMipmapsForTexture:t->tex];
 }
 
 static uint64_t fnv64(const uint8_t *p, size_t n, uint64_t h)
@@ -1409,7 +1418,7 @@ static id<MTLSamplerState> sampler_get(uint32_t key)
     d.rAddressMode = MTLSamplerAddressModeRepeat;
     d.magFilter = (key & 0x10000) ? MTLSamplerMinMagFilterNearest : MTLSamplerMinMagFilterLinear;
     d.minFilter = (key & 0x20000) ? MTLSamplerMinMagFilterNearest : MTLSamplerMinMagFilterLinear;
-    d.mipFilter = MTLSamplerMipFilterNotMipmapped;
+    nv2a_post_sampler_apply(d, key);                /* mip filter and anisotropy */
     if (s_nsamplers == 64)
         s_nsamplers = 0;                        /* never in practice: 4 x 4 x 4 keys */
     s_samplers[s_nsamplers].key = key;
@@ -1493,6 +1502,11 @@ static void bind_stage(const uint32_t *regs, int i, float scale[2], __strong id<
     key = (addr & 0xF0F);
     if (((filter >> 24) & 0xF) == 1) key |= 0x10000;
     if (((filter >> 16) & 0xFF) == 1) key |= 0x20000;
+    key |= nv2a_post_sampler_bits((filter >> 16) & 0xFF, rt != NULL,
+                                  *tex_out ? (uint32_t)(*tex_out).mipmapLevelCount : 0,
+                                  *tex_out ? (uint32_t)(*tex_out).width : 0, w, (key & 0x30000) != 0);
+    if (key & NV2A_POST_SMP_NOMIP)
+        s_nomip_draws++;
     if (!rt && *tex_out && (*tex_out).textureType == MTLTextureType2D) {
         s_stage_draws++;
         if ((*tex_out).mipmapLevelCount == 1 && (*tex_out).width >= 128) s_onelvl_draws++;
