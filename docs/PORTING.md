@@ -422,7 +422,8 @@ left in the engine (see below); its credit row and license file are removed.
    `nv2a_gl/gl_vsh.*`, `gl_psh.*`, `apple_present.h`; from nfsu2-ios and NFSU2Deadware) were removed (`1c0b317`) and a first
    writer built a new renderer (`nv2a_metal/mtl_*`) from two fact sheets. That writer's tree still held the old code as
    patches (`docs/upstream-patches/`), and a review found two problems: its shader translator (`mtl_shadergen.c`) was in effect
-   a translation of the old generators, and about 60 identifiers of the old code had leaked into the rest.
+   a translation of the old generators, and identifiers of the old code had leaked into the rest (about 25 in the first
+   review, 60 distinct names in the gate's baseline).
 2. The translator was deleted and written again (`mtl_translate.c/.h`) by a second writer from the fact sheet's shader
    semantics only, tests first. The same writer renamed every flagged identifier and rewrote the blocks around them in its own
    structure (surface lookup, texture cache, staging memory, passes and blits, stage binding, blend and stencil mapping, the
@@ -444,7 +445,7 @@ The behaviour is meant to be the same as before (same fact sheets), so similar b
 |---|---|
 | `nv2a_metal/mtl_translate.c/.h` | NV2A vertex programs (MAC/ILU, `a0`, constant writes), the fixed-function and pre-transformed paths, the per-axis vertex snap, texture stage modes, register combiners and the final combiner, alpha test, clip-range cull, to MSL |
 | `nv2a_metal/mtl_pipes.m/.h` | programs and pipelines: hash lookups, Metal's asynchronous compile, a bounded wait on a miss, parallel prewarm at start, records written from a serial writer queue |
-| `nv2a_metal/mtl_cachefile.c/.h` | the record file (`NFSU1MTL` v2, checksummed records), `O_APPEND`, `flock` against a second process, a damaged tail cut off |
+| `nv2a_metal/mtl_cachefile.c/.h` | the record file (`NFSU1MTL` v3, checksummed records), `O_APPEND`, `flock` against a second process, a damaged tail cut off |
 | `nv2a_metal/mtl_render.m`, `mtl_renderer.h` | the back end: targets and depth, passes, texture cache, samplers, state mapping, vertex staging, instancing, clears, flip, present, dumps, statistics |
 | `nv2a_metal/mtl_util.c/.h` | plain C helpers: primitives, texture layout, unswizzle, hashes, rectangles, BMP |
 | `nv2a_post.m` | the picture effects (written earlier); the FPS counter switch fix below |
@@ -452,19 +453,21 @@ The behaviour is meant to be the same as before (same fact sheets), so similar b
 
 ### Review findings fixed
 
-- **No missing geometry on a cold cache.** A draw whose shader is new starts the compile and waits for it, at most 200 ms per
-  draw; only after that is it skipped. `RECOMP_MTL_COMPILE_WAIT=<ms>` sets the limit, `0` skips while compiling (the old
-  behaviour). The start-up prewarm stays.
+- **No missing geometry on a cold cache.** A draw whose shader is new starts the compile and waits for it, within one budget
+  of 200 ms per frame shared by all its draws (given back at the flip); after that, misses are skipped until the next frame.
+  `RECOMP_MTL_COMPILE_WAIT=<ms>` sets the budget, `0` skips while compiling (the old behaviour). The start-up prewarm stays.
 - **Quit keeps a save.** Guest files opened for writing are counted (create/open for write +1, close -1); create, truncate,
-  set-information and write stamp the activity time. Quit waits until no writer is open and 0.5 s were quiet, at most 5 s
-  (`[apple] quit: waited N ms ...` / `TIMEOUT ...`). Test: `quit_wait` (a truncating create, then the wait).
+  set-information, write and the close of a writer stamp the activity time. Quit waits until 0.5 s were quiet, at most 5 s
+  (`[apple] quit: waited N ms ...` / `TIMEOUT ...`); a writer handle left open without writes (a profile kept open
+  read-write) does not hold it up. Test: `quit_wait` (a truncating create, then the wait; an idle open writer is quiet).
 - **Instancing** is back, on by default (`  [MTL] instancing on`; `RECOMP_VK_INSTANCE=0` off, `2` every other frame): a
   vertex-program draw with every attribute fetched as stored is held; the next draw is added as an instance when no register
-  outside the ignored set changed and the batch is identical; constants are contiguous, 192 per instance.
+  outside the ignored set changed and the batch is identical; constants are contiguous, 192 per instance. A draw that
+  samples its own render target is never held or appended.
 - **Cache writer:** pending records are under a lock; only the writer queue touches the file after start; quit does a
   `dispatch_sync` on that queue.
 - **Staging overflow:** spare buffers are made at start and refilled on a background queue, never on the render thread; a
-  texture whose upload ran out of room keeps no hash and is uploaded again at its next use.
+  texture whose upload ran out of room keeps no hash and is uploaded again at its next use. See the staging rules below.
 - **Cache file:** `O_APPEND`, exclusive `flock` (a second process reads, never writes); tests for a cut file, a bad checksum,
   an unknown record, another version and a foreign file (`mtl_cachefile`).
 - **Depth-stencil states:** the table doubles when half full (no 512 limit).
@@ -473,6 +476,24 @@ The behaviour is meant to be the same as before (same fact sheets), so similar b
   `[hitch]` line shows program and pipeline time and the shader waits. Texture uploads and new-target clears always go into a
   separate upload command buffer committed before the frame's (documented in `mtl_render.m`; uploads happen at a texture's
   first use in a frame, so the picture is the same as uploading in place).
+
+### Changes on purpose / risks
+
+- **Staging.** Each frame stages vertices, indices, constants and texture data into a 32 MB arena. When it is full the frame
+  continues in a spare buffer (made ahead of time off the render thread). When no spare is ready, the frame's work so far is
+  committed, the CPU waits for the GPU, and the arena starts over: a hitch instead of a missing picture. Before a draw opens its
+  pass it reserves an upper bound of its staging, so this flush never happens in the middle of a draw (the draw would lose
+  memory it already uses). A held instanced draw reserves one constant set; an appended instance extends it in place only while
+  those constants are still the last thing staged, otherwise the held draw is released and the new one starts its own.
+  Counters: `[mtl] frame N: staging ring (32 MB) full: S spare buffers, F GPU flushes, D dropped` (first 20 frames that hit it)
+  and the totals in the `RECOMP_DRAW_STATS=1` line. "Dropped" is left only for a request larger than a spare buffer. Risk: a
+  flush is a stall on the render thread; a frame that needs it is slower, not wrong.
+- **Shader waits.** The wait for a new shader is a per-frame budget (200 ms total), not per draw, so N new shaders cannot stall a
+  frame for N x 200 ms. Risk: in a frame with many new shaders the later ones are skipped for that frame (counted as skipped in
+  `[hitch]` and the stats line), as before this change for every new shader.
+- **Quit.** A writer handle left open without writes no longer delays quit; a save that pauses more than 0.5 s between writes
+  with its handle open could be cut (not seen; the game writes its save in one go).
+- **Combiner state words** are stored in our own order; the record file went to version 3, so an older cache is rebuilt once.
 
 ### Evidence (2026-12-14, M1 Pro, shared machine: no timing claims)
 
@@ -491,6 +512,7 @@ Route: `scratch/nfsu-migrate/bin/route.sh` (scripted Quick Race, 95 s, throwaway
 | Cold cache | 95 s route with an empty cache: 0 draws skipped, 71 shader waits, the longest frame wait 152 ms |
 | Cold vs warm dumps | first 600 frames at 1x, every frame: cold vs warm 432 differ, warm vs warm 408 differ, cold vs the second warm run 161: the boot movie's timing dominates, so no difference caused by the cache is visible |
 | Prewarm | warm run: `prewarm: 25 programs (13 libraries compiled), 52 pipelines` |
+| Second review round (staging, per-frame budget, quit, instancing condition) | CTest 15/15 (`quit_wait` with the idle open writer case), smoke OK, gate 0 hits. Two 95 s routes, empty cache, `RECOMP_DRAW_STATS=1`: 0 spare buffers, 0 GPU flushes, 0 dropped, no "staging ring full" line (the first round's run had one "full" line near frame 1375); 0 draws skipped; worst shader wait in a frame 100 ms (first run) and 1 ms (second); per frame in race 2478-2532 draws -> 1307-1363 calls, 1169-1170 instances appended. f01200 bit-identical to both baselines in both runs, f01200_fxaa 2 bytes off by 1. f00900 shows the intro movie in both runs (the baselines are on the fade after it) and the later menu frames are one menu step behind the baselines: the frame count meets the real-time movie and pad script at another point. Not explained; the pictures checked by eye are correct |
 
 Not proven: the FPS counter toggle on screen (no key press in the scripted run), a save written at the moment of Exit Game in
 the real game (only the unit test and a quit with no open writer), instancing's picture against non-instanced in a moving frame
