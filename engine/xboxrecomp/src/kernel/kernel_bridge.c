@@ -27,6 +27,7 @@
 
 #ifndef _WIN32
 #include <unistd.h>
+#include <time.h>
 #endif
 #include "kernel.h"
 #include "xbox_memory_layout.h"
@@ -2952,7 +2953,7 @@ static int kernel_raise_interrupt(uint32_t vector)
 
 /* Vblank schedule.
  *
- * The tick is 59.94 Hz on a microsecond clock, drift-free (next += period),
+ * The tick runs on a microsecond clock (period: vblank_period_us), drift-free (next += period),
  * and the timer thread sleeps only until it is due (kernel_vblank_wait_ms).
  * It used to be "now + 16 ms" checked on a 10 ms wait: late and drifting,
  * ~46 Hz in a Linux race, and NFSU2 flips every second vblank -- so races
@@ -2961,17 +2962,23 @@ static int kernel_raise_interrupt(uint32_t vector)
  * Late frames need nothing more: NFSU2's D3D flips a frame that missed its
  * vblank as soon as it is queued (sub_002F2080, the immediate-when-late
  * flag), so frame times are not quantised to whole vblanks. */
-/* TODO(rewrite): vblank period (stub: 16667 us fixed; RECOMP_VBLANK_US = 4000..40000 overrides). */
+/* The emulated vblank period in microseconds, decided once. The display runs at 60.00 Hz, so the
+ * default is 16667 us; NFSU2_PRESENT=free (no display sync) keeps the console's 59.94 Hz, 16683 us.
+ * RECOMP_VBLANK_HZ=120 halves either (8333 / 8341 us). RECOMP_VBLANK_US in 4000..40000 wins. */
 static long long vblank_period_us(void)
 {
-    static long long p;
-    if (!p) {
+    static long long period;
+    if (!period) {
+        const char *mode = getenv("NFSU2_PRESENT"), *hz = getenv("RECOMP_VBLANK_HZ");
         const char *us = getenv("RECOMP_VBLANK_US");
-        p = 16667;
-        if (us && atoi(us) >= 4000 && atoi(us) <= 40000)
-            p = atoi(us);
+        long long p = mode && !strcmp(mode, "free") ? 16683 : 16667;
+        if (hz && atoi(hz) == 120)
+            p /= 2;
+        if (us && atol(us) >= 4000 && atol(us) <= 40000)
+            p = atol(us);
+        period = p;
     }
-    return p;
+    return period;
 }
 #define VBLANK_PERIOD_US vblank_period_us()
 
@@ -2985,14 +2992,14 @@ static long long vb_now_us(void)
     return (long long)((double)c.QuadPart * 1e6 / (double)f.QuadPart);
 }
 
-static long long     s_vb_next_us;                /* when the next vblank is due */
+static long long     s_vblank_due_us;                /* when the next vblank is due */
 /* Presenter hooks (nv2a_post.m): shift the next due vblank by us (positive = later). */
 void xbox_vblank_nudge(long long us)
 {
-    __atomic_fetch_add(&s_vb_next_us, us, __ATOMIC_RELAXED);
+    __atomic_fetch_add(&s_vblank_due_us, us, __ATOMIC_RELAXED);
 }
 long long xbox_vblank_period_us(void) { return VBLANK_PERIOD_US; }
-long long xbox_vblank_next_us(void) { return __atomic_load_n(&s_vb_next_us, __ATOMIC_RELAXED); }
+long long xbox_vblank_next_us(void) { return __atomic_load_n(&s_vblank_due_us, __ATOMIC_RELAXED); }
 static volatile LONG s_vb_count;                  /* vblanks delivered */
 
 /* Display vsync (RECOMP_VBLANK_VSYNC, Switch glue): the host's display
@@ -3020,10 +3027,25 @@ void xbox_vblank_report(double dt, char *buf, size_t n)
     last = c;
 }
 
-/* TODO(rewrite): wait before the next vblank is due (stub: a plain sleep to the deadline in 1 ms steps). */
+/* The last stretch before a vblank is slept to the microsecond in the tick, not left to a
+ * millisecond timeout that wakes up to ~1 ms late. */
+#define VBLANK_EXACT_SLEEP_US 1500
+
+/* Timeout of the timer thread's wait: up to the point where the exact sleep takes over, in whole
+ * milliseconds rounded up, 10 at most. */
 static DWORD kernel_vblank_wait_ms(void)
 {
-    return 1;
+    long long left = __atomic_load_n(&s_vblank_due_us, __ATOMIC_RELAXED) - vb_now_us();
+#ifdef _WIN32
+    if (left <= 0)
+        return 1;
+#else
+    left -= VBLANK_EXACT_SLEEP_US;
+    if (left <= 0)
+        return 0;
+#endif
+    left = (left + 999) / 1000;
+    return (DWORD)(left < 10 ? left : 10);
 }
 
 static void kernel_vblank_tick(void)
@@ -3041,19 +3063,26 @@ static void kernel_vblank_tick(void)
         static int locked;
         if (!InterlockedExchange(&s_vsync_pending, 0))
             return;                               /* no vsync since the last one */
-        s_vb_next_us = now + VBLANK_PERIOD_US;    /* the timer's fallback */
+        s_vblank_due_us = now + VBLANK_PERIOD_US;    /* the timer's fallback */
         if (!locked++)
             fprintf(stderr, "  [NV2A] vblank locked to the display's vsync\n");
     } else {
-        if (!s_vb_next_us)
-            s_vb_next_us = now;
-        /* TODO(rewrite): fine sleep to the deadline removed; the 1 ms wait above is the only pacing. */
-        if (now < s_vb_next_us)
+        if (!s_vblank_due_us)
+            s_vblank_due_us = now;
+#ifndef _WIN32
+        if (now < s_vblank_due_us && s_vblank_due_us - now <= VBLANK_EXACT_SLEEP_US) {
+            long long gap = s_vblank_due_us - now;
+            struct timespec ts = { (time_t)(gap / 1000000), (long)(gap % 1000000) * 1000 };
+            nanosleep(&ts, NULL);
+            now = vb_now_us();
+        }
+#endif
+        if (now < s_vblank_due_us)
             return;
-        if (now - s_vb_next_us > VBLANK_PERIOD_US / 2)
-            s_vb_next_us = now + VBLANK_PERIOD_US;    /* far behind: restart here */
+        if (now - s_vblank_due_us > VBLANK_PERIOD_US / 2)
+            s_vblank_due_us = now + VBLANK_PERIOD_US;    /* far behind: restart here */
         else
-            s_vb_next_us += VBLANK_PERIOD_US;         /* on time: no drift */
+            s_vblank_due_us += VBLANK_PERIOD_US;         /* on time: no drift */
     }
     InterlockedIncrement(&s_vb_count);
 
