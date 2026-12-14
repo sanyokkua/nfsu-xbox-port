@@ -16,7 +16,7 @@ The Metal renderer's effects, pacing and resolution changes come from NFSU2Deadw
 xboxrecomp by sp00nz is MIT (LICENSES/MIT-xboxrecomp.txt); its APU and NV2A parts from xemu are LGPL-2.1-or-later
 (LICENSES/LGPL-2.1-xemu.txt, LICENSES/NOTICE-xboxrecomp.txt): the installer ships them as object files and links them on the
 player's Mac, so they can be relinked with modified versions. The disc check follows reUndr-ps5's by bystritskiy (MIT). The
-settings menu follows the design of SpeedBreaker's by project(u) (GPL-3.0-or-later) and draws with Dear ImGui (MIT,
+settings overlay is the porting kit's own code (MIT) and draws with Dear ImGui (MIT,
 LICENSES/MIT-imgui.txt) in Roboto Medium (Apache-2.0, LICENSES/Apache-2.0-Roboto.txt). Third-party libraries:
 THIRD_PARTY_NOTICES.md.
 

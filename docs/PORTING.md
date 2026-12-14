@@ -213,7 +213,7 @@ The release kit is the NFSU2 port's, renamed (app `NFS Underground.app`, executa
 ## Verification
 
 - `tools/smoke.sh`: 75 s, the menu opened and closed, the last frame not black: OK.
-- Scripted menu shots (`NFSU2_OVERLAY_SCRIPT` + `NFSU2_OVERLAY_SHOT`): every page.
+- Scripted menu shots (`NFSU1_OVERLAY_SCRIPT` + `NFSU1_OVERLAY_SHOT`): every page.
 - Scripted Quick Race at 4x with bloom, in a window: 54-60 fps on the M1 Pro, the picture correct.
 - `tools/make_dmg.sh`: DMG 5.2 MB, `tests/dmg_no_game_code.sh` PASS (361 disc files, 64 windows of 2.3 MB of code).
 - A headless install from the DMG into a clean HOME (`NFSU1_NO_UI=1 NFSU1_IMPORT_ISO=… NFSU1_INSTALL_DIR=…`): copy 1.8 GB +
@@ -236,7 +236,7 @@ The release kit is the NFSU2 port's, renamed (app `NFS Underground.app`, executa
 Every row the menu showed (15), on the dev build (M1 Pro, 4x), in a throwaway HOME, after the same audit in the NFSU2
 port (its `docs/PORTING.md` §16). `RECOMP_PAD_SCRIPT`: START x8, A every 2.5 s from 21 s to 65 s (Quick Race, Olympic
 Square, Golf GTI), START at 80 s pauses the race (the paused frame is static). Rows changed live by
-`NFSU2_OVERLAY_SCRIPT`; `RECOMP_GL_DUMP` every 30 frames, matched to each state by file time; PSNR against the paused
+`NFSU1_OVERLAY_SCRIPT`; `RECOMP_GL_DUMP` every 30 frames, matched to each state by file time; PSNR against the paused
 baseline (noise floor 48-49 dB: the pause menu's highlight). Restart rows through `settings.ini`.
 
 | Row | How verified | Evidence | Verdict |
@@ -269,3 +269,32 @@ Release 0.1.4 checks (2026-11-28): `tools/make_dmg.sh` (DMG 5.0 MB, `dmg_no_game
 windows); headless clean install from the mounted DMG with the ISO into a throwaway HOME: 129 s with the final DMG (164 s for the first build), app 18 MB; the
 installed app: 60 s smoke (clean exit), the Graphics page without Motion Blur, menu Logs opened its folder;
 `tools/publish_check.sh`: PASS.
+
+## Settings overlay of the porting kit (2026-12-14)
+
+The old Dear ImGui widget menu (`overlay.mm`, `nfsu1_options.c`, `engine/third_party/`) is replaced by the kit's overlay
+in `overlay/` (Metal, SDL2; Dear ImGui 1.92.9 and Roboto, one copy) and this port's table
+`engine/src/overlay/nfsu1_options.cpp`. Sections: Graphics, Sound, Controls, Other (Tweaks is empty, so it is hidden).
+Test hooks are `NFSU1_OVERLAY_SCRIPT`, `NFSU1_OVERLAY_PAD`, `NFSU1_OVERLAY_SHOT`; the folder variable is `NFSU1_PLAYER_DIR`.
+`settings.ini` keys are now the environment names (old key -> new key):
+
+| Old | New | Values |
+|---|---|---|
+| `fullscreen` | `NFSU2_FULLSCREEN` | 0, 1 (same) |
+| `screen` | `NFSU2_SCREEN` | fit, crop (same) |
+| `fps` | `NFSU2_FPS_CAP` | 60, 30 (same) |
+| `gamma` | `NFSU2_GAMMA` | original, modern, warm (same) |
+| `effects` | `NFSU2_EFFECTS` | bloom, ssao, off (same) |
+| `volume` | `NFSU2_VOLUME` | 0 to 100 in tens (same) |
+| `keyboard` | `NFSU2_KEYBOARD` | 1, 2, 0 (same) |
+| `fps_counter` | `NFSU2_FPS_COUNTER` | 0, 1 (same) |
+
+The old file lived in the working directory (`player/`); the overlay reads `<player folder>/player/settings.ini`, which is
+the same place for the installed app. Exit Game, the window's close button and the smoke timer all end in one function
+(`quit_app` in `apple_main.c`): log `[apple] quit`, `xa2_pause(1)`, wait up to 500 ms for the committed Metal frames
+(`nv2a_mtl_wait_gpu`), `_exit(0)`. No row posts a game job, so `overlay_drain_game_jobs()` is not wired.
+Game-owned rows (`nfsu1_option_set`) still run on the render thread, as before.
+Verified in the running game (throwaway HOME, 2026-12-14): every row changed by script (log line per change: `[overlay] <row> = <value>`,
+`[MTL] rendering at 1x`, `[post] gamma modern`, `[post] ... ambient occlusion on`, window resize for Display mode, FPS counter in the
+shot), Exit Game -> confirm -> `[apple] quit (Exit Game)` with exit 0, `tools/smoke.sh` OK, ctest (overlay tests and
+`nfsu1_table_test`) and `overlay/tests/compile_check.sh` pass. The controls list wording is not yet checked against the game's own controls screen.

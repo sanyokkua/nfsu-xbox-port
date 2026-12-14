@@ -20,7 +20,7 @@ Almost everything here is other people's work, and this is their port as much as
   the effects, the pacing, and the idea of building the game on the player's own Mac.
 
 This project puts them together without changing the game's look (no HD texture packs, no translation), and shares the settings
-menu, the installer and the style with the other ports in this series
+overlay, the installer and the style with the other ports in this series
 ([NFS Underground 2](https://github.com/sanyokkua/nfsu2-xbox-port),
 [NFS Hot Pursuit 2](https://github.com/sanyokkua/nfs-hp2-ps2-port),
 [ProStreet](https://github.com/sanyokkua/speedbreaker-prostreet)).
@@ -116,7 +116,7 @@ Everything is in `~/Library/Application Support/NFS Underground/`:
 | Folder | What |
 |---|---|
 | `game/` | the disc's files, and the game's saves (`UDATA/`) |
-| `player/` | `settings.ini` (the settings menu), `nfsu1x_options.txt` (the game's Options > Camera rows) |
+| `player/` | `settings.ini` (the settings overlay), `nfsu1x_options.txt` (the game's Options > Camera rows) |
 | `saves/`, `cache/` | the runtime's |
 | `logs/` | `nfsu1.log` (the last five runs) and `install.log` |
 
@@ -168,9 +168,9 @@ flowchart LR
 
 ```mermaid
 flowchart TB
-    subgraph mac["Mac host (engine/src/apple, engine/src/overlay)"]
+    subgraph mac["Mac host (engine/src/apple, overlay/)"]
         EV["main thread: window, keyboard,<br/>controllers (SDL)"]
-        MENU["settings menu (Dear ImGui)"]
+        MENU["settings overlay (overlay/)"]
         PLAYER["player folder, settings.ini"]
     end
     subgraph game["the game (translated to C)"]
@@ -195,7 +195,8 @@ flowchart TB
 
 | Folder | What |
 |---|---|
-| `engine/` | everything the game is built from: the runtime (`xboxrecomp/`), the game's overrides and the Mac host (`src/`), the settings menu (`src/overlay/`), Dear ImGui and the font (`third_party/`) |
+| `engine/` | everything the game is built from: the runtime (`xboxrecomp/`), the game's overrides and the Mac host (`src/`), the port's settings table (`src/overlay/nfsu1_options.cpp`) |
+| `overlay/` | the porting kit's settings overlay (Dear ImGui and the Roboto font in `third_party/` and `fonts/`) |
 | `installer/`, `mac/` | the installer app and the scripts it runs on the player's Mac (import and disc check, build, icon, app) |
 | `tools/` | for developers: dependencies, release build, boot check, play, the installer kit and DMG, publish check |
 | `tests/` | `dmg_no_game_code.sh`: the DMG holds no game code or data |
@@ -222,7 +223,7 @@ and shares its glue.
 
 **Diagnostics.** Environment variables: `NFSU2_GAME_DIR=<folder>` (the game's files; no player folder then),
 `NFSU2_FPS_CAP=30|60` (wins over the menu for that run), `RECOMP_FPS_LOG=1`, `RECOMP_GL_DUMP=<prefix>,<frames>` (frame dumps),
-`NFSU2_SMOKE_SECONDS=<n>`, `NFSU2_OVERLAY_SCRIPT="<s>:open,<s>:next,..."` with `NFSU2_OVERLAY_SHOT=<prefix>` (scripted menu steps
+`NFSU2_SMOKE_SECONDS=<n>`, `NFSU1_OVERLAY_SCRIPT="<s>:open,<s>:next,..."` with `NFSU1_OVERLAY_SHOT=<prefix>` (scripted menu steps
 and screenshots). The installer: `NFSU1_IMPORT_ISO=<iso>`, `NFSU1_INSTALL_DIR=<folder>`, `NFSU1_NO_UI=1`. Disc check:
 `python3 mac/xbe_check.py <default.xbe>`.
 
@@ -238,9 +239,8 @@ To everyone whose work this is built on:
 | [xemu](https://github.com/xemu-project/xemu) | xemu team | the audio chip and graphics parts in xboxrecomp | LGPL-2.1-or-later |
 | [NFSU2Deadware](https://github.com/LeoDeadware/NFSU2Deadware) | LeoDeadware | the Mac engine patches (resolution, effects, pacing, mip chains), the installer's idea, kit, import and icon | MIT |
 | [reUndr-ps5](https://github.com/bystritskiy/reUndr-ps5) | bystritskiy | the disc check by the executable's section digests | MIT |
-| [SpeedBreaker](https://github.com/SpeedBreakerProject) | project(u) | the idea and the style of these Mac ports, the settings menu's design | GPL-3.0 |
-| [Dear ImGui](https://github.com/ocornut/imgui) | Omar Cornut | draws the settings menu | MIT |
-| [Roboto](https://fonts.google.com/specimen/Roboto) | Google | the settings menu's font | Apache-2.0 |
+| [Dear ImGui](https://github.com/ocornut/imgui) | Omar Cornut | draws the settings overlay | MIT |
+| [Roboto](https://fonts.google.com/specimen/Roboto) | Google | the settings overlay's font | Apache-2.0 |
 | [Capstone](https://github.com/capstone-engine/capstone) | Capstone team | reads the x86 code for the translator | BSD-3-Clause |
 | [SDL](https://github.com/libsdl-org/SDL), [sdl2-compat](https://github.com/libsdl-org/sdl2-compat) | SDL team | window, input, controllers, sound | Zlib |
 
