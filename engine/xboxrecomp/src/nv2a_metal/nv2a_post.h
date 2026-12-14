@@ -1,7 +1,8 @@
 /*
  * nv2a_post.h -- the picture effects of the Metal renderer, behind one interface.
  *
- * Copyright (c) 2026 sanyokkua and contributors. MIT.
+ * SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 sanyokkua and contributors
  *
  * nv2a_metal.m calls these at fixed hook points and keeps no effect logic of
  * its own: gamma, FXAA, bloom, ambient occlusion, render scale, square pixels,
@@ -57,7 +58,8 @@ int nv2a_post_crop(double ww, double wh, double lw, double lh, uint32_t sw, uint
 void nv2a_post_fps_counter(id<MTLCommandBuffer> cb, id<MTLTexture> dst);
 
 /* ---- render scale and square pixels ---- */
-void nv2a_post_stored_size(uint32_t w, uint32_t h, double scale, uint32_t max_dim, uint32_t *pw, uint32_t *ph);
+/* Stored size of a w x h surface at render scale `scale` (per-surface scale, square pixels, size limit). */
+void nv2a_post_surface_dims(uint32_t w, uint32_t h, double scale, uint32_t max_dim, uint32_t *pw, uint32_t *ph);
 double nv2a_post_scale_start(double drawable_h, uint32_t max_dim);
 /* At every flip: 1 and *new_scale when the surfaces must be rebuilt. */
 int nv2a_post_scale_flip(double cur, double drawable_h, double *new_scale);

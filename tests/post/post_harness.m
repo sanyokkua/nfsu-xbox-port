@@ -1,7 +1,8 @@
 /*
  * post_harness.m -- offline check of the picture effects (nv2a_post.m) against plain C.
  *
- * Copyright (c) 2026 sanyokkua and contributors. MIT.
+ * SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 sanyokkua and contributors
  *
  * Runs the real Metal passes on a BMP (a plain RECOMP_GL_DUMP frame) and, for the
  * scene effects, a synthetic depth buffer; computes the same result in C straight
@@ -146,7 +147,7 @@ static int test_present(const uint8_t *bgra, int W, int H, const char *gamma, in
     uint8_t *got = malloc((size_t)W * H * 4), *want = malloc((size_t)W * H * 4);
     float G[4]; char name[64];
     setenv("NFSU2_GAMMA", gamma, 1); nv2a_post_reload(); nv2a_post_flip(NULL);
-    memcpy(G, g.gamma, sizeof G);
+    memcpy(G, s_cfg.curve, sizeof G);
     nv2a_vk_fxaa = fxaa;
     [src replaceRegion:MTLRegionMake2D(0, 0, W, H) mipmapLevel:0 withBytes:bgra bytesPerRow:W * 4];
     begin();
@@ -156,7 +157,7 @@ static int test_present(const uint8_t *bgra, int W, int H, const char *gamma, in
     nv2a_post_bind_copy(e, 0);
     float uv[4] = {0, 0, 1, 1};
     [e setVertexBytes:uv length:sizeof uv atIndex:0];
-    [e setFragmentTexture:src atIndex:0]; [e setFragmentSamplerState:g.host.linear atIndex:0];
+    [e setFragmentTexture:src atIndex:0]; [e setFragmentSamplerState:s_host.linear atIndex:0];
     [e drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
     [e endEncoding];
     finish();
@@ -187,7 +188,7 @@ static int test_scene(const uint8_t *bgra, int W, int H, int ao, float bloomv, i
     snprintf(name, sizeof name, "%.2f", bloomv); setenv("NFSU2_BLOOM", name, 1);
     setenv("NFSU2_POST_DEBUG", debug ? "1" : "0", 1);
     nv2a_post_reload(); nv2a_post_flip(NULL);
-    g.fade_k = 1.0f;
+    s_scene.fade_in = 1.0f;
 
     id<MTLTexture> scene = h_make(MTLPixelFormatBGRA8Unorm, W, H, MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead);
     id<MTLTexture> depth = h_make(MTLPixelFormatDepth32Float_Stencil8, W, H, MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead);
@@ -229,7 +230,7 @@ static int test_scene(const uint8_t *bgra, int W, int H, int ao, float bloomv, i
     NvPostSurf s = { NULL, scene, (uint32_t)W, (uint32_t)H, &gen };
     NvPostDepth d = { depth, (uint32_t)W, (uint32_t)H };
     begin();
-    scene_run(&s, &d);
+    run_scene_effects(&s, &d);
     finish();
     uint8_t *got = malloc((size_t)W * H * 4);
     [scene getBytes:got bytesPerRow:W * 4 fromRegion:MTLRegionMake2D(0, 0, W, H) mipmapLevel:0];
@@ -237,7 +238,7 @@ static int test_scene(const uint8_t *bgra, int W, int H, int ao, float bloomv, i
     /* ---- oracle ---- */
     Img src = from_bgra(bgra, W, H);
     int hw = W / 2, hh = H / 2, qw = W / 4, qh = H / 4;
-    float n = g.ao_near, f = g.ao_far, F = g.ao_fade, R = 1.0f;
+    float n = s_cfg.near_z, f = s_cfg.far_z, F = s_cfg.fade_far, R = 1.0f;
     float *aor = calloc((size_t)hw * hh, 4), *aob = calloc((size_t)hw * hh, 4);
     static const int bayer[16] = {0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5};
     for (size_t i = 0; i < (size_t)hw * hh; i++) aob[i] = 1.0f;
@@ -325,6 +326,36 @@ static int test_scene(const uint8_t *bgra, int W, int H, int ao, float bloomv, i
     return cmp8(name, got, want, (size_t)W * H * 4, 0.1);
 }
 
+/* ---- render scale rules (docs/PORTING.md): stored sizes for known title sizes ---- */
+static int test_sizes(void)
+{
+    static const struct { uint32_t w, h; double k; int square; uint32_t pw, ph; } cases[] = {
+        { 640, 480, 4.0, 1, 3413, 1920 },       /* race frame, square on */
+        { 640, 480, 4.0, 0, 2560, 1920 },       /* square off */
+        { 1280, 480, 4.0, 1, 3413, 1920 },      /* 2x horizontal AA */
+        { 320, 240, 4.0, 1, 853, 480 },         /* blur ring at half the render scale */
+        { 320, 240, 2.0, 0, 320, 240 },         /* ... not below 1x */
+        { 256, 256, 4.0, 1, 341, 256 },         /* other small targets at the offscreen 1x */
+        { 640, 480, 1.0, 0, 640, 480 },
+        { 640, 480, 2.5, 0, 1600, 1200 },
+        { 8192, 8192, 4.0, 0, 16384, 16384 },   /* per-axis size limit */
+    };
+    int ok = 1;
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        uint32_t pw, ph;
+        s_rs.square_seen = 1;
+        s_rs.square_applied = cases[i].square;
+        nv2a_post_surface_dims(cases[i].w, cases[i].h, cases[i].k, 16384, &pw, &ph);
+        if (pw != cases[i].pw || ph != cases[i].ph) {
+            printf("size %ux%u at %gx square %d: got %ux%u, want %ux%u FAIL\n", cases[i].w, cases[i].h,
+                   cases[i].k, cases[i].square, pw, ph, cases[i].pw, cases[i].ph);
+            ok = 0;
+        }
+    }
+    printf("%-34s %s\n", "surface sizes", ok ? "PASS" : "FAIL");
+    return ok;
+}
+
 int main(int argc, char **argv)
 {
     int W, H, ok = 1;
@@ -347,10 +378,13 @@ int main(int argc, char **argv)
         ok &= test_present(crop, w, h, "warm", 0);
         ok &= test_present(crop, w, h, "original", 1);
         ok &= test_present(crop, w, h, "modern", 1);
+        ok &= test_present(crop, w, h, "warm", 1);
         ok &= test_scene(crop, w, h, 0, 0.35f, 0, 0);
         ok &= test_scene(crop, w, h, 1, 0.35f, 0, 0);
         ok &= test_scene(crop, w, h, 1, 0.0f, 0, 0);
         ok &= test_scene(crop, w, h, 1, 0.35f, 1, 0);
+        ok &= test_scene(crop, w, h, 0, 1.0f, 0, 0);
+        ok &= test_sizes();
     }
     puts(ok ? "ALL PASS" : "SOME FAILED");
     return ok ? 0 : 1;
