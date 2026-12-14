@@ -8,6 +8,9 @@
 // axis >> 7, Y -1 - axis, analog buttons 0 or 255 (the Xbox console's "exact" conversion in input_map.cpp; proof:
 // engine/tests/nfsu1_pad_test.cpp).
 //
+// Back and Start on port 0 go through the chord guard (nfsu1_pad.h): the Back + Start chord that opens the settings menu
+// never reaches the game, and Back or Start alone reaches it 120 ms late (or at once when let go sooner).
+//
 // Dev only: NFSU2_PAD_LOG=1 prints every change of what a port reports.
 #include <chrono>
 #include <cstdio>
@@ -37,9 +40,19 @@ void log_change(int port, const XBOX_GAMEPAD &g) {
                g.sThumbRY);
 }
 
+Nfsu1ChordGuard g_guard;
+double g_guard_ms = 120.0;
+
+double now_ms() {
+  return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
 }  // namespace
 
 extern "C" {
+
+// Tests: 0 turns the chord guard off.
+void nfsu1_pad_set_chord_window(double ms) { g_guard_ms = ms; }
 
 // Main thread, after overlay_settings_load.
 void nfsu1_pad_setup(void) {
@@ -52,6 +65,7 @@ void nfsu1_pad_setup(void) {
 int nfsu1_kit_pad_read(unsigned port, XBOX_GAMEPAD *pad) {
   ConsoleValue v[XB_COUNT];
   if (overlay_input_read_game((int)port, v) != XB_COUNT) return 0;
+  if (port == 0) nfsu1_chord_guard(g_guard, v, now_ms(), g_guard_ms, overlay_input_map()->min_reads, overlay_input_blocked() != 0);
   nfsu1_gamepad(v, pad);
   log_change((int)port, *pad);
   return 1;
