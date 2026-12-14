@@ -20,6 +20,22 @@ public struct InstallRequest {
     }
 }
 
+/// `<PREFIX>_INSTALL_DIR` and `<PREFIX>_DATA_DIR` (headless runs and tests). They win over the default targets
+/// and over the targets an earlier install recorded, for every action.
+public struct TargetOverrides: Equatable {
+    public var installDir: String?
+    public var dataDir: String?
+    public static let none = TargetOverrides()
+    public init(installDir: String? = nil, dataDir: String? = nil) { self.installDir = installDir; self.dataDir = dataDir }
+
+    public func apply(to t: ResolvedTargets) -> ResolvedTargets {
+        var t = t
+        if let dir = installDir { t.app = URL(fileURLWithPath: dir).appendingPathComponent(URL(fileURLWithPath: t.app).lastPathComponent).path }
+        if let dir = dataDir { t.data = dir }
+        return t
+    }
+}
+
 /// The file and process side of the installer: probe, run the install script, keep the manifest,
 /// roll back, remove. Blocking calls; the app runs them on a background queue.
 public final class InstallerSession {
@@ -28,13 +44,16 @@ public final class InstallerSession {
     public let home: URL
     /// Extra variables for the probe and the install script (tests only; the player's run adds none).
     public let extraEnvironment: [String: String]
+    public let overrides: TargetOverrides
 
     private let lock = NSLock()
     private var runner: ProcessRunner?
     private var stopRequested = false
 
-    public init(config: PortConfig, resources: URL, home: URL, extraEnvironment: [String: String] = [:]) {
+    public init(config: PortConfig, resources: URL, home: URL, extraEnvironment: [String: String] = [:],
+                overrides: TargetOverrides = .none) {
         self.config = config; self.resources = resources; self.home = home; self.extraEnvironment = extraEnvironment
+        self.overrides = overrides
     }
 
     public var playerFolder: URL { config.playerFolder(home: home) }
@@ -43,14 +62,18 @@ public final class InstallerSession {
     public var kitURL: URL { resources.appendingPathComponent("kit") }
 
     public func defaultTargets() -> ResolvedTargets {
-        config.resolvedTargets(home: home, applicationsWritable: FileManager.default.isWritableFile(atPath: "/Applications"))
+        overrides.apply(to: config.resolvedTargets(home: home, applicationsWritable: FileManager.default.isWritableFile(atPath: "/Applications")))
     }
 
     public func existingInstall() -> ExistingInstall {
         guard FileManager.default.fileExists(atPath: manifestURL.path) else {
             return legacyInstalled() ? .legacy(legacyManifest(defaultTargets())) : .none
         }
-        do { return .manifest(try Manifest.read(from: manifestURL)) }
+        do {
+            var m = try Manifest.read(from: manifestURL)
+            m.targets = overrides.apply(to: m.targets)
+            return .manifest(m)
+        }
         catch ManifestError.newerSchema { return .unusable("\(config.title) was installed by a newer installer. Open that installer to change it.") }
         catch { return .unusable("The record of the earlier install could not be read. Nothing was changed.") }
     }

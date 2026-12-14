@@ -12,6 +12,10 @@ set -u
 
 fail() { echo "ERROR $1"; exit 1; }
 created() { echo "CREATED $1"; }
+# A first install may land in a data folder that already holds files (an earlier copy, the player's own). Announce only
+# paths that did not exist before; leave existing ones alone (do not overwrite, do not announce): a rollback would
+# otherwise delete files the player had. Use this for every file or folder you create outside PORT_WORK.
+make_new() { [ -e "$1" ] && { echo "LOG kept existing $1"; return 1; }; return 0; }
 make_dir() { [ -d "$1" ] || { mkdir -p "$1" || fail "Could not create $1."; created "$1"; }; }
 run_step() { echo "STEP $1"; "step_$1"; echo "DONE $1"; }
 
@@ -25,7 +29,7 @@ step_clt() {
 step_disc() {
   [ "$PORT_MODE" = rebuild ] && return 0          # rebuild reuses the game data and needs no source
   # TODO(port): check the source again (the probe already said ok, but the player may have swapped the file).
-  verdict="$("$PORT_KIT/bin/probe" "$PORT_SOURCE" | /usr/bin/python3 -I -c 'import json,sys; print(json.load(sys.stdin)["verdict"])')"
+  verdict="$("$PORT_KIT/bin/probe" "$PORT_SOURCE" | /usr/bin/python3 -IB -c 'import json,sys; print(json.load(sys.stdin)["verdict"])')"
   [ "$verdict" = ok ] || fail "That disc image is not the one this port supports."
 }
 
@@ -35,6 +39,9 @@ step_copy() {
   make_dir "$PORT_WORK"
   # TODO(port): copy the game's files from PORT_SOURCE (image or folder) into PORT_DATA, one CREATED per top-level
   # file or folder, PROGRESS lines as it goes. Check each file against the port's hash list.
+  # PORT_DATA may already hold files. For each top-level path: `if make_new "$dest"; then copy; created "$dest"; fi`.
+  # An existing path is left alone and not announced. If an existing game file fails the hash list, fail with a plain
+  # message ("... already holds a different file named X. Move it away and try again.") instead of overwriting it.
   echo "PROGRESS 100 TODO(port): copy the game files"
 }
 

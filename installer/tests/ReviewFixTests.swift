@@ -29,11 +29,17 @@ struct GroupCleanupTests {
         let s = script(d, "sleep 20; echo late\n")
         let runner = ProcessRunner(graceSeconds: 0.4)
         runner.stop()
-        let t0 = Date()
-        var out: [String] = []
-        let code = try runner.run(executable: s, environment: ["PATH": "/usr/bin:/bin"], onStdout: { out.append($0) })
-        #expect(Date().timeIntervalSince(t0) < 5)
-        #expect(code != 0 && out.isEmpty)
+        // wait for the run to end (the event), not for a tight wall-clock limit; the script would sleep 20 s
+        let ended = DispatchSemaphore(value: 0)
+        var result: (code: Int32, out: [String])?
+        DispatchQueue.global().async {
+            var out: [String] = []
+            let code = try? runner.run(executable: s, environment: ["PATH": "/usr/bin:/bin"], onStdout: { out.append($0) })
+            result = (code ?? 0, out)
+            ended.signal()
+        }
+        #expect(ended.wait(timeout: .now() + 60) == .success)
+        #expect(result.map { $0.code != 0 && $0.out.isEmpty } == true)
     }
 }
 
@@ -85,6 +91,38 @@ struct ReviewFixEndToEndTests {
         #expect(lines.contains { $0.contains("cannot be inside") })
         #expect(!r.d.exists(r.player + "/install.json"))
         #expect(!r.d.exists(data))
+    }
+}
+
+/// docs/release-and-installer.md section 2.4: a first install into a data folder that already holds files announces
+/// only the paths that did not exist before. A stop rolls those back and never touches what the player had.
+struct ExistingDataFolderTests {
+    typealias Rig = HeadlessEndToEndTests.Rig
+
+    @Test func aStoppedFirstInstallKeepsTheFilesThePlayerAlreadyHad() throws {
+        let r = Rig()
+        let mine = r.d.write("home/Library/Application Support/Sample Racer (PS2)/game/player_notes.txt", "mine")
+        let res = TempDir()
+        for f in ["installer.json", "fake_probe.sh"] {
+            try FileManager.default.copyItem(at: Fixtures.dir.appendingPathComponent(f), to: res.url.appendingPathComponent(f))
+        }
+        // the data folder exists (not announced); an existing file is left alone, a new one is announced
+        let body = """
+        #!/bin/bash
+        echo 'STEP copy'
+        [ -d "$PORT_DATA" ] || { mkdir -p "$PORT_DATA"; echo "CREATED $PORT_DATA"; }
+        [ -e "$PORT_DATA/player_notes.txt" ] || { echo new > "$PORT_DATA/player_notes.txt"; echo "CREATED $PORT_DATA/player_notes.txt"; }
+        [ -e "$PORT_DATA/game.bin" ] || { echo data > "$PORT_DATA/game.bin"; echo "CREATED $PORT_DATA/game.bin"; }
+        echo 'DONE copy'
+        sleep 5
+        """
+        chmod(res.write("fake_steps.sh", body), 0o755)
+        var lines: [String] = []
+        let code = HeadlessRunner.run(config: try Fixtures.config(), resources: res.url,
+                                      env: r.env(["SR_IMPORT_ISO": r.disc(), "SR_STOP_AFTER": "copy"]), home: r.home) { lines.append($0) }
+        #expect(code == 4, "\(lines)")
+        #expect(try String(contentsOfFile: mine, encoding: .utf8) == "mine")     // the player's file is still there, unchanged
+        #expect(!r.d.exists(r.player + "/game/game.bin"))                           // the announced new file is rolled back
     }
 }
 

@@ -10,15 +10,25 @@ public enum HeadlessRunner {
         env[config.prefix + "_NO_UI"] == "1"
     }
 
+    /// The player's own home folder (the passwd entry, not $HOME).
+    public static func systemHome() -> String {
+        getpwuid(getuid()).flatMap { $0.pointee.pw_dir.map { String(cString: $0) } } ?? NSHomeDirectory()
+    }
+
     public static func run(config: PortConfig, resources: URL, env: [String: String], home: URL,
-                           extraEnvironment: [String: String] = [:], out: (String) -> Void) -> Int32 {
+                           extraEnvironment: [String: String] = [:], realHome: String = systemHome(),
+                           out: (String) -> Void) -> Int32 {
         func v(_ key: String) -> String? { env[config.prefix + "_" + key].flatMap { $0.isEmpty ? nil : $0 } }
-        let session = InstallerSession(config: config, resources: resources, home: home, extraEnvironment: extraEnvironment)
-        var targets = session.defaultTargets()
-        if let dir = v("INSTALL_DIR") {
-            targets.app = URL(fileURLWithPath: dir).appendingPathComponent(URL(fileURLWithPath: targets.app).lastPathComponent).path
+        // the overrides live in the session, so the defaults, a legacy install and a recorded install all follow them
+        let session = InstallerSession(config: config, resources: resources, home: home, extraEnvironment: extraEnvironment,
+                                       overrides: TargetOverrides(installDir: v("INSTALL_DIR"), dataDir: v("DATA_DIR")))
+        let targets = session.defaultTargets()
+        // a test HOME must not reach the real /Applications through the default app folder
+        if PathGuard.normalize(home.path) != PathGuard.normalize(realHome),
+           PathGuard.normalize(targets.app).hasPrefix("/Applications/") {
+            out("error: this run uses another HOME, but the app would go to /Applications. Set \(config.prefix)_INSTALL_DIR.")
+            return 2
         }
-        if let dir = v("DATA_DIR") { targets.data = dir }
         var model = InstallerModel(config: config, targets: targets)
         var shown: InstallerModel.Screen?
         func report() {
@@ -27,6 +37,11 @@ public enum HeadlessRunner {
         let action = v("ACTION") ?? "install"
         let existing = session.existingInstall()
         model.start(existing: action == "install" ? .none : existing)
+        if let m = model.existing, PathGuard.normalize(home.path) != PathGuard.normalize(realHome),
+           PathGuard.normalize(m.targets.app).hasPrefix("/Applications/") {
+            out("error: the recorded app is in /Applications, but this run uses another HOME. Set \(config.prefix)_INSTALL_DIR.")
+            return 2
+        }
         report()
 
         if action == "remove" {
