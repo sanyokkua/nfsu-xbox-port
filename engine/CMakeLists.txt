@@ -71,7 +71,7 @@ if(APPLE)
     enable_language(OBJCXX)
     target_sources(${PROJECT_NAME} PRIVATE src/apple/apple_main.c src/apple/apple_game_state.c src/apple/apple_perf.m
                                            src/apple/apple_keyboard.c src/apple/apple_window.m
-                                           src/apple/apple_menu.m src/apple/apple_player.c)
+                                           src/apple/apple_menu.m src/apple/apple_player.c src/apple/paths_ini.c)
     set_source_files_properties(src/apple/apple_window.m src/apple/apple_menu.m
                                 PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
     set_source_files_properties(src/apple/apple_perf.m PROPERTIES COMPILE_OPTIONS "-fobjc-arc"
@@ -224,11 +224,14 @@ if(NINTENDO_SWITCH)
     endif()
 endif()
 
-# Unit tests (ctest): the save-folder path rules of kernel_path.c.
+# Unit tests (ctest): the save-folder path rules of kernel_path.c and the paths.ini parser.
 if(APPLE)
     enable_testing()
     add_executable(test_kernel_path tests/test_kernel_path.c ${XBOXRECOMP_DIR}/src/kernel/kernel_path.c)
     target_include_directories(test_kernel_path PRIVATE ${XBOXRECOMP_DIR}/src/kernel ${XBOXRECOMP_DIR}/src)
     target_link_libraries(test_kernel_path PRIVATE platform)
+    add_executable(test_paths_ini tests/test_paths_ini.c src/apple/paths_ini.c)
+    target_include_directories(test_paths_ini PRIVATE src)
     add_test(NAME kernel_path COMMAND test_kernel_path)
+    add_test(NAME paths_ini COMMAND test_paths_ini)
 endif()
