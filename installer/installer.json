@@ -6,11 +6,11 @@
   "probe": "kit/bin/probe", "install": "kit/bin/install_steps.sh",
   "steps": [
     { "id": "clt", "title": "Check Command Line Tools", "weight": 1 },
-    { "id": "disc", "title": "Check the disc", "weight": 2 },
-    { "id": "copy", "title": "Copy game files", "weight": 10 },
+    { "id": "disc", "title": "Check the disc", "weight": 1 },
+    { "id": "copy", "title": "Copy game files", "weight": 8 },
     { "id": "translate", "title": "Translate the game code to C", "weight": 20 },
-    { "id": "compile", "title": "Compile", "weight": 60 },
-    { "id": "app", "title": "Build the app", "weight": 5 },
+    { "id": "compile", "title": "Compile", "weight": 64 },
+    { "id": "app", "title": "Build the app", "weight": 4 },
     { "id": "finish", "title": "Finish", "weight": 2 }
   ],
   "targets": {
@@ -19,6 +19,6 @@
     "saves": { "default": "~/Library/Application Support/{title}/saves", "changeable": true },
     "logs":  { "default": "~/Library/Application Support/{title}/logs", "changeable": true }
   },
-  "space_needed_mb": 4000,
+  "space_needed_mb": 2500,
   "legacy_install": { "marker": "~/Library/Application Support/{title}/game/default.xbe", "keep": ["UDATA", "TDATA"] }
 }
