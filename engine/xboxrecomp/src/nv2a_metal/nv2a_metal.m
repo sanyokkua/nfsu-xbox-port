@@ -187,25 +187,21 @@ typedef struct {
 
 static double s_scale = 1.0;
 
-/* The title's Options -> Video -> Resolution Scale in percent, written by
- * recomp_manual.c; 0 until it is set (RECOMP_GL_SCALE decides). nv2a_vk.c
- * owns it when it is built too; this weak copy keeps a Metal-only build
- * linking. Applied at the next flip (rescale_surfaces). */
+/* Option values the effects read. The game's settings code may define them;
+ * these weak definitions give the defaults and keep a Metal-only link working.
+ * scale_pct: Resolution Scale in percent, 0 = not set. cube_maps: car
+ * reflections. fxaa: anti-aliasing. aniso: anisotropic level. square: square
+ * pixels. */
 __attribute__((weak)) volatile int nv2a_vk_scale_pct;
-
-/* The other Options -> Video rows (recomp_manual.c), as nv2a_vk.c has
- * them: car reflections (cube stages), anti-aliasing (FXAA in the present
- * pass), anisotropic level 1..16 (mipmapped textures) and square pixels
- * (applied at the next flip). Weak, for a build with nv2a_vk.c too. */
 __attribute__((weak)) volatile int nv2a_vk_cube_maps = 1;
 __attribute__((weak)) volatile int nv2a_vk_fxaa = 1;
 __attribute__((weak)) volatile int nv2a_vk_aniso = 16;
 __attribute__((weak)) volatile int nv2a_vk_square = 1;
 
-/* The visible half-width of a cropped picture, for the title's HUD mover
- * (NFSU2 src/hud_wide.c); a weak copy for other titles. */
+/* Written by the crop logic and read by a title's HUD code; counted by a
+ * title's movie code. Defaults for titles without either. */
 __attribute__((weak)) volatile float nfsu2_hud_visible = 1.0f;
-__attribute__((weak)) volatile uint32_t nfsu2_movie_draws = 0;   /* movie_crop.c */
+__attribute__((weak)) volatile uint32_t nfsu2_movie_draws = 0;
 
 static void surf_dims(uint32_t w, uint32_t h, uint32_t *pw, uint32_t *ph)
 {
@@ -316,7 +312,6 @@ static void set_surface_scissor(const uint32_t *r, const MtSurf *s)
 /* RECOMP_DRAW_STATS: passes per frame and attachment traffic (MB loaded / stored) on the tile GPU. */
 static uint32_t s_st_pass;
 static double s_st_ld_mb, s_st_st_mb;
-static void cube_refresh_from(MtSurf *s);
 static void begin_pass_clear(MtSurf *s, MtDepth *d, uint32_t flags,
                              const float *color, double depth, uint32_t stencil)
 {
@@ -324,13 +319,9 @@ static void begin_pass_clear(MtSurf *s, MtDepth *d, uint32_t flags,
 
     if (!flags && s_enc && s_rt == s && s_rt_depth == d)
         return;
-    {
-        MtSurf *prev = s_enc ? s_rt : NULL;
-        end_pass();
-        end_blit();
-        if (prev && prev != s)
-            cube_refresh_from(prev);
-    }
+    end_pass();
+    end_blit();
+    /* TODO(rewrite): facts-effects.md 15.1 (early cube refresh) */
     rp = [MTLRenderPassDescriptor renderPassDescriptor];
     rp.colorAttachments[0].texture = s->tex;
     rp.colorAttachments[0].loadAction = (flags & 0xF0) ? MTLLoadActionClear : MTLLoadActionLoad;
@@ -451,20 +442,6 @@ static MtSurf *surf_find(uint32_t va)
     return NULL;
 }
 
-static id<MTLTexture> make_texture_levels(MTLTextureType type, MTLPixelFormat fmt, uint32_t w,
-                                         uint32_t h, MTLTextureUsage usage, uint32_t levels)
-{
-    MTLTextureDescriptor *td = [MTLTextureDescriptor new];
-    td.textureType = type;
-    td.pixelFormat = fmt;
-    td.width = w;
-    td.height = h;
-    td.mipmapLevelCount = levels ? levels : 1;
-    td.usage = usage;
-    td.storageMode = MTLStorageModePrivate;
-    return [s_dev newTextureWithDescriptor:td];
-}
-
 static id<MTLTexture> make_texture(MTLTextureType type, MTLPixelFormat fmt, uint32_t w, uint32_t h,
                                    MTLTextureUsage usage)
 {
@@ -511,12 +488,7 @@ static MtSurf *surf_get(uint32_t va, uint32_t w, uint32_t h, uint32_t aa_sx, uin
     s->va = va; s->w = w; s->h = h; s->used = s_frame;
     s->aa_sx = aa_sx; s->aa_sy = aa_sy;
     surf_dims(w, h, &s->pw, &s->ph);
-    {   /* RECOMP_SURF_LOG=1: each new surface size once (dev census) */
-        static int on = -1, n;
-        if (on < 0) { const char *e = getenv("RECOMP_SURF_LOG"); on = e && *e == '1'; }
-        if (on && n++ < 200)
-            fprintf(stderr, "[surf] frame %u: 0x%08X %ux%u -> %ux%u\n", s_frame, va, w, h, s->pw, s->ph);
-    }
+    /* TODO(rewrite): facts-effects.md 15.5 (RECOMP_SURF_LOG) */
     s->tex = make_texture(MTLTextureType2D, MTLPixelFormatBGRA8Unorm, s->pw, s->ph,
                           MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead);
     if (!s->tex) {
@@ -590,7 +562,6 @@ typedef struct {
     __strong id<MTLTexture> tex;
     MTLPixelFormat fmt;
     uint32_t used, checked;
-    uint32_t levels;            /* mip levels of tex (the title's count, 1 = none) */
 } MtTex;
 
 #define MTL_MAX_TEX 1024
@@ -797,14 +768,10 @@ static void tex_fill(MtTex *t, uint32_t va, uint32_t layer)
     Nv2aTexture nt;
 
     if (is_bc(t->fmt)) {
-        /* DXT as it is, every level the title has: they follow each other in guest memory. */
-        uint32_t block = color == 0x0C ? 8 : 16, lv, at = va;
-        for (lv = 0; lv < (t->levels ? t->levels : 1); lv++) {
-            uint32_t lw = w >> lv ? w >> lv : 1, lh = h >> lv ? h >> lv : 1;
-            uint32_t row = ((lw + 3) / 4) * block, rows = (lh + 3) / 4;
-            tex_upload(t, mem + at, row * rows, row, rows, layer, lv);
-            at += row * rows;
-        }
+        /* DXT as it is: level 0 only. TODO(rewrite): facts-effects.md 15.7 (the title's lower levels) */
+        uint32_t block = color == 0x0C ? 8 : 16;
+        uint32_t row = ((w + 3) / 4) * block, rows = (h + 3) / 4;
+        tex_upload(t, mem + va, row * rows, row, rows, layer, 0);
         return;
     }
     if (color == 0x12 && pitch && !(pitch & 3) && pitch / 4 >= w) {
@@ -841,25 +808,21 @@ static void tex_fill(MtTex *t, uint32_t va, uint32_t layer)
         }
     }
     tex_upload(t, s_decode, w * h * 4, w * 4, h, layer, 0);
-    if (t->levels > 1 && !t->face)                  /* decoded formats: the GPU makes the lower levels */
-        [blit() generateMipmapsForTexture:t->tex];
 }
 
 /* face: bytes per cube face (cube_face_bytes), 0 for a 2D texture. */
 static id<MTLTexture> tex_get(uint32_t va, uint32_t color, uint32_t w, uint32_t h, uint32_t pitch,
-                              uint32_t face, uint32_t levels)
+                              uint32_t face)
 {
     MtTex *t = NULL, *victim = NULL;
     uint32_t i, hash;
     MTLPixelFormat fmt = MTLPixelFormatBGRA8Unorm;
     uint32_t layers = face ? 6 : 1, f, size;
 
-    levels = nv2a_post_mip_levels(levels, w, h, !face && !pitch);
-
     for (i = s_tex_head[tex_bucket(va, color, w, h)]; i; i = s_tex_next[i - 1]) {
         MtTex *c = &s_tex[i - 1];
         if (c->tex && c->va == va && c->color == color && c->w == w && c->h == h
-            && c->face == face && c->levels == levels) {
+            && c->face == face) {
             t = c;
             break;
         }
@@ -906,10 +869,9 @@ static id<MTLTexture> tex_get(uint32_t va, uint32_t color, uint32_t w, uint32_t 
             tex_free(t);
         t->va = va; t->color = color; t->w = w; t->h = h; t->pitch = pitch; t->fmt = fmt;
         t->face = face;
-        t->levels = levels;
         VT("texture %08X fmt %02X %ux%u pitch %u%s\n", va, color, w, h, pitch, face ? " cube" : "");
-        t->tex = make_texture_levels(face ? MTLTextureTypeCube : MTLTextureType2D, fmt, w, h,
-                                     MTLTextureUsageShaderRead, levels);
+        t->tex = make_texture(face ? MTLTextureTypeCube : MTLTextureType2D, fmt, w, h,
+                              MTLTextureUsageShaderRead);
         if (!t->tex) {
             t->va = t->color = t->w = t->h = t->pitch = t->face = 0;
             return face ? s_dummy_cube : s_dummy;
@@ -925,8 +887,6 @@ static id<MTLTexture> tex_get(uint32_t va, uint32_t color, uint32_t w, uint32_t 
     for (f = 0; f < layers; f++)
         tex_fill(t, va + f * face, f);
     size = is_bc(fmt) ? tex_bytes(color, w, h, 0) : w * h * 4;
-    if (levels > 1)
-        size += size / 3;
     tex_account(t, size * layers);
     s_hz_tex_ns += hz_now() - upload_start;
     return t->tex;
@@ -941,15 +901,12 @@ static id<MTLRenderPipelineState> s_copy_pipe;          /* into BGRA8 */
 static id<MTLRenderPipelineState> s_clear_pipe[2][2];   /* [colour][depth attachment] */
 static id<MTLDepthStencilState>   s_clear_ds[2][2];     /* [depth][stencil] */
 static id<MTLSamplerState>        s_linear;
-/* present() sets it: the copy goes through the effects' gamma / FXAA variant;
- * dump_fxaa forces the FXAA one. Everything else copies plain. */
-static int s_copy_present, s_copy_force_fxaa;
+/* present() sets it: the copy goes through the effects' gamma / FXAA variant.
+ * Everything else copies plain. */
+static int s_copy_present;
 
 /* src's texels (0,0)-(sw,sh) into dst's rectangle (dx,dy,dw,dh) of slice.
  * clear: 0 keeps dst, 1 clears it to opaque black first, 2 to transparent. */
-static void draw_copy_uv(id<MTLTexture> src, uint32_t sw, uint32_t sh, id<MTLTexture> dst,
-                         double u0, double u1, double dx, double dy, double dw, double dh);
-
 static void draw_copy(id<MTLTexture> src, uint32_t sw, uint32_t sh, id<MTLTexture> dst, uint32_t slice,
                       int clear, double dx, double dy, double dw, double dh)
 {
@@ -968,40 +925,13 @@ static void draw_copy(id<MTLTexture> src, uint32_t sw, uint32_t sh, id<MTLTextur
     e = [s_cb renderCommandEncoderWithDescriptor:rp];
     if (src) {
         [e setRenderPipelineState:s_copy_pipe];
-        if (s_copy_present || s_copy_force_fxaa) nv2a_post_bind_copy(e, s_copy_force_fxaa);
+        if (s_copy_present) nv2a_post_bind_copy(e, 0);
         [e setViewport:vp];
         [e setVertexBytes:uv length:sizeof uv atIndex:0];
         [e setFragmentTexture:src atIndex:0];
         [e setFragmentSamplerState:s_linear atIndex:0];
         [e drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
     }
-    [e endEncoding];
-}
-
-/* The columns u0..u1 (0..1 of the picture) of src, over the whole of dst. */
-static void draw_copy_uv(id<MTLTexture> src, uint32_t sw, uint32_t sh, id<MTLTexture> dst,
-                         double u0, double u1, double dx, double dy, double dw, double dh)
-{
-    MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
-    id<MTLRenderCommandEncoder> e;
-    float fw = (float)sw / (float)src.width;
-    float uv[4] = { (float)u0 * fw, 0, (float)u1 * fw, (float)sh / (float)src.height };
-    MTLViewport vp = { dx, dy, dw, dh, 0.0, 1.0 };
-
-    end_pass();
-    end_blit();
-    rp.colorAttachments[0].texture = dst;
-    rp.colorAttachments[0].loadAction = MTLLoadActionClear;
-    rp.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 1);
-    rp.colorAttachments[0].storeAction = MTLStoreActionStore;
-    e = [s_cb renderCommandEncoderWithDescriptor:rp];
-    [e setRenderPipelineState:s_copy_pipe];
-    if (s_copy_present || s_copy_force_fxaa) nv2a_post_bind_copy(e, s_copy_force_fxaa);
-    [e setViewport:vp];
-    [e setVertexBytes:uv length:sizeof uv atIndex:0];
-    [e setFragmentTexture:src atIndex:0];
-    [e setFragmentSamplerState:s_linear atIndex:0];
-    [e drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
     [e endEncoding];
 }
 
@@ -1053,7 +983,7 @@ typedef struct {
     uint32_t va, w, h, face, size;
     __strong id<MTLTexture> tex;
     MtSurf  *src[6];
-    uint32_t gen[6], src_va[6];
+    uint32_t gen[6];
     uint32_t used;
 } MtCube;
 #define MTL_MAX_CUBE 4
@@ -1101,37 +1031,8 @@ static id<MTLTexture> cube_from_surfaces(uint32_t va, uint32_t w, uint32_t h, ui
                   0, 0, size, size);
         c->src[f] = sf;
         c->gen[f] = sf->gen;
-        c->src_va[f] = sf->va;
     }
     return c->tex;
-}
-
-/* A pass on s has just ended and the next one draws elsewhere: bring the cube faces copied from s up
- * to date now, while s is fresh in the GPU's caches, instead of at the next bind of the cube (that
- * bind then finds them current). RECOMP_MTL_CUBE_EARLY=0: only at the bind. */
-static void cube_refresh_from(MtSurf *s)
-{
-    static int on = -1;
-    int i;
-    uint32_t f;
-    if (on < 0) {
-        const char *e = getenv("RECOMP_MTL_CUBE_EARLY");
-        on = !(e && *e == '0');
-    }
-    if (!on || !s || !s->tex)
-        return;
-    for (i = 0; i < MTL_MAX_CUBE; i++) {
-        MtCube *c = &s_cube[i];
-        if (!c->tex)
-            continue;
-        for (f = 0; f < 6; f++) {
-            if (c->src[f] != s || c->src_va[f] != s->va || c->gen[f] == s->gen)
-                continue;
-            draw_copy(s->tex, to_stored(c->w, s->pw, s->w), to_stored(c->h, s->ph, s->h), c->tex, f, 0,
-                      0, 0, c->size, c->size);
-            c->gen[f] = s->gen;
-        }
-    }
 }
 
 /* Samplers: wrap u, wrap v, mag, min. */
@@ -1163,9 +1064,9 @@ static id<MTLSamplerState> sampler_get(uint32_t key)
     d.rAddressMode = MTLSamplerAddressModeRepeat;
     d.magFilter = (key & 0x10000) ? MTLSamplerMinMagFilterNearest : MTLSamplerMinMagFilterLinear;
     d.minFilter = (key & 0x20000) ? MTLSamplerMinMagFilterNearest : MTLSamplerMinMagFilterLinear;
-    nv2a_post_sampler_apply(d, key);                /* mip filter and anisotropy */
+    /* TODO(rewrite): facts-effects.md 15.7 (mip filter and anisotropy) */
     if (s_nsamplers == 64)
-        s_nsamplers = 0;                        /* never in practice: 4 x 4 x 4 keys */
+        s_nsamplers = 0;                        /* full: start over, samplers are rebuilt on demand */
     s_samplers[s_nsamplers].key = key;
     s_samplers[s_nsamplers].s = [s_dev newSamplerStateWithDescriptor:d];
     return s_samplers[s_nsamplers++].s;
@@ -1232,7 +1133,7 @@ static void bind_stage(const uint32_t *regs, int i, float scale[2], __strong id<
             if (any) {
                 *tex_out = cube_from_surfaces(va, w, h, face, faces);
             } else {
-                *tex_out = tex_get(va, color, w, h, 0, face, 1);
+                *tex_out = tex_get(va, color, w, h, 0, face);
             }
         }
     } else if (rt) {
@@ -1240,18 +1141,13 @@ static void bind_stage(const uint32_t *regs, int i, float scale[2], __strong id<
         *sampled = rt;
         rt_scale(w, h, rt->w, rt->h, rt->aa_sx, rt->aa_sy, scale);
     } else {
-        *tex_out = tex_get(va, color, w, h, pitch, 0, (format >> 16) & 0xF);
+        *tex_out = tex_get(va, color, w, h, pitch, 0);
     }
     addr = regs[base + 2];
     filter = regs[base + 5];
     key = (addr & 0xF0F);
     if (((filter >> 24) & 0xF) == 1) key |= 0x10000;
     if (((filter >> 16) & 0xFF) == 1) key |= 0x20000;
-    key |= nv2a_post_sampler_bits((filter >> 16) & 0xFF, rt != NULL,
-                                  *tex_out ? (uint32_t)(*tex_out).mipmapLevelCount : 0,
-                                  *tex_out ? (uint32_t)(*tex_out).width : 0, w, (key & 0x30000) != 0);
-    if (key & NV2A_POST_SMP_NOMIP)
-        s_nomip_draws++;
     if (!rt && *tex_out && (*tex_out).textureType == MTLTextureType2D) {
         s_stage_draws++;
         if ((*tex_out).mipmapLevelCount == 1 && (*tex_out).width >= 128) s_onelvl_draws++;
@@ -2986,7 +2882,7 @@ static void mtl_draw_raw_inner(const Nv2aRawBatch *b)
         vb.surf[1] = 2.0f / (float)s->h;
         vb.surf[2] = 1.0f / (float)zmax_of(r);
         vb.surf[3] = 0.5f - 0.5f * (float)s->w / (float)s->pw;      /* see nv2a_snap */
-        vb.snap_y = 0.5f - 0.5f * (float)s->h / (float)s->ph;
+        /* TODO(rewrite): facts-effects.md 15.9 (the y offset) */
         memcpy(vb.m, b->composite, sizeof vb.m);
         memcpy(vb.vpoff, b->vp_offset, sizeof vb.vpoff);
         vb.aa[0] = b->aa_sx > 0 ? b->aa_sx : 1.0f;
@@ -3260,25 +3156,6 @@ static void dump_bmp(const char *path, const uint8_t *bgra, uint32_t w, uint32_t
 /* RECOMP_GL_DUMP: read the surface back (waits for the GPU). */
 static void dump_surface(MtSurf *s, const char *path);
 
-/* RECOMP_GL_DUMP: the FXAA'd picture too, at the surface's size
- * (<prefix>NNNNN_fxaa.bmp), to compare the pass with the plain dump. */
-static void dump_fxaa(MtSurf *s, const char *path)
-{
-    static __strong id<MTLTexture> t;
-    MtSurf tmp;
-    if (!t || t.width != s->pw || t.height != s->ph)
-        t = make_texture(MTLTextureType2D, MTLPixelFormatBGRA8Unorm, s->pw, s->ph,
-                         MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget);
-    if (!t)
-        return;
-    s_copy_force_fxaa = 1;
-    draw_copy(s->tex, s->pw, s->ph, t, 0, 1, 0, 0, s->pw, s->ph);
-    s_copy_force_fxaa = 0;
-    tmp = *s;
-    tmp.tex = t;
-    dump_surface(&tmp, path);
-}
-
 static void dump_surface(MtSurf *s, const char *path)
 {
     id<MTLBuffer> buf = [s_dev newBufferWithLength:(NSUInteger)s->pw * s->ph * 4
@@ -3292,9 +3169,24 @@ static void dump_surface(MtSurf *s, const char *path)
     dump_bmp(path, (const uint8_t *)buf.contents, s->pw, s->ph);
 }
 
-/* FPS counter (owner 2026-11-09: Cmd+Option+F, off by default; the host flips
- * nv2a_mtl_fps_overlay). Top-left: frames in the last second, then the worst
- * frame of that second in ms, as 3x5 digits drawn with scissored clears. */
+/* RECOMP_GL_DUMP_SURF=<hex address>,...: each listed address that is a live surface is written as
+ * <stem>_<ADDRESS>.bmp. */
+__attribute__((unused)) static void dump_listed_surfaces(const char *stem)
+{
+    char path[320];
+    for (const char *e = getenv("RECOMP_GL_DUMP_SURF"); e && *e; ) {
+        uint32_t va = (uint32_t)strtoul(e, NULL, 16);
+        MtSurf *t = surf_find(va);
+        if (t && t->tex) {
+            snprintf(path, sizeof path, "%s_%08X.bmp", stem, va);
+            dump_surface(t, path);
+        }
+        e = strchr(e, ',');
+        if (e) e++;
+    }
+}
+
+/* 1: show the FPS counter (the host's Cmd+Option+F and the settings row flip it). */
 volatile int nv2a_mtl_fps_overlay;
 volatile int nv2a_mtl_blur_off = -1;     /* NFSU2_BLUR_OFF, or the overlay's Motion Blur row */
 /* The settings overlay (overlay/), drawn into the drawable after the frame. */
@@ -3315,18 +3207,15 @@ static void present(MtSurf *s)
     if (s && s_drew_any) {
         /* The logical aspect (16:9 for a widescreen title), letterboxed. */
         double lw = (double)s->w / s->aa_sx, lh = (double)s->h / s->aa_sy;
-        double ww = ds.width, wh = ds.height, scale, dw, dh, u0, u1;
+        double ww = ds.width, wh = ds.height, scale, dw, dh;
         if (xbox_video_widescreen() && lw < lh * 1.5)
             lw = lh * 16.0 / 9.0;
-        if (nv2a_post_crop(ww, wh, lw, lh, s->w, s->aa_sx, &u0, &u1)) {
-            draw_copy_uv(s->tex, s->pw, s->ph, drawable.texture, u0, u1, 0, 0, ww, wh);
-        } else {
-            scale = ww / lw < wh / lh ? ww / lw : wh / lh;
-            dw = (double)(int)(lw * scale); dh = (double)(int)(lh * scale);
-            if (xbox_apple_screen_fill()) { dw = ww; dh = wh; }
-            draw_copy(s->tex, s->pw, s->ph, drawable.texture, 0, 1,
-                      (double)(((int)ww - (int)dw) / 2), (double)(((int)wh - (int)dh) / 2), dw, dh);
-        }
+        /* TODO(rewrite): facts-effects.md 15.2 (the Fill crop copy); until then the picture is letterboxed */
+        scale = ww / lw < wh / lh ? ww / lw : wh / lh;
+        dw = (double)(int)(lw * scale); dh = (double)(int)(lh * scale);
+        if (xbox_apple_screen_fill()) { dw = ww; dh = wh; }
+        draw_copy(s->tex, s->pw, s->ph, drawable.texture, 0, 1,
+                  (double)(((int)ww - (int)dw) / 2), (double)(((int)wh - (int)dh) / 2), dw, dh);
     } else {
         draw_copy(nil, 0, 0, drawable.texture, 0, 1, 0, 0, ds.width, ds.height);
     }
@@ -3467,46 +3356,14 @@ static void mtl_flip_inner(void)
         if (nv2a_post_scale_flip(s_scale, s_layer ? s_layer.drawableSize.height : 0.0, &k))
             rescale_surfaces(k);
     }
-    {   /* RECOMP_GL_DUMP_AT=<secs>,<count>: <count> consecutive frames from <secs> after the
-         * first flip (static-scene diffs: two frames of a still scene must match). */
-        static double at = -2, t0;
-        static int left;
-        if (at == -2) {
-            const char *e = getenv("RECOMP_GL_DUMP_AT");
-            at = e ? atof(e) : -1;
-            left = (e && strchr(e, ',')) ? atoi(strchr(e, ',') + 1) : 8;
-            t0 = CACurrentMediaTime();
-        }
-        if (at >= 0 && left > 0 && CACurrentMediaTime() - t0 >= at) {
-            if (s && s_drew_any) {
-                char path[320];
-                snprintf(path, sizeof path, "%sat%05u.bmp", dump_prefix[0] ? dump_prefix : "f", s_frame);
-                dump_surface(s, path);
-                for (const char *e = getenv("RECOMP_GL_DUMP_SURF"); e && *e; ) {   /* hppoa: the targets too */
-                    uint32_t va = (uint32_t)strtoul(e, NULL, 16);
-                    MtSurf *t = surf_find(va);
-                    if (t && t->tex) {
-                        snprintf(path, sizeof path, "%sat%05u_%08X.bmp", dump_prefix[0] ? dump_prefix : "f", s_frame, va);
-                        dump_surface(t, path);
-                    }
-                    e = strchr(e, ',');
-                    if (e) e++;
-                }
-                nv2a_ft_dump_written();
-                left--;
-            }
-        }
-    }
+    /* TODO(rewrite): facts-effects.md 15.4 (RECOMP_GL_DUMP_AT); dump_listed_surfaces() is the kept part */
     if (s && s_drew_any && dump_every && ((s_frame % (uint32_t)dump_every) == 0
                                           || (s_inst_alt && s_frame % (uint32_t)dump_every == 1))) {
         char path[320];
         snprintf(path, sizeof path, "%s%05u.bmp", dump_prefix, s_frame);
         dump_surface(s, path);
         nv2a_ft_dump_written();
-        if (nv2a_post_fxaa_on()) {
-            snprintf(path, sizeof path, "%s%05u_fxaa.bmp", dump_prefix, s_frame);
-            dump_fxaa(s, path);
-        }
+        /* TODO(rewrite): facts-effects.md 15.3 (the _fxaa dump) */
     }
     VT("flip %u: surface %08X drew %d\n", s_frame, s ? s->va : 0, s_drew_any);
     if (!s_headless)
@@ -3526,8 +3383,7 @@ static void mtl_flip_inner(void)
         /* The frame slot (its ring) is free once the buffer is done with it. */
         dispatch_semaphore_t sem = s_inflight;
         [cb addCompletedHandler:^(id<MTLCommandBuffer> b) {
-            if (b.status == MTLCommandBufferStatusError)
-                fprintf(stderr, "  [MTL] command buffer failed: %s\n", b.error.localizedDescription.UTF8String);
+            (void)b;
             dispatch_semaphore_signal(sem);
         }];
     }

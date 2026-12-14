@@ -177,8 +177,6 @@ typedef struct {
  * back end gets it and may change it. attrs is rb->attrs, writable; an
  * attribute moved from attr_direct to attrs[] must have its bit cleared. */
 extern void (*nv2a_raw_batch_hook)(Nv2aRawBatch *rb, float *attrs);
-/* Inside the hook: the batch's screen x range in real pixels (0: none). */
-int nv2a_pb_batch_screen_box(float *box, uint32_t *flips);
 
 /* Register (or, with NULL, remove) the back end. Call before the title starts
  * submitting work; the executor must also be enabled (RECOMP_PB_EXEC). */

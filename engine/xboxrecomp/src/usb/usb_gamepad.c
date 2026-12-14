@@ -471,9 +471,6 @@ int usb_gamepad_connected(int dev)
 /* Called with every report's digital buttons (byte 2) before it goes out,
  * for a title to take a button for itself (NFSU1's R3 next song). */
 void (*usb_gamepad_report_hook)(int dev, uint8_t *digital);
-/* Pad 1's analog A (0..255) in the last report: the Mac's hold-A movie skip
- * (NFSU2 recomp_manual.c) reads it, so pad scripts drive it too. */
-volatile uint8_t usb_gamepad_a_level;
 
 int usb_gamepad_report(int dev, uint8_t *out, int max)
 {
@@ -529,7 +526,6 @@ int usb_gamepad_report(int dev, uint8_t *out, int max)
         pad_script(dev, &out[2], &out[4]);
         if (usb_gamepad_report_hook)
             usb_gamepad_report_hook(dev, &out[2]);
-        if (!dev) usb_gamepad_a_level = out[4];
         return 20;
     }
 
@@ -549,7 +545,6 @@ int usb_gamepad_report(int dev, uint8_t *out, int max)
     pad_script(dev, &out[2], &out[4]);
     if (usb_gamepad_report_hook)
         usb_gamepad_report_hook(dev, &out[2]);
-    if (!dev) usb_gamepad_a_level = out[4];
     return 20;
 }
 

@@ -64,14 +64,6 @@ double nv2a_post_scale_start(double drawable_h, uint32_t max_dim);
 /* At every flip: 1 and *new_scale when the surfaces must be rebuilt. */
 int nv2a_post_scale_flip(double cur, double drawable_h, double *new_scale);
 
-/* ---- textures ---- */
-uint32_t nv2a_post_mip_levels(uint32_t title_levels, uint32_t w, uint32_t h, int is_2d_tiled);
-#define NV2A_POST_SMP_NOMIP 0x40000u            /* sampler key bits owned by the effects */
-#define NV2A_POST_SMP_ANISO_SHIFT 20
-uint32_t nv2a_post_sampler_bits(uint32_t min_filter_field, int is_render_target, uint32_t tex_levels,
-                                uint32_t tex_w, uint32_t title_w, int nearest);
-void nv2a_post_sampler_apply(MTLSamplerDescriptor *d, uint32_t key);
-
 /* ---- pacing: 0 free, 1 display sync, 2 display sync + minimum hold ---- */
 int nv2a_post_pace_mode(void);
 double nv2a_post_pace_hold(void);

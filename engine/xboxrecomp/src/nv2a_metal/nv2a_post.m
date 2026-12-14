@@ -666,79 +666,10 @@ void nv2a_post_flip(const NvPostSurf *presented)
  * FPS counter
  * ====================================================================== */
 
-static void solid_rect(id<MTLRenderCommandEncoder> e, float x, float y, float w, float h, const float col[4])
-{
-    float r[4] = {x, y, w, h};
-    [e setVertexBytes:r length:sizeof r atIndex:0];
-    [e setFragmentBytes:col length:16 atIndex:0];
-    [e drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
-}
-
 void nv2a_post_fps_counter(id<MTLCommandBuffer> cb, id<MTLTexture> dst)
 {
-    static const uint8_t font[10][5] = {
-        {7,5,5,5,7}, {2,6,2,2,7}, {7,1,7,4,7}, {7,1,7,1,7}, {5,5,7,1,1},
-        {7,4,7,1,7}, {7,4,7,5,7}, {7,1,1,1,1}, {7,5,7,5,7}, {7,5,7,1,7} };
-    static double last_t, win_start, worst;
-    static uint32_t frames, shown_fps, shown_worst;
-    static int env_done;
-    double now = CACurrentMediaTime();
-
-    if (!env_done) {
-        const char *e = getenv("NFSU2_FPS_COUNTER");
-        env_done = 1;
-        if (e && e[0] == '1') nv2a_mtl_fps_overlay = 1;
-    }
-    if (last_t > 0.0 && (now - last_t) * 1000.0 > worst)
-        worst = (now - last_t) * 1000.0;
-    last_t = now;
-    frames++;
-    if (win_start <= 0.0) win_start = now;
-    if (now - win_start >= 1.0) {
-        shown_fps = (uint32_t)lround(frames / (now - win_start));
-        shown_worst = (uint32_t)lround(worst);
-        frames = 0; worst = 0.0; win_start = now;
-    }
-    if (!nv2a_mtl_fps_overlay || !s_pipe.solid)
-        return;
-
-    s_host.end_pass();
-    s_host.end_blit();
-    {
-        MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
-        id<MTLRenderCommandEncoder> e;
-        float vp[2] = {(float)dst.width, (float)dst.height};
-        float c = fmaxf(2.0f, floorf(vp[1] / 120.0f));
-        float ox = 0.03f * vp[1], oy = 0.03f * vp[1];
-        float bg[4] = {0, 0, 0, 0.6f};
-        float white[4] = {1, 1, 1, 1};
-        float fcol[4] = {0.2f, 1.0f, 0.3f, 1.0f};
-        uint32_t vals[2];
-        rp.colorAttachments[0].texture = dst;
-        rp.colorAttachments[0].loadAction = MTLLoadActionLoad;
-        rp.colorAttachments[0].storeAction = MTLStoreActionStore;
-        e = [cb renderCommandEncoderWithDescriptor:rp];
-        [e setRenderPipelineState:s_pipe.solid];
-        [e setVertexBytes:vp length:sizeof vp atIndex:1];
-        solid_rect(e, ox - c, oy - c, 15 * c, 15 * c, bg);
-        if (shown_fps < 58) { fcol[0] = 1.0f; fcol[1] = 0.8f; fcol[2] = 0.2f; }
-        if (shown_fps < 45) { fcol[0] = 1.0f; fcol[1] = 0.25f; fcol[2] = 0.2f; }
-        vals[0] = shown_fps > 999 ? 999 : shown_fps;
-        vals[1] = shown_worst > 999 ? 999 : shown_worst;
-        for (int row = 0; row < 2; row++) {
-            char txt[8];
-            int n = snprintf(txt, sizeof txt, "%u", vals[row]);
-            for (int i = 0; i < n; i++) {
-                const uint8_t *gl = font[txt[i] - '0'];
-                for (int y = 0; y < 5; y++)
-                    for (int x = 0; x < 3; x++)
-                        if (gl[y] & (4 >> x))
-                            solid_rect(e, ox + (4 * i + x) * c, oy + (7 * row + y) * c, c, c,
-                                       row ? white : fcol);
-            }
-        }
-        [e endEncoding];
-    }
+    /* TODO(rewrite): facts-effects.md section 8 and 15.10 (measure every present, draw the digits) */
+    (void)cb; (void)dst;
 }
 
 /* ======================================================================
@@ -862,63 +793,8 @@ int nv2a_post_scale_flip(double cur, double drawable_h, double *new_scale)
 }
 
 /* ======================================================================
- * Mip levels and sampler policy
- * ====================================================================== */
-
-uint32_t nv2a_post_mip_levels(uint32_t title_levels, uint32_t w, uint32_t h, int is_2d_tiled)
-{
-    static int on = -1;
-    uint32_t most = 1;
-    if (on < 0) {
-        const char *e = getenv("RECOMP_VK_MIPS");
-        on = !(e && *e == '0');
-    }
-    if (!on || !is_2d_tiled || title_levels < 1)
-        return 1;
-    for (uint32_t m = w > h ? w : h; m > 1; m >>= 1)
-        most++;
-    return title_levels > most ? most : title_levels;
-}
-
-/* Extra sampler key bits for a texture stage. nearest = the title asked for a
- * nearest min or mag filter. A title that asks for no mip mode (min filter
- * field <= 2) samples level 0 of a cached texture. Anisotropy only where the
- * sampler really reads mips: more than one level, mip filtering on, and no
- * nearest filter. */
-uint32_t nv2a_post_sampler_bits(uint32_t min_filter_field, int is_render_target, uint32_t tex_levels,
-                                uint32_t tex_w, uint32_t title_w, int nearest)
-{
-    static int nomip_rule = -1;
-    uint32_t bits = 0;
-    int mipped = tex_levels > 1;
-    if (nomip_rule < 0) {
-        const char *e = getenv("NFSU2_TITLE_NOMIP");
-        nomip_rule = !(e && *e == '0');
-    }
-    if (nomip_rule && min_filter_field <= 2 && !is_render_target && mipped && tex_w <= title_w)
-        bits |= NV2A_POST_SMP_NOMIP;
-    if (!nearest && !is_render_target && mipped && !(bits & NV2A_POST_SMP_NOMIP)) {
-        int an = nv2a_vk_aniso > 16 ? 16 : nv2a_vk_aniso;
-        if (an > 1)
-            bits |= (uint32_t)an << NV2A_POST_SMP_ANISO_SHIFT;
-    }
-    return bits;
-}
-
-void nv2a_post_sampler_apply(MTLSamplerDescriptor *d, uint32_t key)
-{
-    d.mipFilter = (key & NV2A_POST_SMP_NOMIP) ? MTLSamplerMipFilterNotMipmapped : MTLSamplerMipFilterLinear;
-    if ((key >> NV2A_POST_SMP_ANISO_SHIFT) & 0x1F)
-        d.maxAnisotropy = (key >> NV2A_POST_SMP_ANISO_SHIFT) & 0x1F;
-}
-
-/* ======================================================================
  * Present pacing
  * ====================================================================== */
-
-static pthread_mutex_t s_pace_lock = PTHREAD_MUTEX_INITIALIZER;
-static double s_err_sum, s_err_max;
-static uint32_t s_err_n;
 
 /* NFSU2_PRESENT: free = 0 (no display sync), sync = 1, anything else = 2
  * (display sync, each drawable shown for at least one display frame). */
@@ -976,20 +852,12 @@ void nv2a_post_pace_shown(double presented_time)
     nudge = nudge < -250 ? -250 : nudge > 250 ? 250 : nudge;
     if (nudge)
         xbox_vblank_nudge(nudge);
-    pthread_mutex_lock(&s_pace_lock);
-    s_err_sum += (double)llabs(err);
-    if (llabs(err) > s_err_max)
-        s_err_max = (double)llabs(err);
-    s_err_n++;
-    pthread_mutex_unlock(&s_pace_lock);
+    /* TODO(rewrite): facts-effects.md 15.10: record |err| for nv2a_post_pace_error_take */
 }
 
 void nv2a_post_pace_error_take(double *mean_ms, double *max_ms)
 {
-    pthread_mutex_lock(&s_pace_lock);
-    *mean_ms = s_err_n ? s_err_sum / s_err_n / 1000.0 : 0.0;
-    *max_ms = s_err_max / 1000.0;
-    s_err_sum = s_err_max = 0.0;
-    s_err_n = 0;
-    pthread_mutex_unlock(&s_pace_lock);
+    /* TODO(rewrite): facts-effects.md 15.10 */
+    *mean_ms = 0.0;
+    *max_ms = 0.0;
 }

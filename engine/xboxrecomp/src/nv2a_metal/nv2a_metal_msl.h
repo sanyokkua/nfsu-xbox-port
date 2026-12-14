@@ -27,9 +27,8 @@ typedef struct {
     float   vpoff[4];           /* fixed-function viewport offset */
     float   aa[2];              /* logical -> real pixels */
     int32_t xform;              /* 1 fixed-function, 0 pre-transformed */
-    float   snap_y;             /* nv2a_snap's offset for y; surf[3] is x's */
     int32_t zv;                 /* 1: clamp z to [0, w] per vertex (RECOMP_MTL_ZCLAMP_PIXEL=0) */
-    int32_t pad_[3];
+    int32_t pad_[4];
 } Nv2aMslVs;
 
 typedef struct {
