@@ -1651,7 +1651,7 @@ static void draw_raw(const Nv2aRawBatch *b)
         uint8_t *dirty = nv2a_pb_reg_dirty();      /* instancing is off: keep the executor's marks cleared */
         memset(dirty, 0, 0x2000 / 64);
     }
-    if (!mu_prim_plan(b->prim, b->index_count, &mprim, &nidx))
+    if (!b->vertex_count || !mu_prim_plan(b->prim, b->index_count, &mprim, &nidx))
         return;
     cls = mu_prim_class(b->prim);
     si = surf_target(&b->surface, b->color_va);
