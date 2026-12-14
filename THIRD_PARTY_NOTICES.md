@@ -12,7 +12,7 @@ NFS Underground for Mac (GPL-3.0-or-later, `LICENSE`) is built on the work below
 | [NFSU2Deadware](https://github.com/LeoDeadware/NFSU2Deadware) by LeoDeadware | the Mac engine patches (render scale, Metal effects, mip chains, pacing) | `engine/` (via the NFS Underground 2 port, `docs/upstream-patches/0007`) | MIT |
 | [reUndr-ps5](https://github.com/bystritskiy/reUndr-ps5) by bystritskiy | the disc check by section digests (the reference values) | `mac/xbe_check.py` (written for this port) | MIT |
 | [Dear ImGui](https://github.com/ocornut/imgui) 1.92.9 by Omar Cornut | the settings overlay's drawing, Metal backend | `overlay/third_party/imgui` | MIT |
-| [nfsu1-android](https://github.com/cherepavel/nfsu1-android) by cherepavel | the idea of moving the race HUD to the 16:9 screen edges (thanks only: no code of theirs is used) | none | idea only |
+| [nfsu1-android](https://github.com/cherepavel/nfsu1-android) by cherepavel | ideas behind the timer watchdog, R3 next song, the flip-retire read under the interrupt locks, the KeSetTimer race fix and the 16:9 race HUD (our hooks are written from scratch; the interrupt-hold, KeSetTimer and PulseEvent fixes in `engine/xboxrecomp` came via nfsu1-sw) | `engine/src/nfsu1_hooks.c`, `nfsu1_host.c`, `engine/xboxrecomp/src/kernel` | GPL-3.0-or-later (as stated in their README) |
 | [Roboto](https://fonts.google.com/specimen/Roboto) Medium | the settings overlay's font, compiled in | `overlay/fonts` | Apache-2.0 |
 | [Capstone](https://github.com/capstone-engine/capstone) | the x86 disassembler the lifter uses | the kit's `py/capstone` | BSD-3-Clause |
 | [SDL3](https://github.com/libsdl-org/SDL) 3.4.16 | window, input, gamepads, sound | `libSDL3.dylib` | Zlib |

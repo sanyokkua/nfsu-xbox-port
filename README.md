@@ -234,7 +234,7 @@ To everyone whose work this is built on:
 | Project | Author | What it gives this port | License |
 |---|---|---|---|
 | [nfsu1-sw](https://github.com/antoxa2584x/nfsu1-sw) | antoxa2584x (Anton Artemov) | how the game is translated, and the lifter and runtime fixes (the hooks and seed notes are rewritten and ours) | no license file; used here with credit, under this project's GPL-3.0-or-later |
-| [nfsu1-android](https://github.com/cherepavel/nfsu1-android) | cherepavel | thanks for the idea of a 16:9 racing HUD at the screen edges (no code used) | |
+| [nfsu1-android](https://github.com/cherepavel/nfsu1-android) | cherepavel | ideas: the timer watchdog, R3 = next song, the flip-retire read under the interrupt locks, the KeSetTimer race fix, the 16:9 racing HUD (our hooks are our own code; some runtime fixes in `engine/xboxrecomp` came from it via nfsu1-sw) | GPL-3.0-or-later (their README) |
 | [nfsu2-ios](https://github.com/myUdav4iik/nfsu2-ios) | myUdav4iik | the Apple host and the Metal renderer | no license file; as above |
 | [xboxrecomp](https://github.com/sp00nznet/xboxrecomp) | sp00nz | the Xbox translator and runtime | MIT |
 | [xemu](https://github.com/xemu-project/xemu) | xemu team | the audio chip and graphics parts in xboxrecomp | LGPL-2.1-or-later |

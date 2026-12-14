@@ -199,6 +199,26 @@ From `hpcos-xbox-port` `58773a1`, `33a2b93` and the stub check of `6ce58e0`.
     Route A/B (160 s Quick Race, all five off vs on): static scenery identical, no new artifact; timing differs by
     wall-clock pad script only.
 
+## 3f. Game facts kept from the removed upstream notes (2026-12-14)
+
+The upstream agent notes (`engine/docs/NFSU1_SW_AGENT_NOTES.md`) were deleted: they were upstream prose. What the port still needs
+from them, as facts:
+
+- **XDK build.** This game's XDK (5558) has the same D3D, DirectSound and CRT code as NFSU2's (5849) apart from relocations, but its game
+  code differs, so NFSU2's game-side patches do not carry over. D3D/audio functions the hooks wrap here: fence wait `0x1D0340`
+  (device pointer `0x1DE9E8`), vblank handler `0x1D9BB0`, PGRAPH handler `0x1DA120`, flip queue `0x1D9EB0`, DSP command post `0x1E4CA1`,
+  AC'97 channel reset `0x1EA5B2`, DirectSound lock `0x1E28B0`, CRT memmove `0x1B3640`.
+- **Missed functions** the runtime needed as seeds: `0x781F0` (without it the car load crashed), `0x1EBC9C`, `0x1EC4DA`, `0x1F0717`,
+  `0x1EFCB2` (USB/XPP). `config/seed_functions.json` holds them.
+- **Lifter fixes, both in `engine/xboxrecomp/tools/disasm/functions.py`:** a conditional-jump target is never taken as the start of a gap
+  function (an Options handler lost its epilogue, so the EA Trax select left `esi` wrong); and immediates read inside D3D are not function
+  references (D3D writes pushbuffer words as immediates, which split a function and lost its switch bounds). `-DRECOMP_ABI_CHECK` finds
+  this class of bug quickly (`[ABI] sub_X ...`).
+- **Race teardown node** (`0x11BC20`): once a model-binding node held the allocator's `0xAA` fill as its link and the unlink wrote through
+  it. The hook clears such a node and logs `[node]`.
+- Without the D3D wrappers the boot stalls in the vblank handler at `0x1D9C2D` (`in al, dx`).
+- Movies are EA `.mad` files; the lifted decoder plays them.
+
 ## 4. A self-contained repository and the installer
 
 As for NFSU2: the patched tree is `engine/` (`git archive`), the patches are kept in `docs/upstream-patches/` as the record

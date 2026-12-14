@@ -21,8 +21,8 @@ changes to `engine/` are in this repository's git history.
   folder), with NFSU1's options table and Options > Camera rows on Metal. Without `third_party/` (Dear ImGui 1.92.9
   and Roboto Medium, copied unchanged from the NFS Underground 2 port's `engine/third_party`).
 
-Hooks: the hand-written game files of nfsu1-sw (`recomp_manual.c`, `main.c`, `nfsu1_extras.c`) and the seed notes were removed and rewritten from a fact sheet on 2026-12-14 (`engine/src/nfsu1_hooks.c`, `nfsu1_main.c`, `nfsu1_options_game.c`, `nfsu1_host.c`, MIT). The patches above still contain the old files and are the record of the history, not a source for the new code. The 16:9 racing HUD idea came from cherepavel's nfsu1-android (thanks, no code).
+Hooks: the hand-written game files of nfsu1-sw (`recomp_manual.c`, `main.c`, `nfsu1_extras.c`) and the seed notes were removed and rewritten from a fact sheet on 2026-12-14 (`engine/src/nfsu1_hooks.c`, `nfsu1_main.c`, `nfsu1_options_game.c`, `nfsu1_host.c`, MIT). The patches above still contain the old files and are the record of the history, not a source for the new code. The ideas of the timer watchdog, R3 next song, the flip-retire read under the interrupt locks, the KeSetTimer race fix and the 16:9 racing HUD came from cherepavel's nfsu1-android (see NOTICE).
 
-The upstream agent notes (`CLAUDE.md` of nfsu1-sw) are in `engine/docs/NFSU1_SW_AGENT_NOTES.md`.
+The upstream agent notes (`CLAUDE.md` of nfsu1-sw) were deleted on 2026-12-14; the facts still needed are in `docs/PORTING.md` section 3f.
 
 The Switch-only code of nfsu1-sw (libnx glue, SaltyNX, the loading screen, the pad reader, the NRO build, and the `__SWITCH__` blocks of the runtime) was removed on 2026-12-14; the patches above still show it.
