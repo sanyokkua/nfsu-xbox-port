@@ -302,28 +302,34 @@ shot), Exit Game -> confirm -> `[apple] quit (Exit Game)` with exit 0, `tools/sm
 ## Own picture effects (2026-12-14)
 
 The Metal picture effects and renderer parts that came with patch 0007 from NFSU2Deadware (MIT) were removed and written
-again, clean-room, from a behaviour description only (formulas, constants, value ranges, env names, log formats, order of
-passes) and the public FXAA 3.11 description; the old code was not read. Code (MIT, ours):
+again from a behaviour description (formulas, constants, value ranges, env names, log formats, order of passes) and the public
+FXAA 3.11 description. The first writer saw the marked borrowed blocks while compiling the tree, and an independent review
+(2026-12-14) found borrowed code still in the result. Those blocks are now excised (stubs, see below) and are being rewritten from
+fact sheets by a writer who has not seen them. Code (MIT, ours) so far:
 
 - `engine/xboxrecomp/src/nv2a_metal/nv2a_post.m` (+ `nv2a_post.h`): gamma Original/Modern/Warm, FXAA 3.11 quality path,
   bloom (bright pass, 4-pass 9-tap blur), ambient occlusion (12-sample spiral, depth-aware 4x4 blur) with the scene detection
   (150/60-draw hysteresis) and the 20-frame fade-in, composite, render scale (Options/env/native), square pixels, per-surface
-  scale (offscreen scale, 320x240 blur ring), the 16:10 crop, the present modes and the vblank phase lock. The FPS counter,
-  the mip-level and sampler policy and the "effects off on a shader failure" path were kept.
+  scale (offscreen scale, 320x240 blur ring), the 16:10 crop decision, the present modes and the vblank phase lock, and the
+  "effects off on a shader failure" path.
 - `nv2a_frametime.c`: the `[ftime]` / `[present]` histograms (0.1 ms bins).
-- `nv2a_metal.m`: polygon offset (`RECOMP_MTL_ZBIAS`), invariant positions (`RECOMP_MTL_INVARIANT`), early cube-face refresh
-  (`RECOMP_MTL_CUBE_EARLY`), DXT mip chains (each title level uploaded from guest memory).
+- `nv2a_metal.m`: polygon offset (`RECOMP_MTL_ZBIAS`, `RECOMP_MTL_ZSLOPE`), invariant positions (`RECOMP_MTL_INVARIANT`).
 - `nv2a_metal_msl.c`: the per-axis vertex grid snap (1/16 pixel, pull to a stored pixel edge only for vertices on the 1/32 grid).
 - `kernel_bridge.c`: vblank period (16667 us; 16683 with `NFSU2_PRESENT=free`; halved by `RECOMP_VBLANK_HZ=120`;
   `RECOMP_VBLANK_US` 4000..40000) and the exact final sleep (1500 us margin).
+
+Off until rewritten (stubs, `TODO(rewrite)` in the code, facts in the fact sheet's section 15): the early cube-face refresh
+(`RECOMP_MTL_CUBE_EARLY`; the bind-time copy still keeps the reflections right), mip chains (textures have one level, DXT only
+level 0) and anisotropic filtering, the Fill crop copy (Fill shows the letterboxed picture), the FPS counter, the `_fxaa` dump,
+`RECOMP_GL_DUMP_AT`, `RECOMP_SURF_LOG`, the phase-error figures of the `[present]` line (0.00) and the y offset of the vertex grid
+snap (it uses the x offset).
 
 Switches: every effect is off on its own (`NFSU2_GAMMA=original`, `nv2a_vk_fxaa` 0 or `RECOMP_VK_FXAA=0`, Effects Off =
 `NFSU2_BLOOM=0 NFSU2_AO=0`). With all three off the present is the plain copy, and no effect pass, copy or work texture is
 made. All effect pipelines are built at renderer start.
 
 Changes on purpose: a post shader or pipeline that fails to compile turns the effects off (`[MTL] post shaders: ...`,
-`[MTL] post pipeline <name>: ...`) instead of stopping the renderer. Anisotropy only where the sampler reads mips (not on
-"title no-mip" textures).
+`[MTL] post pipeline <name>: ...`) instead of stopping the renderer. (Mip chains and anisotropy are off until rewritten.)
 
 Evidence (2026-12-14, M1 Pro, 3456x2234 window, 400 %, baseline binary `baseline2`). Moving frames differ between any two runs
 (the game paces on real time), so only static frames, logs and the offline harness are compared.
@@ -335,7 +341,7 @@ Evidence (2026-12-14, M1 Pro, 3456x2234 window, 400 %, baseline binary `baseline
 | Static in-game frames | route (scripted Quick Race, 95 s), new vs baseline run 1 (baseline r1 = r2 for these frames) | f00900 and f00900_fxaa identical in 2 of 2 runs; f01200 identical and f01200_fxaa max 1 LSB (2 channels) in run 2; run 1 reached the title prompt earlier (boot timing), as baseline r2 does at f00300/f00600 |
 | Scene detection | `[post] scene effects ran in N of the last 600 frames` | new 0/0/440/216/420/600/600/600, baseline 0/0/434/224/403/600/600/600 (run-to-run spread of the same size) |
 | Render scale, square pixels, offscreen scale, blur ring | `RECOMP_SURF_LOG=1` lists, 50 s route, new vs baseline: default (4x, square on), `NFSU2_SQUARE=0`, `RECOMP_GL_SCALE=2`, `NFSU2_OFFSCREEN_SCALE=0.5`, `NFSU2_BLUR_SCALE=1.5` | identical lists (13 surfaces each, e.g. 640x480 -> 3413x1920 / 2560x1920 / 1707x960, 320x240 -> 853x480 / 640x360, 128x128 -> 171x128 / 85x64); harness size table passes |
-| 16:10 crop, FPS counter | `NFSU2_SCREEN=crop NFSU2_FPS_COUNTER=1`, overlay drawable shots in a race | both: sides cut, full height, counter top left with the same layout and colours |
+| 16:10 crop, FPS counter | `NFSU2_SCREEN=crop NFSU2_FPS_COUNTER=1`, overlay drawable shots in a race | measured before the excision, both worked; both are off until rewritten |
 | Log lines | smoke and route logs | `[post] gamma ...`, `rendering at 4x (Options -> Video), surfaces up to 16384`, `invariant positions on`, `[metal] drawable 3456x2234 (1.547)` as in the baseline |
 | Gates | `tools/build_release.sh`, CTest (8/8), `tools/smoke.sh` | pass |
 | Pacing, `[ftime]` p99, flip rate, dumps in 95 s | deferred: timing runs on a quiet machine, per ladder stage | **not yet measured** |
@@ -345,4 +351,4 @@ distance textures in a moving frame, `RECOMP_VBLANK_HZ=120`, the phase lock's ef
 baseline (harness uses synthetic depth).
 
 Still from NFSU2Deadware's patches (credit kept): the diagnostics (`RECOMP_DRAW_STATS`, `RECOMP_PASS_TRACE`, `NFSU2_TEXFLIP`),
-the motion-blur skip (dead in NFSU1), the batch screen box (no caller) and the after-vblank DPC hook (weak no-op).
+the motion-blur skip (dead in NFSU1) and the after-vblank DPC hook (weak no-op). The batch screen box (no caller) was deleted.

@@ -30,8 +30,12 @@ The Switch-only code of nfsu1-sw (libnx glue, SaltyNX, the loading screen, the p
 History: the Metal picture effects and renderer parts that `0007` carried from NFSU2Deadware (gamma, bloom, ambient
 occlusion, FXAA, render scale and square pixels, the DXT mip upload, the 16:10 crop, present pacing with the fine timer wait and
 the phase lock, the vblank period, the vertex coverage snap, the polygon offset, the early cube-face refresh, the invariant
-positions and the frame-time metric) were removed and written again, clean-room, from a description of their behaviour
-(`nv2a_post.m`, `nv2a_frametime.c`, parts of `nv2a_metal.m`, `nv2a_metal_msl.c` and `kernel_bridge.c`; MIT, our own). The
+positions and the frame-time metric) were removed and written again from a description of their behaviour (`nv2a_post.m`,
+`nv2a_frametime.c`, parts of `nv2a_metal.m`, `nv2a_metal_msl.c` and `kernel_bridge.c`; MIT, our own). The first writer saw the
+marked borrowed blocks while compiling the tree; an independent review found some of them still present. Those blocks are now
+excised, and the parts that came out (early cube-face refresh, DXT mip chains and the mip/sampler policy, the crop copy, the FPS
+counter, some dump and log helpers) are being rewritten from fact sheets by a writer who has not seen them; until then they are
+stubs and the features are off. The
 texture replacement hook and the opt-in depth/upload/lazy-depth switches were dropped. The hunks of `0007` for those parts no
 longer match the code and are kept only as history. Still from NFSU2Deadware's patches: the diagnostics (`RECOMP_DRAW_STATS`
-pass statistics, `RECOMP_PASS_TRACE`, `NFSU2_TEXFLIP`), the motion-blur skip, the batch screen box and the after-vblank DPC hook.
+pass statistics, `RECOMP_PASS_TRACE`, `NFSU2_TEXFLIP`), the motion-blur skip and the after-vblank DPC hook.

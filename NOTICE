@@ -10,8 +10,8 @@ recompilation of the game and its runtime, and on the Apple host and Metal rende
 docs/upstream-patches/ applied, and this project's later changes are in its git history. Anyone reusing this project's code: keep
 this credit, and the links to their projects, with it.
 
-Small parts of the renderer (diagnostics: pass statistics, pass trace, NFSU2_TEXFLIP; the motion-blur skip, the batch
-screen box and the after-vblank DPC hook) come from NFSU2Deadware by LeoDeadware
+Small parts of the renderer (diagnostics: pass statistics, pass trace, NFSU2_TEXFLIP; the motion-blur skip and the
+after-vblank DPC hook) come from NFSU2Deadware by LeoDeadware
 (https://github.com/LeoDeadware/NFSU2Deadware, MIT, LICENSES/MIT-NFSU2Deadware.txt), by way of the NFS Underground 2 port
 (https://github.com/sanyokkua/nfsu2-xbox-port). The installer, the kit builder and the build, copy and icon scripts are this project's own code (MIT).
 xboxrecomp by sp00nz is MIT (LICENSES/MIT-xboxrecomp.txt); its APU and NV2A parts from xemu are LGPL-2.1-or-later
