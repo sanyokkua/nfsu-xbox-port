@@ -85,7 +85,7 @@ int ios_import_game(const char *game_dir);            /* src/ios/ios_import.m */
 void ios_verify_game(const char *game_dir);
 #endif
 
-int nfsu2_game_main(void);              /* main.c */
+int nfsu2_game_main(void);              /* nfsu1_main.c */
 #if !TARGET_OS_IPHONE
 #endif
 void apple_perf_start(void);            /* apple_perf.m: [perf] lines */
@@ -124,7 +124,7 @@ static int           s_rc = 1;
 static Uint32        s_done_event;
 static int           s_metal;            /* NFSU2_RENDERER=metal */
 
-/* src/main.c: which renderer to install. */
+/* nfsu1_main.c: which renderer to install. */
 int nfsu2_apple_metal(void)
 {
     return s_metal;
@@ -187,7 +187,7 @@ int nv2a_vk_host_surface(VkInstance inst, VkSurfaceKHR *surface)
 #include <SDL_metal.h>
 #include <dispatch/dispatch.h>
 
-/* The in-game video options (recomp_manual.c) set the renderer knobs
+/* The in-game video options (nfsu1_options_game.c) set the renderer knobs
  * nv2a_vk_*; nv2a_metal.m holds them (weak copies) in a Metal-only build. */
 
 /* nv2a_metal.m: the window's CAMetalLayer, from a Metal view SDL adds on the

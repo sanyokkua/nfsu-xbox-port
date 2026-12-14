@@ -3,7 +3,7 @@
 //
 // nfsu1_options.cpp: NFS Underground's table for the settings overlay (overlay/overlay_options.h; spec:
 // porting-kit docs/settings-overlay.md, sections 7 and 8). Rows are the port's own: the Metal renderer's picture
-// options, NFSU2Deadware's picture effects, the game's Options > Camera rows (src/recomp_manual.c), the host's sound
+// options, NFSU2Deadware's picture effects, the game's Options > Camera rows (src/nfsu1_options_game.c), the host's sound
 // volume and the keyboard.
 //
 // Not here, because they hook NFSU2's own code and have no NFSU1 version yet: 120 fps, Draw Distance, Vibration and
@@ -26,7 +26,7 @@ using namespace ov;
 
 #define COUNT(a) ((int)(sizeof(a) / sizeof((a)[0])))
 
-// The game's Options rows (recomp_manual.c) and the renderer's switches.
+// The game's Options rows (nfsu1_options_game.c) and the renderer's switches.
 extern "C" {
 int nfsu1_option_get(int which);
 void nfsu1_option_set(int which, int choice);

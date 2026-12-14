@@ -28,7 +28,6 @@ KIT_MUST_HAVE = ("kit/bin/probe", "kit/bin/install_steps.sh", "kit/mac/xdvdfs.py
 BAD_NAMES = ("*.xbe", "*.bin", "*.bun", "*.mad", "*.abk", "*.iso", "*.xiso", "*.icns", "*.pyc", "TRACKS", "FRONTEND",
              "recomp_dispatch*", "recomp_*.o", "nfsu1")
 LIFTED_C = "recomp_*.c"
-LIFTED_C_OK = "nfsu1_hooks.c"   # the engine's hand-written file, in the kit's lift/com
 
 failed = False
 
@@ -101,7 +100,7 @@ def check_names(files, disc):
         name = os.path.basename(rel)
         if any(fnmatch.fnmatchcase(name.lower(), pat.lower()) for pat in BAD_NAMES):
             bad("a game or generated file by name: " + rel)
-        elif fnmatch.fnmatchcase(name, LIFTED_C) and name != LIFTED_C_OK:
+        elif fnmatch.fnmatchcase(name, LIFTED_C):
             bad("lifted game code by name: " + rel)
         elif "__pycache__" in rel.split(os.sep):
             bad("a Python cache (it holds the builder's paths): " + rel)

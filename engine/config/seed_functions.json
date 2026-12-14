@@ -1,350 +1,350 @@
 [
  {
   "start": "0x000781F0",
-  "note": "Seen as an indirect-call target in a run; the bytes decode as a function."
+  "note": "runtime: indirect-call target"
  },
  {
   "start": "0x001EBC9C",
-  "note": "Seen as an indirect-call target in a run; the bytes decode as a function."
+  "note": "runtime: indirect-call target"
  },
  {
   "start": "0x001EC4DA",
-  "note": "Seen as an indirect-call target in a run; the bytes decode as a function."
+  "note": "runtime: indirect-call target"
  },
  {
   "start": "0x001F0717",
-  "note": "Seen as an indirect-call target in a run; the bytes decode as a function."
+  "note": "runtime: indirect-call target"
  },
  {
   "start": "0x001EFCB2",
-  "note": "Seen as an indirect-call target in a run; the bytes decode as a function."
+  "note": "runtime: indirect-call target"
  },
  {
   "start": "0x000F9D90",
-  "note": "Read-completion thunk that code at 0xF9E72 pushes as a callback; it jumps on to 0xF9CC0. Without it the loader stalled after a race."
+  "note": "callback pushed at 0xF9E72 (read completion), forwards to 0xF9CC0"
  },
  {
   "start": "0x00184BC0",
-  "note": "Function whose address is stored as data, so no call reaches it statically."
+  "note": "callback kept as data"
  },
  {
   "start": "0x001ABB40",
-  "note": "Callback kept in the word at 0x2DDCF4; no static call reaches it."
+  "note": "callback kept in the word at 0x2DDCF4"
  },
  {
   "start": "0x00020346",
-  "note": "Code the lifter had stubbed out (stubcheck: boundary case); a jump lands here, between or inside detected functions."
+  "note": "stubcheck: boundary (instruction start inside a detected function)"
  },
  {
   "start": "0x00024602",
-  "note": "Code the lifter had stubbed out (stubcheck: boundary case); a jump lands here, between or inside detected functions."
+  "note": "stubcheck: boundary (instruction start inside a detected function)"
  },
  {
   "start": "0x00040262",
-  "note": "Code the lifter had stubbed out (stubcheck: boundary case); a jump lands here, between or inside detected functions."
+  "note": "stubcheck: boundary (instruction start inside a detected function)"
  },
  {
   "start": "0x000402D0",
-  "note": "Code the lifter had stubbed out (stubcheck: boundary case); a jump lands here, between or inside detected functions."
+  "note": "stubcheck: boundary (instruction start inside a detected function)"
  },
  {
   "start": "0x00041CF6",
-  "note": "Code the lifter had stubbed out (stubcheck: boundary case); a jump lands here, between or inside detected functions."
+  "note": "stubcheck: boundary (instruction start inside a detected function)"
  },
  {
   "start": "0x00041D30",
-  "note": "Code the lifter had stubbed out (stubcheck: boundary case); a jump lands here, between or inside detected functions."
+  "note": "stubcheck: boundary (instruction start inside a detected function)"
  },
  {
   "start": "0x00046B43",
-  "note": "Code the lifter had stubbed out (stubcheck: boundary case); a jump lands here, between or inside detected functions."
+  "note": "stubcheck: boundary (instruction start inside a detected function)"
  },
  {
   "start": "0x0005BB60",
-  "note": "Code the lifter had stubbed out (stubcheck: boundary case); a jump lands here, between or inside detected functions."
+  "note": "stubcheck: boundary (instruction start inside a detected function)"
  },
  {
   "start": "0x00060010",
-  "note": "Code the lifter had stubbed out (stubcheck: boundary case); a jump lands here, between or inside detected functions."
+  "note": "stubcheck: boundary (instruction start inside a detected function)"
  },
  {
   "start": "0x00070050",
-  "note": "Code the lifter had stubbed out (stubcheck: boundary case); a jump lands here, between or inside detected functions."
+  "note": "stubcheck: boundary (instruction start inside a detected function)"
  },
  {
   "start": "0x000701D0",
-  "note": "Code the lifter had stubbed out (stubcheck: boundary case); a jump lands here, between or inside detected functions."
+  "note": "stubcheck: boundary (instruction start inside a detected function)"
  },
  {
   "start": "0x0007FFF2",
-  "note": "Code the lifter had stubbed out (stubcheck: boundary case); a jump lands here, between or inside detected functions."
+  "note": "stubcheck: boundary (instruction start inside a detected function)"
  },
  {
   "start": "0x0009FFB0",
-  "note": "Code the lifter had stubbed out (stubcheck: boundary case); a jump lands here, between or inside detected functions."
+  "note": "stubcheck: boundary (instruction start inside a detected function)"
  },
  {
   "start": "0x000A0060",
-  "note": "Code the lifter had stubbed out (stubcheck: boundary case); a jump lands here, between or inside detected functions."
+  "note": "stubcheck: boundary (instruction start inside a detected function)"
  },
  {
   "start": "0x000A1DE5",
-  "note": "Code the lifter had stubbed out (stubcheck: boundary case); a jump lands here, between or inside detected functions."
+  "note": "stubcheck: boundary (instruction start inside a detected function)"
  },
  {
   "start": "0x000C7D28",
-  "note": "Code the lifter had stubbed out (stubcheck: boundary case); a jump lands here, between or inside detected functions."
+  "note": "stubcheck: boundary (instruction start inside a detected function)"
  },
  {
   "start": "0x000C7D2D",
-  "note": "Code the lifter had stubbed out (stubcheck: boundary case); a jump lands here, between or inside detected functions."
+  "note": "stubcheck: boundary (instruction start inside a detected function)"
  },
  {
   "start": "0x000C7D39",
-  "note": "Code the lifter had stubbed out (stubcheck: boundary case); a jump lands here, between or inside detected functions."
+  "note": "stubcheck: boundary (instruction start inside a detected function)"
  },
  {
   "start": "0x000C7D3B",
-  "note": "Code the lifter had stubbed out (stubcheck: boundary case); a jump lands here, between or inside detected functions."
+  "note": "stubcheck: boundary (instruction start inside a detected function)"
  },
  {
   "start": "0x000C7FF7",
-  "note": "Code the lifter had stubbed out (stubcheck: boundary case); a jump lands here, between or inside detected functions."
+  "note": "stubcheck: boundary (instruction start inside a detected function)"
  },
  {
   "start": "0x000C8065",
-  "note": "Code the lifter had stubbed out (stubcheck: boundary case); a jump lands here, between or inside detected functions."
+  "note": "stubcheck: boundary (instruction start inside a detected function)"
  },
  {
   "start": "0x000F542E",
-  "note": "Code the lifter had stubbed out (stubcheck: boundary case); a jump lands here, between or inside detected functions."
+  "note": "stubcheck: boundary (instruction start inside a detected function)"
  },
  {
   "start": "0x0010C0AA",
-  "note": "Code the lifter had stubbed out (stubcheck: boundary case); a jump lands here, between or inside detected functions."
+  "note": "stubcheck: boundary (instruction start inside a detected function)"
  },
  {
   "start": "0x0010C0AE",
-  "note": "Code the lifter had stubbed out (stubcheck: boundary case); a jump lands here, between or inside detected functions."
+  "note": "stubcheck: boundary (instruction start inside a detected function)"
  },
  {
   "start": "0x0010C0C6",
-  "note": "Code the lifter had stubbed out (stubcheck: boundary case); a jump lands here, between or inside detected functions."
+  "note": "stubcheck: boundary (instruction start inside a detected function)"
  },
  {
   "start": "0x0015FFE0",
-  "note": "Code the lifter had stubbed out (stubcheck: boundary case); a jump lands here, between or inside detected functions."
+  "note": "stubcheck: boundary (instruction start inside a detected function)"
  },
  {
   "start": "0x001641B2",
-  "note": "Code the lifter had stubbed out (stubcheck: boundary case); a jump lands here, between or inside detected functions."
+  "note": "stubcheck: boundary (instruction start inside a detected function)"
  },
  {
   "start": "0x0016421B",
-  "note": "Code the lifter had stubbed out (stubcheck: boundary case); a jump lands here, between or inside detected functions."
+  "note": "stubcheck: boundary (instruction start inside a detected function)"
  },
  {
   "start": "0x001ABA7C",
-  "note": "Code the lifter had stubbed out (stubcheck: boundary case); a jump lands here, between or inside detected functions."
+  "note": "stubcheck: boundary (instruction start inside a detected function)"
  },
  {
   "start": "0x001AFEF0",
-  "note": "Code the lifter had stubbed out (stubcheck: boundary case); a jump lands here, between or inside detected functions."
+  "note": "stubcheck: boundary (instruction start inside a detected function)"
  },
  {
   "start": "0x001B2BF7",
-  "note": "Code the lifter had stubbed out (stubcheck: boundary case); a jump lands here, between or inside detected functions."
+  "note": "stubcheck: boundary (instruction start inside a detected function)"
  },
  {
   "start": "0x001B4D3A",
-  "note": "Code the lifter had stubbed out (stubcheck: boundary case); a jump lands here, between or inside detected functions."
+  "note": "stubcheck: boundary (instruction start inside a detected function)"
  },
  {
   "start": "0x001B5A84",
-  "note": "Code the lifter had stubbed out (stubcheck: boundary case); a jump lands here, between or inside detected functions."
+  "note": "stubcheck: boundary (instruction start inside a detected function)"
  },
  {
   "start": "0x001B6816",
-  "note": "Code the lifter had stubbed out (stubcheck: code case); a jump lands here, outside the detected functions."
+  "note": "stubcheck: code (outside every detected function, in a code section)"
  },
  {
   "start": "0x001B6A2D",
-  "note": "Code the lifter had stubbed out (stubcheck: boundary case); a jump lands here, between or inside detected functions."
+  "note": "stubcheck: boundary (instruction start inside a detected function)"
  },
  {
   "start": "0x001B7C19",
-  "note": "Code the lifter had stubbed out (stubcheck: boundary case); a jump lands here, between or inside detected functions."
+  "note": "stubcheck: boundary (instruction start inside a detected function)"
  },
  {
   "start": "0x001B7C1C",
-  "note": "Code the lifter had stubbed out (stubcheck: boundary case); a jump lands here, between or inside detected functions."
+  "note": "stubcheck: boundary (instruction start inside a detected function)"
  },
  {
   "start": "0x001B80B4",
-  "note": "Code the lifter had stubbed out (stubcheck: boundary case); a jump lands here, between or inside detected functions."
+  "note": "stubcheck: boundary (instruction start inside a detected function)"
  },
  {
   "start": "0x001B80CF",
-  "note": "Code the lifter had stubbed out (stubcheck: boundary case); a jump lands here, between or inside detected functions."
+  "note": "stubcheck: boundary (instruction start inside a detected function)"
  },
  {
   "start": "0x001CFF26",
-  "note": "Code the lifter had stubbed out (stubcheck: boundary case); a jump lands here, between or inside detected functions."
+  "note": "stubcheck: boundary (instruction start inside a detected function)"
  },
  {
   "start": "0x001D7D98",
-  "note": "Code the lifter had stubbed out (stubcheck: boundary case); a jump lands here, between or inside detected functions."
+  "note": "stubcheck: boundary (instruction start inside a detected function)"
  },
  {
   "start": "0x00040289",
-  "note": "Code the lifter had stubbed out (stubcheck: boundary case); a jump lands here, between or inside detected functions."
+  "note": "stubcheck: boundary (instruction start inside a detected function)"
  },
  {
   "start": "0x00041F14",
-  "note": "Code the lifter had stubbed out (stubcheck: boundary case); a jump lands here, between or inside detected functions."
+  "note": "stubcheck: boundary (instruction start inside a detected function)"
  },
  {
   "start": "0x00041F25",
-  "note": "Code the lifter had stubbed out (stubcheck: boundary case); a jump lands here, between or inside detected functions."
+  "note": "stubcheck: boundary (instruction start inside a detected function)"
  },
  {
   "start": "0x00041F33",
-  "note": "Code the lifter had stubbed out (stubcheck: boundary case); a jump lands here, between or inside detected functions."
+  "note": "stubcheck: boundary (instruction start inside a detected function)"
  },
  {
   "start": "0x0005BBC1",
-  "note": "Code the lifter had stubbed out (stubcheck: boundary case); a jump lands here, between or inside detected functions."
+  "note": "stubcheck: boundary (instruction start inside a detected function)"
  },
  {
   "start": "0x0005BBD3",
-  "note": "Code the lifter had stubbed out (stubcheck: boundary case); a jump lands here, between or inside detected functions."
+  "note": "stubcheck: boundary (instruction start inside a detected function)"
  },
  {
   "start": "0x0006005A",
-  "note": "Code the lifter had stubbed out (stubcheck: boundary case); a jump lands here, between or inside detected functions."
+  "note": "stubcheck: boundary (instruction start inside a detected function)"
  },
  {
   "start": "0x000601D4",
-  "note": "Code the lifter had stubbed out (stubcheck: boundary case); a jump lands here, between or inside detected functions."
+  "note": "stubcheck: boundary (instruction start inside a detected function)"
  },
  {
   "start": "0x00080029",
-  "note": "Code the lifter had stubbed out (stubcheck: boundary case); a jump lands here, between or inside detected functions."
+  "note": "stubcheck: boundary (instruction start inside a detected function)"
  },
  {
   "start": "0x000A0088",
-  "note": "Code the lifter had stubbed out (stubcheck: boundary case); a jump lands here, between or inside detected functions."
+  "note": "stubcheck: boundary (instruction start inside a detected function)"
  },
  {
   "start": "0x000A0136",
-  "note": "Code the lifter had stubbed out (stubcheck: boundary case); a jump lands here, between or inside detected functions."
+  "note": "stubcheck: boundary (instruction start inside a detected function)"
  },
  {
   "start": "0x000C7D52",
-  "note": "Code the lifter had stubbed out (stubcheck: boundary case); a jump lands here, between or inside detected functions."
+  "note": "stubcheck: boundary (instruction start inside a detected function)"
  },
  {
   "start": "0x000C7D5B",
-  "note": "Code the lifter had stubbed out (stubcheck: boundary case); a jump lands here, between or inside detected functions."
+  "note": "stubcheck: boundary (instruction start inside a detected function)"
  },
  {
   "start": "0x000C7D62",
-  "note": "Code the lifter had stubbed out (stubcheck: boundary case); a jump lands here, between or inside detected functions."
+  "note": "stubcheck: boundary (instruction start inside a detected function)"
  },
  {
   "start": "0x000C7D6B",
-  "note": "Code the lifter had stubbed out (stubcheck: boundary case); a jump lands here, between or inside detected functions."
+  "note": "stubcheck: boundary (instruction start inside a detected function)"
  },
  {
   "start": "0x000C7EE6",
-  "note": "Code the lifter had stubbed out (stubcheck: boundary case); a jump lands here, between or inside detected functions."
+  "note": "stubcheck: boundary (instruction start inside a detected function)"
  },
  {
   "start": "0x00160015",
-  "note": "Code the lifter had stubbed out (stubcheck: boundary case); a jump lands here, between or inside detected functions."
+  "note": "stubcheck: boundary (instruction start inside a detected function)"
  },
  {
   "start": "0x001B0089",
-  "note": "Code the lifter had stubbed out (stubcheck: boundary case); a jump lands here, between or inside detected functions."
+  "note": "stubcheck: boundary (instruction start inside a detected function)"
  },
  {
   "start": "0x001B5A96",
-  "note": "Code the lifter had stubbed out (stubcheck: boundary case); a jump lands here, between or inside detected functions."
+  "note": "stubcheck: boundary (instruction start inside a detected function)"
  },
  {
   "start": "0x001B6A6A",
-  "note": "Code the lifter had stubbed out (stubcheck: boundary case); a jump lands here, between or inside detected functions."
+  "note": "stubcheck: boundary (instruction start inside a detected function)"
  },
  {
   "start": "0x001B7EA2",
-  "note": "Code the lifter had stubbed out (stubcheck: boundary case); a jump lands here, between or inside detected functions."
+  "note": "stubcheck: boundary (instruction start inside a detected function)"
  },
  {
   "start": "0x001B80AA",
-  "note": "Code the lifter had stubbed out (stubcheck: boundary case); a jump lands here, between or inside detected functions."
+  "note": "stubcheck: boundary (instruction start inside a detected function)"
  },
  {
   "start": "0x001B819C",
-  "note": "Code the lifter had stubbed out (stubcheck: boundary case); a jump lands here, between or inside detected functions."
+  "note": "stubcheck: boundary (instruction start inside a detected function)"
  },
  {
   "start": "0x001B81C6",
-  "note": "Code the lifter had stubbed out (stubcheck: boundary case); a jump lands here, between or inside detected functions."
+  "note": "stubcheck: boundary (instruction start inside a detected function)"
  },
  {
   "start": "0x001B81CE",
-  "note": "Code the lifter had stubbed out (stubcheck: boundary case); a jump lands here, between or inside detected functions."
+  "note": "stubcheck: boundary (instruction start inside a detected function)"
  },
  {
   "start": "0x001B8305",
-  "note": "Code the lifter had stubbed out (stubcheck: boundary case); a jump lands here, between or inside detected functions."
+  "note": "stubcheck: boundary (instruction start inside a detected function)"
  },
  {
   "start": "0x001B8419",
-  "note": "Code the lifter had stubbed out (stubcheck: boundary case); a jump lands here, between or inside detected functions."
+  "note": "stubcheck: boundary (instruction start inside a detected function)"
  },
  {
   "start": "0x001B8690",
-  "note": "Code the lifter had stubbed out (stubcheck: boundary case); a jump lands here, between or inside detected functions."
+  "note": "stubcheck: boundary (instruction start inside a detected function)"
  },
  {
   "start": "0x001B86BC",
-  "note": "Code the lifter had stubbed out (stubcheck: boundary case); a jump lands here, between or inside detected functions."
+  "note": "stubcheck: boundary (instruction start inside a detected function)"
  },
  {
   "start": "0x001B8740",
-  "note": "Code the lifter had stubbed out (stubcheck: boundary case); a jump lands here, between or inside detected functions."
+  "note": "stubcheck: boundary (instruction start inside a detected function)"
  },
  {
   "start": "0x001CFF73",
-  "note": "Code the lifter had stubbed out (stubcheck: boundary case); a jump lands here, between or inside detected functions."
+  "note": "stubcheck: boundary (instruction start inside a detected function)"
  },
  {
   "start": "0x000602DC",
-  "note": "Code the lifter had stubbed out (stubcheck: boundary case); a jump lands here, between or inside detected functions."
+  "note": "stubcheck: boundary (instruction start inside a detected function)"
  },
  {
   "start": "0x000A00D2",
-  "note": "Code the lifter had stubbed out (stubcheck: boundary case); a jump lands here, between or inside detected functions."
+  "note": "stubcheck: boundary (instruction start inside a detected function)"
  },
  {
   "start": "0x001CFF9C",
-  "note": "Code the lifter had stubbed out (stubcheck: boundary case); a jump lands here, between or inside detected functions."
+  "note": "stubcheck: boundary (instruction start inside a detected function)"
  },
  {
   "start": "0x001CFFF4",
-  "note": "Code the lifter had stubbed out (stubcheck: boundary case); a jump lands here, between or inside detected functions."
+  "note": "stubcheck: boundary (instruction start inside a detected function)"
  },
  {
   "start": "0x001CFFF6",
-  "note": "Code the lifter had stubbed out (stubcheck: boundary case); a jump lands here, between or inside detected functions."
+  "note": "stubcheck: boundary (instruction start inside a detected function)"
  },
  {
   "start": "0x000A00F3",
-  "note": "Code the lifter had stubbed out (stubcheck: boundary case); a jump lands here, between or inside detected functions."
+  "note": "stubcheck: boundary (instruction start inside a detected function)"
  },
  {
   "start": "0x000A0103",
-  "note": "Code the lifter had stubbed out (stubcheck: boundary case); a jump lands here, between or inside detected functions."
+  "note": "stubcheck: boundary (instruction start inside a detected function)"
  }
 ]

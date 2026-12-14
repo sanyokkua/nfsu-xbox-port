@@ -4012,9 +4012,8 @@ static void dump_fxaa(VkSurf *s, const char *path)
     }
 }
 
-/* The host's per-frame hook (switch_saltynx.c: the frame rate for SaltyNX
- * overlays), with the rendered picture's size. Weak and undefined
- * elsewhere: the call is skipped. */
+/* The host's per-frame hook, given the rendered picture's size. Weak: when no
+ * host defines it, the call is skipped. */
 extern void nv2a_host_frame_presented(uint32_t width, uint32_t height) __attribute__((weak));
 
 static void vk_flip(void)
