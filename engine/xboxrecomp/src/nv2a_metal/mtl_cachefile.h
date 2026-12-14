@@ -24,7 +24,7 @@
 extern "C" {
 #endif
 
-#define CF_VERSION 2u
+#define CF_VERSION 3u   /* 3: combiner state words regrouped */
 
 typedef struct {
     int fd;                 /* -1: no file */

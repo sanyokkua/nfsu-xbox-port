@@ -677,10 +677,10 @@ static void test_combiners(void)
     /* stage 0: r0.rgb = t0 * v0 (AB), alpha r0.a = t0.a * v0.a; final outputs r0 */
     memset(&cs, 0, sizeof cs);
     stage_count(&cs, 1, 0);
-    cs.w[XL_CS_COLOR_IN] = ICW(IN(R_T0, 0, 0), IN(R_V0, 0, 0), 0, 0);
-    cs.w[XL_CS_COLOR_OUT] = OCW(0, R_R0, 0);
-    cs.w[XL_CS_ALPHA_IN] = ICW(IN(R_T0, 1, 0), IN(R_V0, 1, 0), 0, 0);
-    cs.w[XL_CS_ALPHA_OUT] = OCW(0, R_R0, 0);
+    cs.w[XL_CS_COLOR_IN(0)] = ICW(IN(R_T0, 0, 0), IN(R_V0, 0, 0), 0, 0);
+    cs.w[XL_CS_COLOR_OUT(0)] = OCW(0, R_R0, 0);
+    cs.w[XL_CS_ALPHA_IN(0)] = ICW(IN(R_T0, 1, 0), IN(R_V0, 1, 0), 0, 0);
+    cs.w[XL_CS_ALPHA_OUT(0)] = OCW(0, R_R0, 0);
     final_passes(&cs, R_R0);
     if (combine(&cs, 1, &ci, &pp, o))
         EXPECT(same4(o[0], 0.1f, 0.1f, 0.6f, 0.6f));
@@ -703,8 +703,8 @@ static void test_combiners(void)
             memcpy(ci.t[1], x, sizeof x);
             memset(&cs, 0, sizeof cs);
             stage_count(&cs, 1, 0);
-            cs.w[XL_CS_COLOR_IN] = ICW(IN(R_T1, 0, maps[k]), IN(R_ZERO, 0, MAP_UINV), 0, 0);
-            cs.w[XL_CS_COLOR_OUT] = OCW(0, R_R1, 0);
+            cs.w[XL_CS_COLOR_IN(0)] = ICW(IN(R_T1, 0, maps[k]), IN(R_ZERO, 0, MAP_UINV), 0, 0);
+            cs.w[XL_CS_COLOR_OUT(0)] = OCW(0, R_R1, 0);
             final_passes(&cs, R_R1);
             for (int c = 0; c < 3; c++) {
                 float v = x[c], p = fmaxf(v, 0), r;
@@ -733,10 +733,10 @@ static void test_combiners(void)
     /* signed values survive between stages: stage 0 r1 = -(t0) (signed negate), stage 1 r1 = -r1 * 1 */
     memset(&cs, 0, sizeof cs);
     stage_count(&cs, 2, 0);
-    cs.w[XL_CS_COLOR_IN + 0] = ICW(IN(R_T0, 0, MAP_SNEG), IN(R_ZERO, 0, MAP_UINV), 0, 0);
-    cs.w[XL_CS_COLOR_OUT + 0] = OCW(0, R_R1, 0);
-    cs.w[XL_CS_COLOR_IN + 1] = ICW(IN(R_R1, 0, MAP_SNEG), IN(R_ZERO, 0, MAP_UINV), 0, 0);
-    cs.w[XL_CS_COLOR_OUT + 1] = OCW(0, R_R1, 0);
+    cs.w[XL_CS_COLOR_IN(0)] = ICW(IN(R_T0, 0, MAP_SNEG), IN(R_ZERO, 0, MAP_UINV), 0, 0);
+    cs.w[XL_CS_COLOR_OUT(0)] = OCW(0, R_R1, 0);
+    cs.w[XL_CS_COLOR_IN(1)] = ICW(IN(R_R1, 0, MAP_SNEG), IN(R_ZERO, 0, MAP_UINV), 0, 0);
+    cs.w[XL_CS_COLOR_OUT(1)] = OCW(0, R_R1, 0);
     final_passes(&cs, R_R1);
     if (combine(&cs, 1, &ci, &pp, o))
         EXPECT(same4(o[0], 0.5f, 0.25f, 1.0f, 0));
@@ -744,8 +744,8 @@ static void test_combiners(void)
     /* dot products: AB = dot(t0, v0) in every channel; CD product; SUM = AB + CD into r0 with scale x2 */
     memset(&cs, 0, sizeof cs);
     stage_count(&cs, 1, 0);
-    cs.w[XL_CS_COLOR_IN] = ICW(IN(R_T0, 0, 0), IN(R_V0, 0, 0), IN(R_V1, 0, 0), IN(R_ZERO, 0, MAP_UINV));
-    cs.w[XL_CS_COLOR_OUT] = OCW(R_V1, R_T3, R_R0) | 1u << 13 | 2u << 15;
+    cs.w[XL_CS_COLOR_IN(0)] = ICW(IN(R_T0, 0, 0), IN(R_V0, 0, 0), IN(R_V1, 0, 0), IN(R_ZERO, 0, MAP_UINV));
+    cs.w[XL_CS_COLOR_OUT(0)] = OCW(R_V1, R_T3, R_R0) | 1u << 13 | 2u << 15;
     final_passes(&cs, R_T3);
     if (combine(&cs, 1, &ci, &pp, o)) {
         float d = 0.5f * 0.2f + 0.25f * 0.4f + 1.0f * 0.6f;   /* 0.8 */
@@ -763,8 +763,8 @@ static void test_combiners(void)
         for (unsigned k = 0; k < sizeof sb / sizeof sb[0]; k++) {
             memset(&cs, 0, sizeof cs);
             stage_count(&cs, 1, 0);
-            cs.w[XL_CS_COLOR_IN] = ICW(IN(R_T0, 0, 0), IN(R_ZERO, 0, MAP_UINV), 0, 0);
-            cs.w[XL_CS_COLOR_OUT] = OCW(0, R_R1, 0) | sb[k].code << 15;
+            cs.w[XL_CS_COLOR_IN(0)] = ICW(IN(R_T0, 0, 0), IN(R_ZERO, 0, MAP_UINV), 0, 0);
+            cs.w[XL_CS_COLOR_OUT(0)] = OCW(0, R_R1, 0) | sb[k].code << 15;
             final_passes(&cs, R_R1);
             if (combine(&cs, 1, &ci, &pp, o)) {
                 checks++;
@@ -779,8 +779,8 @@ static void test_combiners(void)
     /* mux: SUM = r0.a >= 0.5 ? CD : AB (control bit 8 set). r0.a = t0.a = 0.75 -> CD = v1 */
     memset(&cs, 0, sizeof cs);
     stage_count(&cs, 1, 1u << 8);
-    cs.w[XL_CS_COLOR_IN] = ICW(IN(R_V0, 0, 0), IN(R_ZERO, 0, MAP_UINV), IN(R_V1, 0, 0), IN(R_ZERO, 0, MAP_UINV));
-    cs.w[XL_CS_COLOR_OUT] = OCW(0, 0, R_R1) | 1u << 14;
+    cs.w[XL_CS_COLOR_IN(0)] = ICW(IN(R_V0, 0, 0), IN(R_ZERO, 0, MAP_UINV), IN(R_V1, 0, 0), IN(R_ZERO, 0, MAP_UINV));
+    cs.w[XL_CS_COLOR_OUT(0)] = OCW(0, 0, R_R1) | 1u << 14;
     final_passes(&cs, R_R1);
     if (combine(&cs, 1, &ci, &pp, o))
         EXPECT(same4(o[0], 0.1f, 0.1f, 0.1f, 0));
@@ -795,17 +795,17 @@ static void test_combiners(void)
     ci.t[0][3] = 0.75f;
 
     /* without mux, SUM = AB + CD, clamped to [-1, 1] after scale */
-    cs.w[XL_CS_COLOR_OUT] = OCW(0, 0, R_R1);
+    cs.w[XL_CS_COLOR_OUT(0)] = OCW(0, 0, R_R1);
     if (combine(&cs, 1, &ci, &pp, o))
         EXPECT(same4(o[0], 0.3f, 0.5f, 0.7f, 0));
 
     /* blue to alpha: AB = t0 * 1 into r1 with bit 19: r1.a = AB.b = 1.0; CD = v0 into t2 with bit 18 */
     memset(&cs, 0, sizeof cs);
     stage_count(&cs, 1, 0);
-    cs.w[XL_CS_COLOR_IN] = ICW(IN(R_T0, 0, 0), IN(R_ZERO, 0, MAP_UINV), IN(R_V0, 0, 0), IN(R_ZERO, 0, MAP_UINV));
-    cs.w[XL_CS_COLOR_OUT] = OCW(R_T2, R_R1, 0) | 1u << 19 | 1u << 18;
-    cs.w[XL_CS_ALPHA_IN] = ICW(IN(R_ZERO, 0, MAP_UINV), IN(R_ZERO, 0, MAP_UINV), 0, 0);
-    cs.w[XL_CS_ALPHA_OUT] = OCW(0, R_R1, 0);     /* alpha AB = 1 into r1.a, replaced by the blue */
+    cs.w[XL_CS_COLOR_IN(0)] = ICW(IN(R_T0, 0, 0), IN(R_ZERO, 0, MAP_UINV), IN(R_V0, 0, 0), IN(R_ZERO, 0, MAP_UINV));
+    cs.w[XL_CS_COLOR_OUT(0)] = OCW(R_T2, R_R1, 0) | 1u << 19 | 1u << 18;
+    cs.w[XL_CS_ALPHA_IN(0)] = ICW(IN(R_ZERO, 0, MAP_UINV), IN(R_ZERO, 0, MAP_UINV), 0, 0);
+    cs.w[XL_CS_ALPHA_OUT(0)] = OCW(0, R_R1, 0);     /* alpha AB = 1 into r1.a, replaced by the blue */
     final_passes(&cs, R_R1);
     ci.t[0][2] = 0.4f;
     if (combine(&cs, 1, &ci, &pp, o))
@@ -818,8 +818,8 @@ static void test_combiners(void)
     /* the alpha portion: blue when the alpha flag is clear; alpha mapping invert */
     memset(&cs, 0, sizeof cs);
     stage_count(&cs, 1, 0);
-    cs.w[XL_CS_ALPHA_IN] = ICW(IN(R_V0, 0, 0), IN(R_V1, 1, MAP_UINV), 0, 0);   /* v0.b * (1 - v1.a) */
-    cs.w[XL_CS_ALPHA_OUT] = OCW(0, R_R1, 0);
+    cs.w[XL_CS_ALPHA_IN(0)] = ICW(IN(R_V0, 0, 0), IN(R_V1, 1, MAP_UINV), 0, 0);   /* v0.b * (1 - v1.a) */
+    cs.w[XL_CS_ALPHA_OUT(0)] = OCW(0, R_R1, 0);
     final_passes(&cs, R_R1);
     if (combine(&cs, 1, &ci, &pp, o))
         EXPECT(same4(o[0], 0, 0, 0, 0.6f * 0.7f));
@@ -827,15 +827,15 @@ static void test_combiners(void)
     /* inputs of a stage are read before its outputs are written: AB = r1 into r1 and CD reads r1 too */
     memset(&cs, 0, sizeof cs);
     stage_count(&cs, 2, 0);
-    cs.w[XL_CS_COLOR_IN + 0] = ICW(IN(R_V0, 0, 0), IN(R_ZERO, 0, MAP_UINV), 0, 0);
-    cs.w[XL_CS_COLOR_OUT + 0] = OCW(0, R_R1, 0);
-    cs.w[XL_CS_COLOR_IN + 1] = ICW(IN(R_R1, 0, 0), IN(R_R1, 0, 0), IN(R_R1, 0, 0), IN(R_ZERO, 0, MAP_UINV));
-    cs.w[XL_CS_COLOR_OUT + 1] = OCW(R_T1, R_R1, 0);
+    cs.w[XL_CS_COLOR_IN(0)] = ICW(IN(R_V0, 0, 0), IN(R_ZERO, 0, MAP_UINV), 0, 0);
+    cs.w[XL_CS_COLOR_OUT(0)] = OCW(0, R_R1, 0);
+    cs.w[XL_CS_COLOR_IN(1)] = ICW(IN(R_R1, 0, 0), IN(R_R1, 0, 0), IN(R_R1, 0, 0), IN(R_ZERO, 0, MAP_UINV));
+    cs.w[XL_CS_COLOR_OUT(1)] = OCW(R_T1, R_R1, 0);
     final_passes(&cs, R_T1);
     if (combine(&cs, 1, &ci, &pp, o))
         EXPECT(same4(o[0], 0.2f, 0.4f, 0.6f, 1));       /* t1.a is the stage input's (1) */
     /* the same register named twice: SUM wins over CD over AB */
-    cs.w[XL_CS_COLOR_OUT + 1] = OCW(R_R1, R_R1, R_R1);
+    cs.w[XL_CS_COLOR_OUT(1)] = OCW(R_R1, R_R1, R_R1);
     final_passes(&cs, R_R1);
     if (combine(&cs, 1, &ci, &pp, o))
         EXPECT(same4(o[0], 0.2f + 0.04f, 0.4f + 0.16f, 0.6f + 0.36f, 0));
@@ -844,8 +844,8 @@ static void test_combiners(void)
     memset(&cs, 0, sizeof cs);
     stage_count(&cs, 3, 0);
     for (int s = 0; s < 3; s++) {
-        cs.w[XL_CS_COLOR_IN + s] = ICW(IN(R_C0, 0, 0), IN(R_ZERO, 0, MAP_UINV), IN(R_R1, 0, 0), IN(R_ZERO, 0, MAP_UINV));
-        cs.w[XL_CS_COLOR_OUT + s] = OCW(0, 0, R_R1);
+        cs.w[XL_CS_COLOR_IN(s)] = ICW(IN(R_C0, 0, 0), IN(R_ZERO, 0, MAP_UINV), IN(R_R1, 0, 0), IN(R_ZERO, 0, MAP_UINV));
+        cs.w[XL_CS_COLOR_OUT(s)] = OCW(0, 0, R_R1);
     }
     final_passes(&cs, R_R1);
     if (combine(&cs, 1, &ci, &pp, o))
@@ -855,7 +855,7 @@ static void test_combiners(void)
         EXPECT(same4(o[0], 0.6f, 0, 0, 0));
     /* c1 with CONTROL bit 16 */
     for (int s = 0; s < 3; s++)
-        cs.w[XL_CS_COLOR_IN + s] = ICW(IN(R_C1, 0, 0), IN(R_ZERO, 0, MAP_UINV), IN(R_R1, 0, 0), IN(R_ZERO, 0, MAP_UINV));
+        cs.w[XL_CS_COLOR_IN(s)] = ICW(IN(R_C1, 0, 0), IN(R_ZERO, 0, MAP_UINV), IN(R_R1, 0, 0), IN(R_ZERO, 0, MAP_UINV));
     pp.k1[2][1] = 0.1f;
     stage_count(&cs, 3, 1u << 16);
     if (combine(&cs, 1, &ci, &pp, o))
@@ -868,11 +868,11 @@ static void test_combiners(void)
     /* registers 14 and 15 read 0 in a general stage; register 3 is fog (rgb colour, alpha = clamped fog) */
     memset(&cs, 0, sizeof cs);
     stage_count(&cs, 1, 0);
-    cs.w[XL_CS_COLOR_IN] = ICW(IN(R_SUM, 0, MAP_SID), IN(R_ZERO, 0, MAP_UINV), IN(R_FOG, 0, 0),
+    cs.w[XL_CS_COLOR_IN(0)] = ICW(IN(R_SUM, 0, MAP_SID), IN(R_ZERO, 0, MAP_UINV), IN(R_FOG, 0, 0),
                                IN(R_ZERO, 0, MAP_UINV));
-    cs.w[XL_CS_COLOR_OUT] = OCW(0, 0, R_R1);
-    cs.w[XL_CS_ALPHA_IN] = ICW(IN(R_FOG, 1, 0), IN(R_ZERO, 0, MAP_UINV), 0, 0);
-    cs.w[XL_CS_ALPHA_OUT] = OCW(0, R_R1, 0);
+    cs.w[XL_CS_COLOR_OUT(0)] = OCW(0, 0, R_R1);
+    cs.w[XL_CS_ALPHA_IN(0)] = ICW(IN(R_FOG, 1, 0), IN(R_ZERO, 0, MAP_UINV), 0, 0);
+    cs.w[XL_CS_ALPHA_OUT(0)] = OCW(0, R_R1, 0);
     final_passes(&cs, R_R1);
     pp.fogc[0] = 0.25f; pp.fogc[1] = 0.5f; pp.fogc[2] = 0.75f; pp.fogc[3] = 0.9f;
     ci.fog[0] = 1.5f;
@@ -892,8 +892,8 @@ static void test_combiners(void)
     /* V1+R0 sum (register 14): v1 + r0 with complements (CW1 bits 6 and 5), clamp bit 7; E x F (15) */
     memset(&cs, 0, sizeof cs);
     stage_count(&cs, 1, 0);
-    cs.w[XL_CS_COLOR_IN] = ICW(IN(R_V0, 0, 0), IN(R_ZERO, 0, MAP_UINV), 0, 0);
-    cs.w[XL_CS_COLOR_OUT] = OCW(0, R_R0, 0);           /* r0 = v0 */
+    cs.w[XL_CS_COLOR_IN(0)] = ICW(IN(R_V0, 0, 0), IN(R_ZERO, 0, MAP_UINV), 0, 0);
+    cs.w[XL_CS_COLOR_OUT(0)] = OCW(0, R_R0, 0);           /* r0 = v0 */
     cs.w[XL_CS_FINAL0] = ICW(0, 0, IN(R_SUM, 0, 0), IN(R_PROD, 0, 0));
     cs.w[XL_CS_FINAL1] = ICW(IN(R_T0, 0, 0), IN(R_V0, 0, 0), IN(R_SUM, 1, 0), 0);
     if (combine(&cs, 1, &ci, &pp, o))
@@ -962,8 +962,8 @@ static void test_stage_queries(void)
     regs[0x1E70 / 4] = 9;
     regs[0x1E78 / 4] = 10;
     xl_comb_capture(regs, &cs);
-    EXPECT(cs.w[XL_CS_COLOR_IN] == 1 && cs.w[XL_CS_COLOR_IN + 7] == 2 && cs.w[XL_CS_COLOR_OUT] == 3);
-    EXPECT(cs.w[XL_CS_ALPHA_IN] == 4 && cs.w[XL_CS_ALPHA_OUT + 7] == 5 && cs.w[XL_CS_CONTROL] == 6);
+    EXPECT(cs.w[XL_CS_COLOR_IN(0)] == 1 && cs.w[XL_CS_COLOR_IN(7)] == 2 && cs.w[XL_CS_COLOR_OUT(0)] == 3);
+    EXPECT(cs.w[XL_CS_ALPHA_IN(0)] == 4 && cs.w[XL_CS_ALPHA_OUT(7)] == 5 && cs.w[XL_CS_CONTROL] == 6);
     EXPECT(cs.w[XL_CS_FINAL0] == 7 && cs.w[XL_CS_FINAL1] == 8 && cs.w[XL_CS_STAGES] == 9);
     EXPECT(cs.w[XL_CS_STAGE_INPUT] == 10);
 
@@ -987,11 +987,11 @@ static void test_stage_queries(void)
     cs.w[XL_CS_STAGES] = 2u << 5;
     EXPECT(!xl_stage_read(&cs, 1));
     cs.w[XL_CS_CONTROL] = 1;
-    cs.w[XL_CS_ALPHA_IN] = ICW(0, 0, IN(R_T1, 1, 0), 0);
+    cs.w[XL_CS_ALPHA_IN(0)] = ICW(0, 0, IN(R_T1, 1, 0), 0);
     EXPECT(xl_stage_read(&cs, 1));
     /* in a stage beyond the count: not read */
-    cs.w[XL_CS_ALPHA_IN] = 0;
-    cs.w[XL_CS_COLOR_IN + 1] = ICW(IN(R_T1, 0, 0), 0, 0, 0);
+    cs.w[XL_CS_ALPHA_IN(0)] = 0;
+    cs.w[XL_CS_COLOR_IN(1)] = ICW(IN(R_T1, 0, 0), 0, 0, 0);
     EXPECT(!xl_stage_read(&cs, 1));
     /* final inputs: CW0 any byte, CW1 bytes 3..1 (byte 0 is not an input) */
     cs.w[XL_CS_FINAL1] = IN(R_T1, 0, 0);

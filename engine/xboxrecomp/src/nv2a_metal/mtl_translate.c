@@ -74,17 +74,18 @@ void xl_text_release(XlText *t)
 
 void xl_comb_capture(const uint32_t *regs, XlCombState *out)
 {
-    for (int i = 0; i < 8; i++) {
-        out->w[XL_CS_COLOR_IN + i] = regs[0x0AC0 / 4 + i];
-        out->w[XL_CS_COLOR_OUT + i] = regs[0x1E40 / 4 + i];
-        out->w[XL_CS_ALPHA_IN + i] = regs[0x0260 / 4 + i];
-        out->w[XL_CS_ALPHA_OUT + i] = regs[0x0AA0 / 4 + i];
-    }
+    out->w[XL_CS_STAGES] = regs[0x1E70 / 4];
+    out->w[XL_CS_STAGE_INPUT] = regs[0x1E78 / 4];
     out->w[XL_CS_CONTROL] = regs[0x1E60 / 4];
     out->w[XL_CS_FINAL0] = regs[0x0288 / 4];
     out->w[XL_CS_FINAL1] = regs[0x028C / 4];
-    out->w[XL_CS_STAGES] = regs[0x1E70 / 4];
-    out->w[XL_CS_STAGE_INPUT] = regs[0x1E78 / 4];
+    for (int s = 0; s < 8; s++) {
+        uint32_t *g = &out->w[XL_CS_COLOR_IN(s)];
+        g[0] = regs[0x0AC0 / 4 + s];
+        g[1] = regs[0x0260 / 4 + s];
+        g[2] = regs[0x1E40 / 4 + s];
+        g[3] = regs[0x0AA0 / 4 + s];
+    }
 }
 
 unsigned xl_stage_mode(const XlCombState *cs, int t)
@@ -119,9 +120,9 @@ int xl_stage_read(const XlCombState *cs, int t)
         stages = 8;
     for (unsigned s = 0; s < stages; s++)
         for (int b = 0; b < 4; b++) {
-            if (((cs->w[XL_CS_COLOR_IN + s] >> (8 * b)) & 0xF) == want)
+            if (((cs->w[XL_CS_COLOR_IN(s)] >> (8 * b)) & 0xF) == want)
                 return 1;
-            if (((cs->w[XL_CS_ALPHA_IN + s] >> (8 * b)) & 0xF) == want)
+            if (((cs->w[XL_CS_ALPHA_IN(s)] >> (8 * b)) & 0xF) == want)
                 return 1;
         }
     for (int b = 0; b < 4; b++)
@@ -557,8 +558,8 @@ static void scaled(char *out, size_t cap, const char *e, unsigned code)
 
 static void emit_general_stage(XlText *t, const XlCombState *cs, int s)
 {
-    uint32_t ci = cs->w[XL_CS_COLOR_IN + s], co = cs->w[XL_CS_COLOR_OUT + s];
-    uint32_t ai = cs->w[XL_CS_ALPHA_IN + s], ao_w = cs->w[XL_CS_ALPHA_OUT + s];
+    uint32_t ci = cs->w[XL_CS_COLOR_IN(s)], co = cs->w[XL_CS_COLOR_OUT(s)];
+    uint32_t ai = cs->w[XL_CS_ALPHA_IN(s)], ao_w = cs->w[XL_CS_ALPHA_OUT(s)];
     uint32_t ctl = cs->w[XL_CS_CONTROL];
     int uc0 = (ctl >> 12) & 1, uc1 = (ctl >> 16) & 1;
     static const char *names = "abcd";

@@ -30,19 +30,22 @@
 extern "C" {
 #endif
 
-/* ---- the registers that select the pixel program ---- */
+/* ---- the registers that select the pixel program ----
+ * Grouped as the translator reads them: the texture stage set-up first, then the combiner's
+ * global words, then each general combiner stage's four words together. */
 enum {
-    XL_CS_COLOR_IN = 0,         /* SET_COMBINER_COLOR_ICW[0..7]   (0x0AC0) */
-    XL_CS_COLOR_OUT = 8,        /* SET_COMBINER_COLOR_OCW[0..7]   (0x1E40) */
-    XL_CS_ALPHA_IN = 16,        /* SET_COMBINER_ALPHA_ICW[0..7]   (0x0260) */
-    XL_CS_ALPHA_OUT = 24,       /* SET_COMBINER_ALPHA_OCW[0..7]   (0x0AA0) */
-    XL_CS_CONTROL = 32,         /* SET_COMBINER_CONTROL           (0x1E60) */
-    XL_CS_FINAL0 = 33,          /* SET_COMBINER_SPECULAR_FOG_CW0  (0x0288) */
-    XL_CS_FINAL1 = 34,          /* SET_COMBINER_SPECULAR_FOG_CW1  (0x028C) */
-    XL_CS_STAGES = 35,          /* SET_SHADER_STAGE_PROGRAM       (0x1E70) */
-    XL_CS_STAGE_INPUT = 36,     /* SET_SHADER_OTHER_STAGE_INPUT   (0x1E78) */
-    XL_CS_COUNT = 37
+    XL_CS_STAGES = 0,           /* SET_SHADER_STAGE_PROGRAM       (0x1E70) */
+    XL_CS_STAGE_INPUT = 1,      /* SET_SHADER_OTHER_STAGE_INPUT   (0x1E78) */
+    XL_CS_CONTROL = 2,          /* SET_COMBINER_CONTROL           (0x1E60) */
+    XL_CS_FINAL0 = 3,           /* SET_COMBINER_SPECULAR_FOG_CW0  (0x0288) */
+    XL_CS_FINAL1 = 4,           /* SET_COMBINER_SPECULAR_FOG_CW1  (0x028C) */
+    XL_CS_GENERAL = 5,          /* stage s at XL_CS_GENERAL + 4 s: */
+    XL_CS_COUNT = XL_CS_GENERAL + 4 * 8
 };
+#define XL_CS_COLOR_IN(s) (XL_CS_GENERAL + 4 * (s) + 0)    /* SET_COMBINER_COLOR_ICW[s] (0x0AC0) */
+#define XL_CS_ALPHA_IN(s) (XL_CS_GENERAL + 4 * (s) + 1)    /* SET_COMBINER_ALPHA_ICW[s] (0x0260) */
+#define XL_CS_COLOR_OUT(s) (XL_CS_GENERAL + 4 * (s) + 2)   /* SET_COMBINER_COLOR_OCW[s] (0x1E40) */
+#define XL_CS_ALPHA_OUT(s) (XL_CS_GENERAL + 4 * (s) + 3)   /* SET_COMBINER_ALPHA_OCW[s] (0x0AA0) */
 typedef struct {
     uint32_t w[XL_CS_COUNT];
 } XlCombState;
