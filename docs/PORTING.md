@@ -18,7 +18,7 @@ Vulkan. reUndr-ps5 (bystritskiy) is a PS5 port of the same tree; only its disc c
 
 ## 1. The disc
 
-- The ISO is a stripped XISO: `python -m tools.xiso unpack` (xboxrecomp's) or `mac/xiso.py` extract it.
+- The ISO is a stripped XISO: `python -m tools.xiso unpack` (xboxrecomp's) or `mac/xdvdfs.py` (our own reader) extract it.
 - **Whole-file hashes don't identify the disc.** This disc's `default.xbe` has a different SHA-256 than reUndr-ps5's reference,
   but all ten stored section digests match it. Its `.text` doesn't match its own stored digest: a few bytes were patched by the
   tool that made the image (extract-xiso's media patch). So the check (`mac/xbe_check.py`, after reUndr's `xbe_check.c`) compares

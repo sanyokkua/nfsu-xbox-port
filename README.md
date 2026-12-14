@@ -210,7 +210,7 @@ Capstone (pip). The repository and the DMG hold no game files and no translated 
 ```sh
 brew install cmake ninja
 python3 -m venv .venv && .venv/bin/pip install 'capstone<6'
-python3 mac/import_disc.py <your .iso> game/extracted   # your disc's files, checked
+python3 mac/copy_disc.py <your .iso> game/extracted   # your disc's files, copied out (the probe, installer/probe.py, checks the disc)
 tools/build_deps.sh                   # SDL3 + sdl2-compat for macOS 15+ -> build/deps
 tools/build_release.sh                # translate (engine/gen) + build -> build/release/nfsu2_recomp
 tools/smoke.sh                        # boot check: 75 s, START presses, the settings menu, the last frame not black
@@ -237,7 +237,7 @@ To everyone whose work this is built on:
 | [nfsu2-ios](https://github.com/myUdav4iik/nfsu2-ios) | myUdav4iik | the Apple host and the Metal renderer | no license file; as above |
 | [xboxrecomp](https://github.com/sp00nznet/xboxrecomp) | sp00nz | the Xbox translator and runtime | MIT |
 | [xemu](https://github.com/xemu-project/xemu) | xemu team | the audio chip and graphics parts in xboxrecomp | LGPL-2.1-or-later |
-| [NFSU2Deadware](https://github.com/LeoDeadware/NFSU2Deadware) | LeoDeadware | the Mac engine patches (resolution, effects, pacing, mip chains), the installer's idea, kit, import and icon | MIT |
+| [NFSU2Deadware](https://github.com/LeoDeadware/NFSU2Deadware) | LeoDeadware | the Mac engine patches (resolution, effects, pacing, mip chains) and the idea of building the game on the player's Mac | MIT |
 | [reUndr-ps5](https://github.com/bystritskiy/reUndr-ps5) | bystritskiy | the disc check by the executable's section digests | MIT |
 | [Dear ImGui](https://github.com/ocornut/imgui) | Omar Cornut | draws the settings overlay | MIT |
 | [Roboto](https://fonts.google.com/specimen/Roboto) | Google | the settings overlay's font | Apache-2.0 |
@@ -251,8 +251,8 @@ The license texts are in [LICENSES/](LICENSES/) and in the installer (`Contents/
 
 GPL-3.0-or-later ([LICENSE](LICENSE), [NOTICE](NOTICE)). The files of nfsu1-sw and nfsu2-ios keep their authorship; how
 `engine/` was made from them is in [docs/upstream-patches/](docs/upstream-patches/), and later changes are in this repository's
-history. **If you reuse this code, keep the credit to those projects and their links**, as we do. NFSU2Deadware's code and
-scripts stay under the MIT License, xboxrecomp's xemu parts under the LGPL-2.1 (the installer links them on your Mac, so they can
+history. **If you reuse this code, keep the credit to those projects and their links**, as we do. NFSU2Deadware's code
+stays under the MIT License, xboxrecomp's xemu parts under the LGPL-2.1 (the installer links them on your Mac, so they can
 be relinked with your own versions).
 
 ## Legal notice

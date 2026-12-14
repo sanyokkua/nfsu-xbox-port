@@ -7,7 +7,7 @@ change the certificate and a few .text bytes but leave the stored digests alone,
 script says whether .text is pristine (its data matches its stored digest) or patched.
 The other sections' data must match their stored digests too.
 Exit 0 = supported, 5 = NFS Underground, another build or region, 4 = another game, 2 = not an XBE.
-    python3 -I mac/xbe_check.py <default.xbe>     (also imported by mac/import_disc.py: check(data))"""
+    python3 -I mac/xbe_check.py <default.xbe>     (also imported by installer/probe.py: check(data))"""
 import hashlib, struct, sys
 
 TITLE_ID = 0x45410047
