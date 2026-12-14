@@ -223,3 +223,12 @@ if(NINTENDO_SWITCH)
         nx_create_nro(${PROJECT_NAME} NACP "${NFSU2_NACP}")
     endif()
 endif()
+
+# Unit tests (ctest): the save-folder path rules of kernel_path.c.
+if(APPLE)
+    enable_testing()
+    add_executable(test_kernel_path tests/test_kernel_path.c ${XBOXRECOMP_DIR}/src/kernel/kernel_path.c)
+    target_include_directories(test_kernel_path PRIVATE ${XBOXRECOMP_DIR}/src/kernel ${XBOXRECOMP_DIR}/src)
+    target_link_libraries(test_kernel_path PRIVATE platform)
+    add_test(NAME kernel_path COMMAND test_kernel_path)
+endif()

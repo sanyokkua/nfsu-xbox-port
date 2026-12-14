@@ -1107,6 +1107,7 @@ void sub_0011BC20(void)
 #include <sys/stat.h>
 #include <strings.h>
 #include <time.h>
+#include "kernel.h"
 
 #define NFSU1_LOGIN_PENDING 0x00286195u
 #define FE_TICK             0xC98356BAu     /* every frame */
@@ -1123,57 +1124,48 @@ static int s_al_stage, s_al_checked;
 static uint32_t s_al_main;
 static char s_al_name[32];              /* newest save's profile */
 
-/* Newest <name>.nfs under game/UDATA/45410047/<id>/: its name, and how
- * many there are. */
+/* Newest <name>.nfs under UDATA/45410047/<id>/: its name, and how many there
+ * are. UDATA is where the kernel puts \\Device\\Harddisk0\\Partition1\\UDATA
+ * (the save dir, not the game dir): asked of the kernel's own path layer so the
+ * two cannot drift. */
 static int autoload_find_save(void)
 {
-    const char *game = getenv("NFSU2_GAME_DIR");
     char dir[600], sub[700], path[800];
-    struct dirent *u, *s, *f;
-    DIR *du, *ds, *df;
+    struct dirent *s, *f;
+    DIR *ds, *df;
     time_t best = 0;
     int count = 0;
 
-#if defined(__SWITCH__)
-    if (!game || !*game) game = "sdmc:/switch/nfsu1x/game";
-#else
-    if (!game || !*game) game = "game";
-#endif
-    if (!(du = opendir(game)))
+    if (!xbox_translate_path("\\Device\\Harddisk0\\Partition1\\UDATA\\45410047",
+                             dir, sizeof dir))
         return 0;
-    while ((u = readdir(du))) {                 /* UDATA, any case */
-        if (strcasecmp(u->d_name, "UDATA"))
+    if (!(ds = opendir(dir)))
+        return 0;
+    while ((s = readdir(ds))) {             /* one folder per save */
+        if (s->d_name[0] == '.')
             continue;
-        snprintf(dir, sizeof dir, "%s/%s/45410047", game, u->d_name);
-        if (!(ds = opendir(dir)))
+        snprintf(sub, sizeof sub, "%s/%s", dir, s->d_name);
+        if (!(df = opendir(sub)))
             continue;
-        while ((s = readdir(ds))) {             /* one folder per save */
-            if (s->d_name[0] == '.')
+        while ((f = readdir(df))) {
+            size_t n = strlen(f->d_name);
+            struct stat st;
+            if (n < 5 || n - 4 >= sizeof s_al_name ||
+                strcasecmp(f->d_name + n - 4, ".nfs"))
                 continue;
-            snprintf(sub, sizeof sub, "%s/%s", dir, s->d_name);
-            if (!(df = opendir(sub)))
+            snprintf(path, sizeof path, "%s/%s", sub, f->d_name);
+            if (stat(path, &st) != 0)
                 continue;
-            while ((f = readdir(df))) {
-                size_t n = strlen(f->d_name);
-                struct stat st;
-                if (n < 5 || n - 4 >= sizeof s_al_name ||
-                    strcasecmp(f->d_name + n - 4, ".nfs"))
-                    continue;
-                snprintf(path, sizeof path, "%s/%s", sub, f->d_name);
-                if (stat(path, &st) != 0)
-                    continue;
-                count++;
-                if (st.st_mtime >= best) {
-                    best = st.st_mtime;
-                    memcpy(s_al_name, f->d_name, n - 4);
-                    s_al_name[n - 4] = 0;
-                }
+            count++;
+            if (st.st_mtime >= best) {
+                best = st.st_mtime;
+                memcpy(s_al_name, f->d_name, n - 4);
+                s_al_name[n - 4] = 0;
             }
-            closedir(df);
         }
-        closedir(ds);
+        closedir(df);
     }
-    closedir(du);
+    closedir(ds);
     return count;
 }
 

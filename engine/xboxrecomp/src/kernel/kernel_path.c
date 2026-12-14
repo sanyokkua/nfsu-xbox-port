@@ -7,6 +7,9 @@
  *   T:\               -> <save_dir>/TitleData/
  *   U:\               -> <save_dir>/UserData/
  *   Z:\               -> <save_dir>/Cache/
+ *   \Device\Harddisk0\Partition1\UDATA and \TDATA (the title's own saves)
+ *                     -> <save_dir>/UDATA and <save_dir>/TDATA, not the game
+ *                        dir, so the game dir stays replaceable
  *
  * The Win32 build emits UTF-16 paths (for CreateFileW); the Linux build
  * emits UTF-8 paths with '/' separators (for open()).
@@ -80,6 +83,45 @@ static const path_rule s_rules[] = {
     { "\\??\\T:\\",                           1, "\\TitleData","/TitleData"  },
 };
 #define PATH_RULE_COUNT ((int)(sizeof(s_rules) / sizeof(s_rules[0])))
+
+/*
+ * The title's own save folders on the game partition: UDATA and TDATA, whole
+ * path components, any case. They go to the save dir (<save_dir>/UDATA,
+ * <save_dir>/TDATA, which do not clash with the U:/T: folders UserData and
+ * TitleData), never into the game dir. Checked before s_rules.
+ *
+ * On a match returns 1 and sets *remainder to the path below the folder (no
+ * leading separator) and *sub_posix / *sub_win to the folder's name below the
+ * save dir. "UDATAX" and "UDAT" do not match.
+ */
+static int save_folder_rule(const char* xbox_path, const char** remainder,
+                            const char** sub_posix, const char** sub_win)
+{
+    static const struct { const char* name; const char* posix; const char* win; } dirs[] = {
+        { "UDATA", "/UDATA", "\\UDATA" },
+        { "TDATA", "/TDATA", "\\TDATA" },
+    };
+    int skip = match_prefix(xbox_path, "\\Device\\Harddisk0\\Partition1\\");
+    int i;
+
+    if (!skip)
+        return 0;
+    for (i = 0; i < 2; i++) {
+        const char* rest = xbox_path + skip;
+        int n = match_prefix(rest, dirs[i].name);
+
+        if (n && (rest[n] == '\0' || rest[n] == '\\' || rest[n] == '/')) {
+            rest += n;
+            while (*rest == '\\' || *rest == '/')
+                rest++;
+            *remainder = rest;
+            *sub_posix = dirs[i].posix;
+            *sub_win   = dirs[i].win;
+            return 1;
+        }
+    }
+    return 0;
+}
 
 /*
  * Rewrite a path through a drive letter the title mapped for itself.
@@ -442,6 +484,14 @@ BOOL xbox_translate_path(const char* xbox_path, xbox_host_char* host_path_buf, D
         return TRUE;
     }
 
+    {
+        const char* sub_posix_unused;
+        if (save_folder_rule(xbox_path, &remainder, &sub_posix_unused, &sub_dir)) {
+            base_dir = s_save_dir;
+            goto translate;
+        }
+    }
+
     for (int i = 0; i < PATH_RULE_COUNT; i++) {
         skip = match_prefix(xbox_path, s_rules[i].prefix);
         if (skip) {
@@ -705,6 +755,14 @@ BOOL xbox_translate_path(const char* xbox_path, xbox_host_char* host_path_buf, D
                      s_save_dir, digit);
             XBOX_TRACE(XBOX_LOG_PATH, "%s -> %s", xbox_path, host_path_buf);
             return TRUE;
+        }
+    }
+
+    {
+        const char* sub_win_unused;
+        if (save_folder_rule(xbox_path, &remainder, &sub_dir, &sub_win_unused)) {
+            base_dir = s_save_dir;
+            goto translate;
         }
     }
 
