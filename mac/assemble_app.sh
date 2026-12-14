@@ -1,16 +1,26 @@
 #!/bin/bash
-# The game's .app from a built binary: SDL2 (sdl2-compat) and SDL3 in Frameworks, the icon in Resources, ad-hoc signed. Run by
-# the installer on the player's Mac and by tools/make_app.sh (dev).
-#   mac/assemble_app.sh <binary> <libs dir: libSDL2-2.0.0.dylib, libSDL3.0.dylib> <icon .icns or -> <app path> <version>
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 sanyokkua and contributors
+# Puts the game's .app together from the built program: SDL2 (sdl2-compat) and SDL3 in Frameworks, the icon in
+# Resources, ad hoc signed.
+#
+#   assemble_app.sh <binary> <libs dir> <icon .icns, or - for none> <app path> <version>
+#
+# <libs dir> holds libSDL2-2.0.0.dylib and libSDL3.0.dylib. It writes only inside <app path> (made if missing) and
+# refuses a folder that already holds an app. Moving the app into place is the caller's job (install_steps.sh).
 set -euo pipefail
+
+[ $# -eq 5 ] || { echo "usage: $0 <binary> <libs dir> <icon.icns|-> <app path> <version>" >&2; exit 2; }
 BIN="$1" LIBS="$2" ICON="$3" APP="$4" VERSION="$5"
-rm -rf "$APP.part"
-mkdir -p "$APP.part/Contents/MacOS" "$APP.part/Contents/Frameworks" "$APP.part/Contents/Resources"
-cp "$BIN" "$APP.part/Contents/MacOS/nfsu1"
-cp "$LIBS/libSDL2-2.0.0.dylib" "$APP.part/Contents/Frameworks/"
-cp "$LIBS/libSDL3.0.dylib" "$APP.part/Contents/Frameworks/libSDL3.dylib"   # sdl2-compat loads @loader_path/libSDL3.dylib
-[[ "$ICON" == - ]] || cp "$ICON" "$APP.part/Contents/Resources/nfsu1.icns"
-cat > "$APP.part/Contents/Info.plist" <<PLIST
+[ ! -e "$APP/Contents" ] || { echo "$APP already holds an app" >&2; exit 1; }
+
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Frameworks" "$APP/Contents/Resources"
+cp "$BIN" "$APP/Contents/MacOS/nfsu1"
+cp "$LIBS/libSDL2-2.0.0.dylib" "$APP/Contents/Frameworks/"
+cp "$LIBS/libSDL3.0.dylib" "$APP/Contents/Frameworks/libSDL3.dylib"   # sdl2-compat loads @loader_path/libSDL3.dylib
+[ "$ICON" = - ] || cp "$ICON" "$APP/Contents/Resources/nfsu1.icns"
+
+cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
@@ -28,6 +38,6 @@ cat > "$APP.part/Contents/Info.plist" <<PLIST
   <key>GCSupportsControllerUserInteraction</key><true/>
 </dict></plist>
 PLIST
-codesign --force --sign - "$APP.part/Contents/Frameworks/"*.dylib >/dev/null 2>&1
-codesign --force --sign - "$APP.part" >/dev/null 2>&1
-rm -rf "$APP" && mv "$APP.part" "$APP"
+
+codesign --force --sign - "$APP"/Contents/Frameworks/*.dylib >/dev/null 2>&1
+codesign --force --sign - "$APP" >/dev/null 2>&1
