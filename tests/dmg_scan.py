@@ -2,7 +2,7 @@
 # Copyright (c) 2026 sanyokkua and contributors
 """Scans a mounted DMG for game code and game data. Used by tests/dmg_no_game_code.sh.
 
-    /usr/bin/python3 -I tests/dmg_scan.py <mounted DMG folder> <disc: an image, or a folder of extracted files>
+    /usr/bin/python3 -IB tests/dmg_scan.py <mounted DMG folder> <disc: an image, or a folder of extracted files>
 
 The disc is read through mac/xdvdfs.py when it is an image. Exit 0: clean. Exit 1: at least one FAIL line was printed.
 Python 3.9 standard library only.

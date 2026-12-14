@@ -16,14 +16,14 @@ DMG="$OUT/NFS-Underground-$VERSION.dmg"
 [ -z "$(git status --porcelain -- engine mac installer tools VERSION CHANGELOG.md)" ] ||
   { echo "uncommitted changes in the kit's sources (engine, mac, installer, tools): commit them first"; exit 1; }
 [ -f build/deps/lib/libSDL3.0.dylib ] || { echo "run tools/build_deps.sh first"; exit 1; }
-IVER="$(/usr/bin/python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["version"])' installer/installer.json)"
+IVER="$(/usr/bin/python3 -IB -c 'import json,sys; print(json.load(open(sys.argv[1]))["version"])' installer/installer.json)"
 [ "$IVER" = "$VERSION" ] || { echo "installer/installer.json says version $IVER, VERSION says $VERSION: make them the same"; exit 1; }
 cmake --build build/release >/dev/null
 
 rm -rf "$OUT" && mkdir -p "$STAGE" "$KIT/bin" "$KIT/mac/icon" "$KIT/libs" "$KIT/licenses"
 
 # the kit: lifter, runtime objects, link line (tools/kit.py)
-/usr/bin/python3 -I tools/kit.py build/release "$KIT"
+/usr/bin/python3 -IB tools/kit.py build/release "$KIT"
 # what the installer app runs: the probe and the install steps (installer.json names them under kit/bin/)
 cp installer/probe.py "$KIT/bin/probe"
 cp installer/install_steps.sh "$KIT/bin/install_steps.sh"
@@ -46,9 +46,7 @@ echo "$NAME for Mac $VERSION ($(git rev-parse --short HEAD)): the source of ever
 installer/build_installer.sh "$ROOT/$STAGE" --config "$ROOT/installer/installer.json" --changelog "$ROOT/CHANGELOG.md" \
   --kit "$ROOT/$KIT"
 [ -d "$APP" ] || { echo "the installer app was not built: $APP"; exit 1; }
-# the build's debug symbols name this Mac's folders: drop them, then sign again
-strip -S "$APP/Contents/MacOS/InstallerApp" 2>/dev/null
-codesign --force --sign - "$APP" >/dev/null 2>&1 && codesign -v "$APP"
+# (build_installer.sh strips the debug symbols and signs the app again)
 
 # the DMG's other files
 cp docs/dmg/read-me-first.txt "$STAGE/Read me first.txt"

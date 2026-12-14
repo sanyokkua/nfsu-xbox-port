@@ -3,7 +3,7 @@
 # Copyright (c) 2026 sanyokkua and contributors
 """The installer's copy step: the player's disc image or folder into the game folder.
 
-    /usr/bin/python3 -I copy_disc.py <source> <dest dir>
+    /usr/bin/python3 -IB copy_disc.py <source> <dest dir>
 
 <source> is a disc image (.iso, .xiso, .bin, .cue; read with xdvdfs.py) or a folder of the game's files. Everything is
 copied into <dest>.part first (files are streamed in 1 MiB chunks), then moved into <dest>:

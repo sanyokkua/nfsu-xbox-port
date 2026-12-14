@@ -161,7 +161,14 @@ static const OverlayRow g_rows[] = {
    k_kbd, COUNT(k_kbd), 0, 0, 0, "NFSU2_KEYBOARD", k_kbd_v, apply_keyboard, 0, 0, 0, 0, 0},
 };
 
-static const OverlayGameInfo g_info = {"NFS Underground", "Xbox", OV_PAD_XBOX};
+// The folders the running game really uses: NFSU2_GAME_DIR (a test run, tools/play.sh, or what apple_player_setup() took from
+// paths.ini) and XDG_DATA_HOME (the saves). Unset: the overlay's own paths.ini reading gives the same answer (logs always).
+static void nfsu1_paths(OverlayPaths *out) {
+  out->game = getenv("NFSU2_GAME_DIR");
+  out->saves = getenv("XDG_DATA_HOME");
+}
+// stick_as_dpad 0: the Xbox console has sticks, the field does nothing here.
+static const OverlayGameInfo g_info = {"NFS Underground", "Xbox", OV_PAD_XBOX, nfsu1_paths, 0};
 
 // What each control does in the game (the manual's "Complete Controls", 2003) and its default keys. The keys are the ones
 // the keyboard-as-controller always had (arrows, A/D, W/S, Enter, Esc, Space, Left Shift, Q/E, Tab, P, I/J/K/L), tied to the

@@ -12,7 +12,7 @@ WORK="$(mktemp -d "${TMPDIR:-/tmp}/nfsu1bad.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT
 
 mkdir "$WORK/stage"
-/usr/bin/python3 -I - "$ROOT" "$DISC" "$WORK/stage/readme-data.txt" <<'PY'
+/usr/bin/python3 -IB - "$ROOT" "$DISC" "$WORK/stage/readme-data.txt" <<'PY'
 import os, struct, sys
 root, disc, out = sys.argv[1:4]
 sys.path.insert(0, os.path.join(root, "mac"))

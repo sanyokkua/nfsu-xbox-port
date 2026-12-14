@@ -3,7 +3,7 @@
 """Tests of installer/install_steps.sh: the settings and saves migration, the app swap, the rebuild disc check.
 
 The script only defines functions when it is sourced, so each test sources it in bash with PORT_* pointing at a
-temporary folder. Run: /usr/bin/python3 -I -m unittest discover -s tests -p 'test_*.py'
+temporary folder. Run: /usr/bin/python3 -IB -m unittest discover -s tests -p 'test_*.py'
 """
 import os
 import subprocess

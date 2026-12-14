@@ -1,9 +1,9 @@
-#!/usr/bin/env python3
+#!/usr/bin/env -S python3 -IB
 # SPDX-License-Identifier: MIT
 # Copyright (c) 2026 sanyokkua and contributors
 """Fills the installer's kit folder with what the player's Mac needs to build the game.
 
-    python3 -I tools/kit.py <build dir> <kit dir>
+    python3 -IB tools/kit.py <build dir> <kit dir>
 
 Writes three folders into <kit dir> (it replaces them, and touches nothing else there):
 

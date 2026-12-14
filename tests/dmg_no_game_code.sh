@@ -21,7 +21,7 @@ MNT="$(mktemp -d "${TMPDIR:-/tmp}/nfsu1dmg.XXXXXX")"
 hdiutil attach -quiet -nobrowse -readonly -mountpoint "$MNT" "$DMG"
 trap 'hdiutil detach -quiet "$MNT"; rmdir "$MNT"' EXIT
 
-if /usr/bin/python3 -I "$ROOT/tests/dmg_scan.py" "$MNT" "$DISC"; then
+if /usr/bin/python3 -IB "$ROOT/tests/dmg_scan.py" "$MNT" "$DISC"; then
   echo "dmg_no_game_code: PASS ($DMG)"
 else
   echo "dmg_no_game_code: FAILED ($DMG)"

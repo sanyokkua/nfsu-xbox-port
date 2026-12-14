@@ -12,6 +12,6 @@ mkdir -p "$T/home" "$T/dump"; cp -c -R "$ROOT/game/extracted" "$T/game"
 grep -q "smoke time limit reached" "$T/run.log" || { echo "smoke: FAIL (no clean exit) — $T/run.log"; tail -20 "$T/run.log"; exit 1; }
 LAST="$(find "$T/dump" -name 'm?????.bmp' | sort | tail -1)"
 [[ -n "$LAST" ]] || { echo "smoke: FAIL (no frame dumps)"; exit 1; }
-MEAN="$(python3 -I -c 'import sys;d=open(sys.argv[1],"rb").read()[54:];print(sum(d[::97])//max(1,len(d[::97])))' "$LAST")"
+MEAN="$(python3 -IB -c 'import sys;d=open(sys.argv[1],"rb").read()[54:];print(sum(d[::97])//max(1,len(d[::97])))' "$LAST")"
 [[ "$MEAN" -gt 8 ]] || { echo "smoke: FAIL (last frame black, mean $MEAN) — $LAST"; exit 1; }
 echo "smoke: OK ${SECS}s, $(find "$T/dump" -name 'm?????.bmp' | wc -l | tr -d ' ') frames, last mean $MEAN ($T)"
