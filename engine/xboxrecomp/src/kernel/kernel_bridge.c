@@ -2962,26 +2962,22 @@ static int kernel_raise_interrupt(uint32_t vector)
  * vblank as soon as it is queued (sub_002F2080, the immediate-when-late
  * flag), so frame times are not quantised to whole vblanks. */
 #define VBLANK_PERIOD_60_US 16683                 /* 59.94 Hz */
-/* RECOMP_VBLANK_HZ=120: a 119.88 Hz vblank (Mac 120 fps option; the title's
- * flip intervals are doubled where its pacing must stay, recomp_manual.c). */
+/* Period of the emulated vblank, read once. The Xbox's 59.94 Hz is the base; unless the
+ * presenter runs free (NFSU2_PRESENT=free) it is 60.00 Hz (16667 us), the display's own
+ * rate, so the title's frames line up with the panel and none is shown twice. A half
+ * period (RECOMP_VBLANK_HZ=120) is kept for experiments; RECOMP_VBLANK_US = 4000..40000
+ * overrides everything. The presenter reads the period and the next due time and may
+ * shift that time (xbox_vblank_nudge) to hold a fixed phase to the display. */
 static long long vblank_period_us(void)
 {
     static long long p;
     if (!p) {
-        const char *e = getenv("RECOMP_VBLANK_HZ");
-        p = e && atoi(e) == 120 ? VBLANK_PERIOD_60_US / 2 : VBLANK_PERIOD_60_US;
-        /* Presenting with display sync (NFSU2_PRESENT, default): the vblank
-         * runs at the display's 60.00 Hz and is phase-locked to it
-         * (xbox_vblank_nudge); a 59.94 Hz one repeats a frame on screen
-         * every 16.7 s. */
-        {
-            const char *m = getenv("NFSU2_PRESENT");
-            if (!m || strcmp(m, "free"))
-                p = p == VBLANK_PERIOD_60_US ? 16667 : 8333;
-        }
-        e = getenv("RECOMP_VBLANK_US");           /* display-pacing experiments */
-        if (e && atoi(e) >= 4000 && atoi(e) <= 40000)
-            p = atoi(e);
+        const char *hz = getenv("RECOMP_VBLANK_HZ"), *mode = getenv("NFSU2_PRESENT"), *us = getenv("RECOMP_VBLANK_US");
+        int half = hz && atoi(hz) == 120;
+        int locked = !mode || strcmp(mode, "free") != 0;
+        p = locked ? (half ? 8333 : 16667) : (half ? VBLANK_PERIOD_60_US / 2 : VBLANK_PERIOD_60_US);
+        if (us && atoi(us) >= 4000 && atoi(us) <= 40000)
+            p = atoi(us);
     }
     return p;
 }
@@ -2998,9 +2994,7 @@ static long long vb_now_us(void)
 }
 
 static long long     s_vb_next_us;                /* when the next vblank is due */
-/* Display phase lock (nv2a_metal.m present pacing): moves the next vblank by
- * us (positive = later) so the game's frames land at a fixed phase of the
- * display's refresh; small steps, called once per presented frame. */
+/* Presenter hooks (nv2a_post.m): shift the next due vblank by us (positive = later). */
 void xbox_vblank_nudge(long long us)
 {
     __atomic_fetch_add(&s_vb_next_us, us, __ATOMIC_RELAXED);
@@ -3034,27 +3028,25 @@ void xbox_vblank_report(double dt, char *buf, size_t n)
     last = c;
 }
 
-/* How long the timer thread may sleep before the next vblank is due.
- * A millisecond wait rounded up woke up to ~1.2 ms late (flip interval p99
- * 17.9 ms at 59.94 Hz: the Mac's 60 fps budget, owner 2026-11-07), so the
- * wait ends VB_FINE_US early and kernel_vblank_tick sleeps the rest to the
- * microsecond (POSIX; Windows keeps the millisecond wait). */
+/* How long the timer thread may block before the next vblank is due. A whole-millisecond
+ * wait can overshoot by a millisecond or more, so on POSIX the thread stops waiting
+ * VB_FINE_US early and kernel_vblank_tick sleeps the remainder to the microsecond. */
 #ifndef _WIN32
 #define VB_FINE_US 1500
 #endif
 static DWORD kernel_vblank_wait_ms(void)
 {
-    long long d = s_vb_next_us - vb_now_us();
+    long long left = s_vb_next_us - vb_now_us();
 #ifdef VB_FINE_US
-    if (d <= VB_FINE_US)
+    if (left <= VB_FINE_US)
         return 0;
-    d = (d - VB_FINE_US + 999) / 1000;
+    left -= VB_FINE_US;
 #else
-    if (d <= 0)
+    if (left <= 0)
         return 1;
-    d = (d + 999) / 1000;
 #endif
-    return d > 10 ? 10 : (DWORD)d;
+    left = (left + 999) / 1000;
+    return left > 10 ? 10 : (DWORD)left;
 }
 
 static void kernel_vblank_tick(void)
