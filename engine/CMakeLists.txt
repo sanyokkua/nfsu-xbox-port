@@ -203,6 +203,17 @@ if(APPLE)
     add_executable(test_win32_compat tests/test_win32_compat.c)
     target_link_libraries(test_win32_compat PRIVATE platform)
     add_test(NAME win32_compat COMMAND test_win32_compat)
+    # Guest kernel (own code): the guest ticket lock, dispatch lock, kernel depth, thread table, deferred start;
+    # and the timer table, vblank hold, contiguous arena and device bus.
+    add_executable(test_guest_sched tests/test_guest_sched.c ${XBOXRECOMP_DIR}/src/kernel/guest_sched.c)
+    target_include_directories(test_guest_sched PRIVATE ${XBOXRECOMP_DIR}/src/kernel ${XBOXRECOMP_DIR}/src)
+    target_link_libraries(test_guest_sched PRIVATE platform)
+    add_test(NAME guest_sched COMMAND test_guest_sched)
+    add_executable(test_kernel_parts tests/test_kernel_parts.c ${XBOXRECOMP_DIR}/src/kernel/contig_arena.c
+        ${XBOXRECOMP_DIR}/src/kernel/xbox_devbus.c)
+    target_include_directories(test_kernel_parts PRIVATE ${XBOXRECOMP_DIR}/src/kernel ${XBOXRECOMP_DIR}/src)
+    target_link_libraries(test_kernel_parts PRIVATE platform)
+    add_test(NAME kernel_parts COMMAND test_kernel_parts)
     # The NV2A -> MSL translator, run on the GPU (skips itself without a Metal device).
     add_executable(test_mtl_translate tests/test_mtl_translate.m ${XBOXRECOMP_DIR}/src/nv2a_metal/mtl_translate.c)
     target_include_directories(test_mtl_translate PRIVATE ${XBOXRECOMP_DIR}/src)

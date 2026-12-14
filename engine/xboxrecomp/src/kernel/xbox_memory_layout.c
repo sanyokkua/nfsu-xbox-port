@@ -15,6 +15,8 @@
 #include "xbox_memory_layout.h"
 #include "kernel.h"
 #include "guest_vmem.h"
+#include "contig_arena.h"
+#include "vblank_hold.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -999,26 +1001,22 @@ static long long nv2a_clock_us(void)
                        + (now.QuadPart % freq.QuadPart) * 1000000 / freq.QuadPart);
 }
 
-/* The vblank hold (K8): 0 not held, -1 held until the vblank DPC starts,
- * otherwise the microsecond at which it ends. */
+/* The vblank hold (vblank_hold.h). */
 static volatile long long s_vblank_hold;
 
 void xbox_Nv2aVblankArm(void)
 {
-    __atomic_store_n(&s_vblank_hold, -1LL, __ATOMIC_SEQ_CST);
+    vblank_hold_arm(&s_vblank_hold);
 }
 
-/* The DPC starts: 300 us more for it to read the bits. Only from "held". */
 void xbox_Nv2aVblankDpcStarted(void)
 {
-    long long expect = -1;
-    __atomic_compare_exchange_n(&s_vblank_hold, &expect, nv2a_clock_us() + 300,
-                                0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
+    vblank_hold_dpc_started(&s_vblank_hold, nv2a_clock_us());
 }
 
 void xbox_Nv2aVblankCancel(void)
 {
-    __atomic_store_n(&s_vblank_hold, 0LL, __ATOMIC_SEQ_CST);
+    vblank_hold_cancel(&s_vblank_hold);
 }
 
 /* D3D's vblank handler is about to run: it ends by acknowledging PCRTC and
@@ -1027,7 +1025,7 @@ void xbox_Nv2aVblankCancel(void)
 void xbox_Nv2aVblankTaken(void)
 {
     volatile uint32_t *regs = (volatile uint32_t *)g_nv2a_memory;
-    __atomic_store_n(&s_vblank_hold, 0LL, __ATOMIC_SEQ_CST);
+    vblank_hold_cancel(&s_vblank_hold);
     if (regs) {
         regs[NV2A_PMC_INTR_0 / 4] &= ~NV2A_PMC_PCRTC;
         regs[NV2A_PCRTC_INTR_0 / 4] &= ~NV2A_PCRTC_VBLANK;
@@ -1036,16 +1034,7 @@ void xbox_Nv2aVblankTaken(void)
 
 static int nv2a_vblank_held(void)
 {
-    long long h = __atomic_load_n(&s_vblank_hold, __ATOMIC_SEQ_CST);
-    if (h == -1)
-        return 1;
-    if (h > 0) {
-        if (nv2a_clock_us() < h)
-            return 1;
-        __atomic_compare_exchange_n(&s_vblank_hold, &h, 0LL, 0,
-                                    __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);   /* expired */
-    }
-    return 0;
+    return vblank_hold_active(&s_vblank_hold, nv2a_clock_us());
 }
 
 /* Interrupt hold for the executor's software-method traps: counted. The hold
@@ -3294,170 +3283,54 @@ void xbox_FreeThreadStack(uint32_t stack_top)
  * Grows up from the base; XBOX_GPU_INSTANCE_DEFAULT is carved off the top by
  * the GPU-instance bridge, so the two do not meet until the window is full.
  *
- * Freed blocks are reused (first fit, merged with free neighbours): a title
- * frees and reallocates textures and frame buffers as it loads areas, and a
- * window that only grows fills up within a long session. The block table is
- * address-ordered and covers [start, next) exactly; a free block at the top
- * moves `next` back down.
+ * Freed blocks are reused (contig_arena.c): a title frees and reallocates
+ * textures and frame buffers as it loads areas, and a window that only grows
+ * fills up within a long session.
  *
  * The arena starts above the loaded image, so the physical addresses it hands
  * out (VA - XBOX_CONTIG_BASE) never equal a low-RAM VA, which
  * MmGetPhysicalAddress passes through unchanged: a device can tell the two
  * apart (xbox_ContiguousIsPhysical). */
 #define CONTIG_MAX_BLOCKS 16384
-typedef struct { uint32_t start, size; uint32_t free; } ContigBlock;
-static ContigBlock s_contig[CONTIG_MAX_BLOCKS];
-static int         s_contig_n;
+static ContigBlock s_contig_store[CONTIG_MAX_BLOCKS];
+static ContigArena s_contig;            /* floor 0 until the first allocation */
 static SRWLOCK     s_contig_lock = SRWLOCK_INIT;
-static uint32_t    g_contig_floor;      /* 0 until the first allocation */
-static uint32_t    g_contig_next;       /* end of the last block */
-static uint32_t    g_contig_high;       /* the most `next` has ever been */
 static unsigned    s_contig_frees;
-
-/* Index of the last block starting at or below va, or -1. Under the lock. */
-static int contig_index_at(uint32_t va)
-{
-    int lo = 0, hi = s_contig_n - 1, found = -1;
-    while (lo <= hi) {
-        int mid = (lo + hi) / 2;
-        if (s_contig[mid].start <= va) {
-            found = mid;
-            lo = mid + 1;
-        } else {
-            hi = mid - 1;
-        }
-    }
-    return found;
-}
-
-static void contig_insert(int at, uint32_t start, uint32_t size, uint32_t is_free)
-{
-    memmove(&s_contig[at + 1], &s_contig[at], (size_t)(s_contig_n - at) * sizeof s_contig[0]);
-    s_contig[at].start = start;
-    s_contig[at].size = size;
-    s_contig[at].free = is_free;
-    s_contig_n++;
-}
-
-static void contig_drop(int at)
-{
-    memmove(&s_contig[at], &s_contig[at + 1], (size_t)(s_contig_n - at - 1) * sizeof s_contig[0]);
-    s_contig_n--;
-}
-
-/* Merge free block i with its free neighbours. */
-static void contig_merge(int i)
-{
-    if (i + 1 < s_contig_n && s_contig[i + 1].free) {
-        s_contig[i].size += s_contig[i + 1].size;
-        contig_drop(i + 1);
-    }
-    if (i > 0 && s_contig[i - 1].free) {
-        s_contig[i - 1].size += s_contig[i].size;
-        contig_drop(i);
-    }
-}
-
-/* A free block at the top goes back to the bump pointer. */
-static void contig_trim_top(void)
-{
-    if (s_contig_n && s_contig[s_contig_n - 1].free) {
-        g_contig_next = s_contig[s_contig_n - 1].start;
-        s_contig_n--;
-    }
-}
-
-static void contig_exhausted(uint32_t size)
-{
-    unsigned long long live = 0, free_bytes = 0, largest = 0;
-    int i;
-    for (i = 0; i < s_contig_n; i++) {
-        if (s_contig[i].free) {
-            free_bytes += s_contig[i].size;
-            if (s_contig[i].size > largest)
-                largest = s_contig[i].size;
-        } else {
-            live += s_contig[i].size;
-        }
-    }
-    fprintf(stderr, "  [CONTIG] arena exhausted (%u requested, %llu used of %u, %llu free below"
-                    " the top, %d blocks, largest free %llu)\n",
-            size, live, (unsigned)XBOX_CONTIG_SIZE, free_bytes, s_contig_n, largest);
-    fflush(stderr);
-}
 
 uint32_t xbox_ContiguousAlloc(uint32_t size, uint32_t alignment)
 {
-    const uint64_t limit = (uint64_t)XBOX_CONTIG_BASE + XBOX_CONTIG_SIZE
-                         - XBOX_GPU_INSTANCE_DEFAULT;
-    uint32_t result = 0, publish_hi = 0;
-    int i;
-
-    if (alignment < 4096) alignment = 4096;
-    if (size == 0) size = 1;
-    if (size > XBOX_CONTIG_SIZE)
-        return 0;
-    size = (size + 4095u) & ~4095u;
+    uint32_t result, high_before, publish_hi = 0;
 
     AcquireSRWLockExclusive(&s_contig_lock);
-    if (!g_contig_floor) {
+    if (!s_contig.floor) {
         uint32_t lo = g_xbox_image_hi ? ((g_xbox_image_hi + 0xFFFFu) & ~0xFFFFu) : 0;
-        g_contig_floor = g_contig_next = g_contig_high = XBOX_CONTIG_BASE + lo;
+        contig_arena_init(&s_contig, s_contig_store, CONTIG_MAX_BLOCKS,
+                          XBOX_CONTIG_BASE + lo,
+                          XBOX_CONTIG_BASE + XBOX_CONTIG_SIZE - XBOX_GPU_INSTANCE_DEFAULT);
     }
-    if (s_contig_n > CONTIG_MAX_BLOCKS - 2) {     /* a split adds up to two entries */
-        contig_exhausted(size);
-        ReleaseSRWLockExclusive(&s_contig_lock);
-        return 0;
-    }
-
-    /* First fit among the freed blocks. */
-    for (i = 0; i < s_contig_n; i++) {
-        uint32_t b = s_contig[i].start, end = b + s_contig[i].size, a;
-        if (!s_contig[i].free || s_contig[i].size < size)
-            continue;
-        a = (b + alignment - 1) & ~(alignment - 1);
-        if (a < b || (uint64_t)a + size > end)
-            continue;
-        if (a + size < end)                                 /* the tail stays free */
-            contig_insert(i + 1, a + size, end - (a + size), 1);
-        if (a > b) {                                        /* so does the gap below */
-            s_contig[i].size = a - b;
-            contig_insert(i + 1, a, size, 0);
-        } else {
-            s_contig[i].size = size;
-            s_contig[i].free = 0;
-        }
-        result = a;
-        break;
-    }
-
-    /* Otherwise at the top. */
-    if (!result) {
-        uint32_t a = (g_contig_next + alignment - 1) & ~(alignment - 1);
-        if ((uint64_t)a + size > limit) {
-            contig_exhausted(size);
-            ReleaseSRWLockExclusive(&s_contig_lock);
-            return 0;
-        }
-        if (a > g_contig_next) {                            /* alignment gap: free */
-            if (s_contig_n && s_contig[s_contig_n - 1].free)
-                s_contig[s_contig_n - 1].size += a - g_contig_next;
-            else
-                contig_insert(s_contig_n, g_contig_next, a - g_contig_next, 1);
-        }
-        contig_insert(s_contig_n, a, size, 0);
-        g_contig_next = a + size;
-        if (g_contig_next > g_contig_high) {
-            g_contig_high = g_contig_next;
-            publish_hi = g_contig_high;
-        }
-        result = a;
+    high_before = s_contig.high;
+    result = contig_arena_alloc(&s_contig, size, alignment);
+    if (result) {
+        size = contig_arena_block_size(&s_contig, result);
+        if (s_contig.high > high_before)
+            publish_hi = s_contig.high;
+    } else {
+        ContigStats st;
+        contig_arena_stats(&s_contig, &st);
+        fprintf(stderr, "  [CONTIG] arena exhausted (%u requested, %llu used of %u, %llu free below"
+                        " the top, %d blocks, largest free %llu)\n",
+                size, (unsigned long long)st.live, (unsigned)XBOX_CONTIG_SIZE,
+                (unsigned long long)st.free_below, st.blocks,
+                (unsigned long long)st.largest_free);
+        fflush(stderr);
     }
     ReleaseSRWLockExclusive(&s_contig_lock);
+    if (!result)
+        return 0;
 
     /* Only grows: a device may still hold the address of a freed block. */
     if (publish_hi)
-        xbox_contig_publish_range(g_contig_floor - XBOX_CONTIG_BASE,
+        xbox_contig_publish_range(s_contig.floor - XBOX_CONTIG_BASE,
                                   publish_hi - XBOX_CONTIG_BASE);
     memset((void *)((uintptr_t)result + g_memory_offset), 0, size);
     return result;
@@ -3467,21 +3340,16 @@ uint32_t xbox_ContiguousAlloc(uint32_t size, uint32_t alignment)
  * pointer, or a pinned block): the caller then tries the heap. */
 uint32_t xbox_ContiguousFree(uint32_t va)
 {
-    uint32_t size = 0;
-    int i;
+    uint32_t size;
 
     AcquireSRWLockExclusive(&s_contig_lock);
-    i = contig_index_at(va);
-    if (i >= 0 && s_contig[i].start == va && !s_contig[i].free) {
-        size = s_contig[i].size;
-        s_contig[i].free = 1;
-        contig_merge(i);
-        contig_trim_top();
+    size = s_contig.floor ? contig_arena_free(&s_contig, va) : 0;
+    if (size) {
         s_contig_frees++;
         if (s_contig_frees <= 4 || (s_contig_frees & 255) == 0)
             fprintf(stderr, "  [CONTIG] free #%u va=0x%08X (top %u KB, %d blocks)\n",
                     s_contig_frees, va,
-                    (unsigned)((g_contig_next - XBOX_CONTIG_BASE) / 1024), s_contig_n);
+                    (unsigned)((s_contig.next - XBOX_CONTIG_BASE) / 1024), s_contig.n);
     }
     ReleaseSRWLockExclusive(&s_contig_lock);
     return size;
@@ -3490,13 +3358,10 @@ uint32_t xbox_ContiguousFree(uint32_t va)
 /* Size of the live block holding va, or 0. */
 uint32_t xbox_ContiguousBlockSize(uint32_t va)
 {
-    uint32_t size = 0;
-    int i;
+    uint32_t size;
 
     AcquireSRWLockShared(&s_contig_lock);
-    i = contig_index_at(va);
-    if (i >= 0 && !s_contig[i].free && va - s_contig[i].start < s_contig[i].size)
-        size = s_contig[i].size;
+    size = s_contig.floor ? contig_arena_block_size(&s_contig, va) : 0;
     ReleaseSRWLockShared(&s_contig_lock);
     return size;
 }
@@ -3508,7 +3373,7 @@ uint32_t xbox_ContiguousBlockSize(uint32_t va)
  * a surface offset is physical, and only the window makes it addressable. */
 uint32_t xbox_ContiguousAllocatedBytes(void)
 {
-    return g_contig_high ? g_contig_high - XBOX_CONTIG_BASE : 0;
+    return s_contig.high ? s_contig.high - XBOX_CONTIG_BASE : 0;
 }
 
 

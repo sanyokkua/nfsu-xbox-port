@@ -30,6 +30,7 @@
 #include <time.h>
 #endif
 #include "kernel.h"
+#include "ktimer_table.h"
 #include "kernel_file_activity.h"
 #include "xbox_memory_layout.h"
 #include "guest_vmem.h"
@@ -2912,13 +2913,6 @@ static void bridge_KeInitializeTimerEx(void)
  * audio off a timer. A title that needs better wants the host's timer queue,
  * not a smaller sleep.
  */
-#define XBOX_MAX_TIMERS 256   /* 128 here first; 256 as the CoS port (after HP-COS-Xbox-Recomp) */
-typedef struct {
-    uint32_t timer_va;      /* the guest KTIMER, 0 for a free slot */
-    uint32_t dpc_va;
-    long long due_ms;       /* host tick when it fires */
-    long      period_ms;    /* 0 for one-shot */
-} XboxTimer;
 static XboxTimer g_timers[XBOX_MAX_TIMERS];
 static CRITICAL_SECTION g_timer_lock;
 static int g_timer_started;
@@ -2996,18 +2990,16 @@ static DWORD WINAPI kernel_timer_thread(LPVOID unused)
                 LeaveCriticalSection(&g_timer_lock);
                 continue;
             }
-            fired_va = g_timers[i].timer_va;
-            dpc = g_timers[i].dpc_va;
-            if (!timer_drop_one(now, &g_timers[i])) {
-                HANDLE ev = ke_shadow_lookup(fired_va);
+            if (timer_drop_one(now, &g_timers[i])) {
+                ktimer_take_due(&g_timers[i], now, &dpc);
+            } else {
+                HANDLE ev;
+                fired_va = ktimer_take_due(&g_timers[i], now, &dpc);
+                ev = ke_shadow_lookup(fired_va);
                 BRIDGE_MEM32(fired_va + 4) = 1;   /* SignalState */
                 if (ev)
                     SetEvent(ev);
             }
-            if (g_timers[i].period_ms > 0)
-                g_timers[i].due_ms = now + g_timers[i].period_ms;
-            else
-                g_timers[i].timer_va = 0;      /* one-shot, done */
             LeaveCriticalSection(&g_timer_lock);
 
             /* Outside the lock: the routine can set or cancel timers. */
@@ -3023,8 +3015,7 @@ static void kernel_set_timer(uint32_t timer_va, long long due_100ns,
                              long period_ms, uint32_t dpc_va)
 {
     long long delay_ms = (due_100ns < 0) ? (-due_100ns) / 10000 : 0;
-    int i, free_slot = -1;
-    uint32_t was_set = 0;
+    int was_set = 0;
 
     if (!g_timer_started) {
         InitializeCriticalSection(&g_timer_lock);
@@ -3033,21 +3024,16 @@ static void kernel_set_timer(uint32_t timer_va, long long due_100ns,
     }
 
     EnterCriticalSection(&g_timer_lock);
-    for (i = 0; i < XBOX_MAX_TIMERS; i++) {
-        if (g_timers[i].timer_va == timer_va) { free_slot = i; was_set = 1; break; }
-        if (!g_timers[i].timer_va && free_slot < 0) free_slot = i;
-    }
-    if (free_slot >= 0) {
+    if (ktimer_find(g_timers, XBOX_MAX_TIMERS, timer_va)
+            || ktimer_find(g_timers, XBOX_MAX_TIMERS, 0)) {
         /* A freshly set timer starts unsignaled, like the real KeSetTimer --
          * reset before the entry is visible to the timer thread. */
         HANDLE ev = ke_shadow_lookup(timer_va);
         if (ev)
             ResetEvent(ev);
         BRIDGE_MEM32(timer_va + 4) = 0;
-        g_timers[free_slot].timer_va  = timer_va;
-        g_timers[free_slot].dpc_va    = dpc_va;
-        g_timers[free_slot].due_ms    = (long long)GetTickCount64() + delay_ms;
-        g_timers[free_slot].period_ms = period_ms;
+        ktimer_arm(g_timers, XBOX_MAX_TIMERS, timer_va, dpc_va,
+                   (long long)GetTickCount64() + delay_ms, period_ms, &was_set);
     } else {
         static int dropped;
         if (dropped++ < 16)
@@ -3055,7 +3041,7 @@ static void kernel_set_timer(uint32_t timer_va, long long due_100ns,
                     XBOX_MAX_TIMERS, timer_va, delay_ms);
     }
     LeaveCriticalSection(&g_timer_lock);
-    g_eax = was_set;
+    g_eax = (uint32_t)was_set;
 }
 
 static void bridge_KeSetTimer(void)
@@ -3076,16 +3062,12 @@ static void bridge_KeSetTimerEx(void)
 /* Drop a timer so it stops firing. Returns whether it was armed. */
 int xbox_kernel_cancel_timer(uint32_t timer_va)
 {
-    int i, was_set = 0;
+    int was_set;
 
     if (!g_timer_started)
         return 0;
     EnterCriticalSection(&g_timer_lock);
-    for (i = 0; i < XBOX_MAX_TIMERS; i++)
-        if (g_timers[i].timer_va == timer_va) {
-            g_timers[i].timer_va = 0;
-            was_set = 1;
-        }
+    was_set = ktimer_cancel(g_timers, XBOX_MAX_TIMERS, timer_va);
     LeaveCriticalSection(&g_timer_lock);
     return was_set;
 }
@@ -3096,20 +3078,20 @@ int xbox_kernel_cancel_timer(uint32_t timer_va)
 int xbox_kernel_timer_state(uint32_t timer_va, long long *due_in_ms, int *signaled)
 {
     HANDLE ev = ke_shadow_lookup(timer_va);
-    int armed = 0, i, sig;
+    int armed = 0, sig;
 
     if (!ev)
         return -1;
     if (g_timer_started) {
         long long now = (long long)GetTickCount64();
+        const XboxTimer *t;
         EnterCriticalSection(&g_timer_lock);
-        for (i = 0; i < XBOX_MAX_TIMERS; i++)
-            if (g_timers[i].timer_va == timer_va) {
-                armed = 1;
-                if (due_in_ms)
-                    *due_in_ms = g_timers[i].due_ms - now;
-                break;
-            }
+        t = ktimer_find(g_timers, XBOX_MAX_TIMERS, timer_va);
+        if (t) {
+            armed = 1;
+            if (due_in_ms)
+                *due_in_ms = t->due_ms - now;
+        }
         LeaveCriticalSection(&g_timer_lock);
     }
     sig = WaitForSingleObject(ev, 0) == WAIT_OBJECT_0;
@@ -3125,14 +3107,11 @@ int xbox_kernel_timer_state(uint32_t timer_va, long long *due_in_ms, int *signal
 void xbox_kernel_timer_fire(uint32_t timer_va)
 {
     HANDLE ev = ke_shadow_lookup(timer_va);
-    int i;
 
     if (!ev || !g_timer_started)
         return;
     EnterCriticalSection(&g_timer_lock);
-    for (i = 0; i < XBOX_MAX_TIMERS; i++)
-        if (g_timers[i].timer_va == timer_va)
-            g_timers[i].timer_va = 0;
+    ktimer_cancel(g_timers, XBOX_MAX_TIMERS, timer_va);
     SetEvent(ev);
     BRIDGE_MEM32(timer_va + 4) = 1;
     LeaveCriticalSection(&g_timer_lock);

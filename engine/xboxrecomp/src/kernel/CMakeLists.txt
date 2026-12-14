@@ -21,6 +21,7 @@ set(KERNEL_SOURCES
     kernel_thunks.c
     kernel_bridge.c
     guest_sched.c
+    contig_arena.c
     guest_vmem.c
     xbox_memory_layout.c
     icall_feedback.c
