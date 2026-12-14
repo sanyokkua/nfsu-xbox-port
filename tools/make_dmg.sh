@@ -46,6 +46,9 @@ echo "$NAME for Mac $VERSION ($(git rev-parse --short HEAD)): the source of ever
 installer/build_installer.sh "$ROOT/$STAGE" --config "$ROOT/installer/installer.json" --changelog "$ROOT/CHANGELOG.md" \
   --kit "$ROOT/$KIT"
 [ -d "$APP" ] || { echo "the installer app was not built: $APP"; exit 1; }
+# the build's debug symbols name this Mac's folders: drop them, then sign again
+strip -S "$APP/Contents/MacOS/InstallerApp" 2>/dev/null
+codesign --force --sign - "$APP" >/dev/null 2>&1 && codesign -v "$APP"
 
 # the DMG's other files
 cp docs/dmg/read-me-first.txt "$STAGE/Read me first.txt"
