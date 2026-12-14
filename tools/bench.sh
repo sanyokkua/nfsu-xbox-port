@@ -4,16 +4,18 @@
 # Benchmark harness: scripted Quick Race (throttle held) in a throwaway HOME on a fresh APFS clone of the disc, 1 discarded
 # warm-up + 3 timed runs, one TSV row per run plus a median row, appended to $BENCH_OUT.
 #   tools/bench.sh <binary> <stage> <label>
-# Stages: see the table in stage_def below (the only place that lists them).
+# Stages: see the table in stage_def below (the only place that lists them). The frame rate is the step lock's: 30 fps by
+# default, 60 with the tweak (NFSU2_FPS60=1): stage raw60, or BENCH_LOCK=60 for any other stage.
 # Quiet check: refuses to start unless the 1-min load average is < 1.5 and no other *_recomp process runs
 # (BENCH_FORCE=1 skips it, for dry runs only; the rows are marked "forced" and are NOT valid measurements).
 # Env: BENCH_GAME   extracted disc folder (default: what scratch/nfsu-migrate/bin/route.sh clones)
 #      BENCH_CACHE  persistent per-binary working dirs (shader caches stay warm there)
-#      BENCH_OUT    results TSV      BENCH_RUNS (3)  BENCH_WARMUP (1)  BENCH_SECS (82)
+#      BENCH_OUT    results TSV      BENCH_RUNS (3)  BENCH_WARMUP (1)  BENCH_SECS (82)  BENCH_LOCK (30 or 60)
 # Columns: date, git sha (of this repo), binary sha1, stage, label, run, load avg (1 min, just before the run; the
-# median row has the largest), power, thermal, fps mean, frame ms p50 / p95 / p99, stutters, hitch count, worst hitch ms,
-# note. Frame figures come from the game's own [fps]/[ftime]/[hitch] lines through tools/bench_parse.py, race part only;
-# what the log cannot give is NA (see bench_parse.py).
+# median row has the largest), power, thermal, fps mean, frame ms p50 / p95 / p99 / max, stutters, hitch count, worst
+# hitch ms, note. Frame figures: the host's RECOMP_FRAME_CSV (every flip, exact percentiles) mapped to the race part by the
+# time stamps of the log (the game's output goes through "bench_parse.py stamp"), with the host's 10 s "[perf] frames:"
+# lines as the fallback, through tools/bench_parse.py, race part only; what neither gives is NA (see bench_parse.py).
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -41,11 +43,12 @@ RAW_OPTS="reflections=1 scale=100 fxaa=0 aniso=1 square=0"
 stage_def() {
   WIN=1280x960; OPTS="$RAW_OPTS"; SENV=""
   case "$1" in
-    raw30)      SENV="NFSU2_FPS_CAP=30" ;;                                              # 4:3, Xbox rate
-    raw60)      ;;                                                                      # 4:3, 60
+    raw30)      ;;                                                                      # 4:3, the default step lock (30)
+    raw60)      SENV="NFSU2_FPS60=1" ;;                                                 # 4:3, the 60 fps tweak
     aspect169)  WIN=1280x720;  SENV="RECOMP_WIDESCREEN=1" ;;                           # 16:9 (Hor+ default)
     aspect1610) WIN=1280x800;  SENV="RECOMP_WIDESCREEN=1 NFSU2_SCREEN=fit" ;;           # 16:10, bars
     fill1610)   WIN=1280x800;  SENV="RECOMP_WIDESCREEN=1 NFSU2_SCREEN=crop" ;;          # 16:10, sides cut
+    scale1)     ;;                                                                      # the base, named for the ladder
     scale2|scale3|scale4)                                                               # no scale= in the file: env rules
                 OPTS="reflections=1 fxaa=0 aniso=1 square=0"; SENV="RECOMP_GL_SCALE=${1#scale}" ;;
     fx_bloom)   SENV="NFSU2_BLOOM=0.35" ;;
@@ -54,12 +57,14 @@ stage_def() {
     fx_aniso16) OPTS="reflections=1 scale=100 fxaa=0 aniso=16 square=0" ;;
     fx_square)  OPTS="reflections=1 scale=100 fxaa=0 aniso=1 square=1" ;;
     fx_horplus) WIN=1280x720;  SENV="RECOMP_WIDESCREEN=1 RECOMP_HORPLUS=1" ;;
-    *) echo "bench: unknown stage '$1' (raw30 raw60 aspect169 aspect1610 fill1610 scale2 scale3 scale4" \
+    *) echo "bench: unknown stage '$1' (raw30 raw60 aspect169 aspect1610 fill1610 scale1 scale2 scale3 scale4" \
             "fx_bloom fx_ao fx_fxaa fx_aniso16 fx_square fx_horplus)" >&2; exit 2 ;;
   esac
 }
 COMMON_ENV="RECOMP_FPS_LOG=1 RECOMP_DRAW_STATS=1 NFSU2_FULLSCREEN=0 NFSU2_FPS_COUNTER=0"
 stage_def "$STAGE"
+case "${BENCH_LOCK:-30}" in 30) ;; 60) [ "$STAGE" = raw30 ] || SENV="NFSU2_FPS60=1 $SENV" ;;
+  *) echo "bench: BENCH_LOCK must be 30 or 60" >&2; exit 2 ;; esac
 # -----------------------------------------------------------------------------------------------------------------
 
 load1() { sysctl -n vm.loadavg | awk '{print $2}'; }
@@ -88,25 +93,26 @@ STEPS="$(sed 's/,\{0,1\}[0-9]*:start:150$//' "$ROUTE")"
 SCRIPT="${STEPS},${RT_FROM}:rt:${RT_MS}"
 
 mkdir -p "$CACHE" "$(dirname "$OUT")"
-[ -s "$OUT" ] || printf 'date\tgit\tbinary\tstage\tlabel\trun\tload\tpower\tthermal\tfps_mean\tms_p50\tms_p95\tms_p99\tstutters\thitches\tworst_hitch_ms\tnote\n' > "$OUT"
+[ -s "$OUT" ] || printf 'date\tgit\tbinary\tstage\tlabel\trun\tload\tpower\tthermal\tfps_mean\tms_p50\tms_p95\tms_p99\tms_max\tstutters\thitches\tworst_hitch_ms\tnote\n' > "$OUT"
 TMP="$(mktemp -d "$(dirname "$CACHE")/run.XXXXXX")"
 trap 'rm -rf "$TMP"' EXIT
 
-# run_once <n>: one game run; prints the 7 parsed columns on stdout. The clone is deleted afterwards.
+# run_once <n>: one game run; prints the 8 parsed columns on stdout. The clone is deleted afterwards.
 run_once() {
-  local n="$1" h="$TMP/home" g="$TMP/game" log="$TMP/run$1.log" v
+  local n="$1" h="$TMP/home" g="$TMP/game" log="$TMP/run$1.log" csv="$TMP/run$1.csv" v
   local unset_args=()
   for v in $(env | sed -n 's/^\(\(NFSU2\|RECOMP\)_[A-Za-z0-9_]*\)=.*/\1/p'); do unset_args+=(-u "$v"); done
   rm -rf "$h" "$g"; mkdir -p "$h"; cp -c -R "$GAME" "$g"
   printf '%s\n' $OPTS > "$CACHE/nfsu1x_options.txt"
   # shellcheck disable=SC2086
   ( cd "$CACHE" && env ${unset_args[@]+"${unset_args[@]}"} HOME="$h" NFSU2_GAME_DIR="$g" NFSU2_SMOKE_SECONDS="$SECS" \
-      RECOMP_PAD_SCRIPT="$SCRIPT" NFSU2_WINDOW="$WIN" $COMMON_ENV $RAW_ENV $SENV "$BIN" > "$log" 2>&1 ) || true
+      RECOMP_PAD_SCRIPT="$SCRIPT" NFSU2_WINDOW="$WIN" RECOMP_FRAME_CSV="$csv" $COMMON_ENV $RAW_ENV $SENV "$BIN" 2>&1 \
+      | python3 -IB "$ROOT/tools/bench_parse.py" stamp > "$log" ) || true
   rm -rf "$g" "$h"
   grep -aq "smoke time limit reached" "$log" || echo "bench: run $n did not exit by the smoke timer" >&2
-  python3 -IB "$ROOT/tools/bench_parse.py" parse "$log"
-  [ -n "${BENCH_KEEP_LOG:-}" ] && cp "$log" "$BENCH_KEEP_LOG.$n" || true
-  rm -f "$log"
+  python3 -IB "$ROOT/tools/bench_parse.py" parse "$log" "$csv"
+  [ -n "${BENCH_KEEP_LOG:-}" ] && cp "$log" "$BENCH_KEEP_LOG.$n" && { [ ! -f "$csv" ] || cp "$csv" "$BENCH_KEEP_LOG.$n.csv"; } || true
+  rm -f "$log" "$csv"
 }
 
 DATE="$(date +%Y-%m-%dT%H:%M:%S)"
