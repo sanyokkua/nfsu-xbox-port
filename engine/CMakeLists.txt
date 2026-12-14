@@ -54,6 +54,7 @@ set(GAME_SOURCES
     src/nfsu1_logic.c
     src/nfsu1_options_game.c
     src/nfsu1_hooks.c
+    src/nfsu1_steplock.c
 )
 
 if(WIN32)

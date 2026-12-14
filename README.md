@@ -6,7 +6,7 @@
 
 The game's own program, translated from the Xbox's x86 code into C and compiled for your Mac. It is not an emulator: there is no
 virtual Xbox, the game runs as a normal Mac app, with the disc's own cars, city, music, text and movies. On top of that it has the
-things that make it play well on a Mac: 60 fps, a 16:9 picture, up to 4x the Xbox's resolution, bloom, ambient occlusion and a
+things that make it play well on a Mac: races at the Xbox's own speed whatever the Mac does (60 fps as an optional tweak), a 16:9 picture, up to 4x the Xbox's resolution, bloom, ambient occlusion and a
 settings menu over the game.
 
 Almost everything here is other people's work, and this is their port as much as ours:
@@ -26,7 +26,8 @@ overlay, the installer and the style with the other ports in this series
 [NFS Hot Pursuit 2](https://github.com/sanyokkua/nfs-hp2-ps2-port),
 [ProStreet](https://github.com/sanyokkua/speedbreaker-prostreet)).
 
-**Status:** the menus and Quick Race work at 60 fps on an M1 Pro with a gamepad or the keyboard.
+**Status:** the menus and Quick Race work on an M1 Pro with a gamepad or the keyboard; races run at the Xbox's 30 fps and speed
+(60 fps is a Tweak that changes the game).
 
 - It is an experiment, worked on when time allows; it is **not actively supported**.
 - The game has **not been played from start to finish** on it; Career (Go Underground) and its saves are untested.
@@ -92,12 +93,12 @@ and, after a change, whether it was applied at once or needs a restart. At the b
 | Display | Display | Window, Full Screen | at once (F11 also switches it, for this run) |
 | | Resolution Scale | 1x, 1.5x, 2x, 2.5x, 4x (default) | at once |
 | | Picture | Fit (the whole 16:9 picture, default), Fill (a 16:10 screen filled, the sides cut) | after a restart |
-| | Frame Rate | 30 fps (the Xbox's), 60 fps (default) | after a restart |
 | Graphics | Anti-Aliasing, Anisotropic Filtering, Square Pixels, Car Reflections | Off/On, Off-16x | at once |
 | | Gamma | Original, Modern (brighter), Warm | at once |
 | | Effects | Off, Bloom (default), Bloom + Ambient Occlusion | at once |
 | Audio | Master Volume | 0-100% (50% default) | at once |
 | Input | Keyboard as Controller | Off, Without a controller (default), Always | after a restart |
+| Tweaks | 60 fps | Off (default: races at the Xbox's 30 fps), On (60 fps; changes the game: cars handle 1-3 % differently, experimental) | after a restart |
 | Advanced | Performance Overlay | frames per second and the slowest frame, top left | at once (also **Cmd+Option+F**) |
 | | Logs | opens the logs folder in Finder | |
 
@@ -223,7 +224,7 @@ The binary keeps the name `nfsu2_recomp`, and the environment variables their `N
 and shares its glue.
 
 **Diagnostics.** Environment variables: `NFSU2_GAME_DIR=<folder>` (the game's files; no player folder then),
-`NFSU2_FPS_CAP=30|60` (wins over the menu for that run), `RECOMP_FPS_LOG=1`, `RECOMP_GL_DUMP=<prefix>,<frames>` (frame dumps),
+`NFSU2_FPS60=1` (the 60 fps tweak for that run), `NFSU1_STEP_LOCK=0` (test: the game's own wall-clock step, the port before the step lock), `RECOMP_FPS_LOG=1`, `RECOMP_GL_DUMP=<prefix>,<frames>` (frame dumps),
 `NFSU2_SMOKE_SECONDS=<n>`, `NFSU1_OVERLAY_SCRIPT="<s>:open,<s>:next,..."` with `NFSU1_OVERLAY_SHOT=<prefix>` (scripted menu steps
 and screenshots). The installer: `NFSU1_IMPORT_ISO=<iso>`, `NFSU1_INSTALL_DIR=<folder>`, `NFSU1_NO_UI=1`. Disc check:
 `python3 mac/xbe_check.py <default.xbe>`.

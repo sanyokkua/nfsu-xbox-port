@@ -302,7 +302,7 @@ baseline (noise floor 48-49 dB: the pause menu's highlight). Restart rows throug
 | Display | same host code as NFSU2 (`apple_main.c`, overlay byte-identical), proven there | Full Screen: `window over the whole panel` | works |
 | Resolution Scale | live 4x -> 2.5x -> 4x | `[options] resolution scale 250%`, back to 400% | works |
 | Picture | settings.ini `screen=fit` vs `crop`, 1440x900 window (16:10) | Fit: the top 60 rows black (mean 0.0); Fill: picture there (mean 19.5) | works |
-| Frame Rate | settings.ini `fps=30` vs 60 | 30: menus 51-55 fps, race 30.0; 60: race 59.7-60.0 | works |
+| Frame Rate | settings.ini `fps=30` vs 60 | 30: menus 51-55 fps, race 30.0; 60: race 59.7-60.0 | works (replaced on 2026-12-15 by the step lock and the 60 fps Tweak: "Game clock") |
 | Anti-Aliasing | live On -> Off -> On | FXAA frames (`_fxaa` dumps) only while On; plain frames identical (inf) | works |
 | Anisotropic Filtering | live 16x -> Off -> 16x | 37.0 dB | works |
 | Square Pixels | live | game frame 3413x1920 -> 2560x1920 -> 3413x1920 | works |
@@ -332,7 +332,8 @@ installed app: 60 s smoke (clean exit), the Graphics page without Motion Blur, m
 
 The old Dear ImGui widget menu (`overlay.mm`, `nfsu1_options.c`, `engine/third_party/`) is replaced by the kit's overlay
 in `overlay/` (Metal, SDL2; Dear ImGui 1.92.9 and Roboto, one copy) and this port's table
-`engine/src/overlay/nfsu1_options.cpp`. Sections: Graphics, Sound, Controls, Other (Tweaks is empty, so it is hidden).
+`engine/src/overlay/nfsu1_options.cpp`. Sections: Graphics, Sound, Controls, Other; since 2026-12-15 also Tweaks (60 fps,
+"Game clock" below).
 Test hooks are `NFSU1_OVERLAY_SCRIPT`, `NFSU1_OVERLAY_PAD`, `NFSU1_OVERLAY_SHOT`; the folder variable is `NFSU1_PLAYER_DIR`.
 `settings.ini` keys are now the environment names (old key -> new key):
 
@@ -340,7 +341,7 @@ Test hooks are `NFSU1_OVERLAY_SCRIPT`, `NFSU1_OVERLAY_PAD`, `NFSU1_OVERLAY_SHOT`
 |---|---|---|
 | `fullscreen` | `NFSU2_FULLSCREEN` | 0, 1 (same) |
 | `screen` | `NFSU2_SCREEN` | fit, crop (same) |
-| `fps` | `NFSU2_FPS_CAP` | 60, 30 (same) |
+| `fps` | `NFSU2_FPS_CAP` | 60, 30 (same); since 2026-12-15 both are dropped on update ("Game clock") |
 | `gamma` | `NFSU2_GAMMA` | original, modern, warm (same) |
 | `effects` | `NFSU2_EFFECTS` | bloom, ssao, off (same) |
 | `volume` | `NFSU2_VOLUME` | 0 to 100 in tens (same) |
@@ -518,3 +519,58 @@ Not proven: the FPS counter toggle on screen (no key press in the scripted run),
 the real game (only the unit test and a quit with no open writer), instancing's picture against non-instanced in a moving frame
 (frames move between runs), the 16:10 crop and the counter on the drawable, the polygon offset (not on the route), and any
 timing claim. Intermediate commits of this rewrite do not build on their own (the renderer commit completes them).
+
+## Game clock: Xbox step lock (2026-12-15)
+
+**Cause.** The main loop `sub_0004DF80` measures each iteration's wall time and passes it to `sub_001410D0(dt)`, which
+makes the game step (`t = dt x 1.0167 + carry`, clamped to 1/60-3/60 s, whole 1/3600 s ticks at `[0x2CA428]`, the
+rounding carry at `[0x2CA430]`). So the physics step followed the Mac: 60-180 ticks in one race, different from run to
+run and with every hitch, and 61 instead of the Xbox's 121-123 ticks at 60 fps. On the Xbox the title flips every 2
+NTSC vblanks in a race, so its steps were 122 ticks on average (121/122/123 by the carry), 29.97 a second.
+
+**Fix** (`engine/src/nfsu1_steplock.c`, `nfsu1_logic.c` `nfsu1_lock_*`, hooks in `nfsu1_hooks.c`):
+- Default (the original game): every step gets the Xbox's frame time, the title's own flip interval in NTSC vblanks
+  (`2 x 1001/60000` s in a race, `1001/60000` in the front end), and the title's arithmetic makes the ticks. Flips are
+  paced to the vblanks the steps owe: on time the title's interval (2 in a race), late ones 1 vblank until caught up,
+  more than 4 steps behind given up (a pause, never a burst). The rounding remainders `[0x2CA430]`, `[0x2CA42C]` are
+  zeroed before a race's first step so every race starts in the same phase.
+- Tweak **60 fps** (`NFSU2_FPS60=1`, off, "changes game"): a constant `dt` of 0.01672076 s (float `0x3C88F9FC`) every
+  step, flipped every vblank. `dt x 1.0167` is 68/4000 s, so the carry stays 0 and every step is 61 ticks (1.0167 x
+  wall). Physics differ by about 1-3 % from the Xbox's 122-tick steps. From the NFSU1 60 Hz study.
+- Step clock: in a race, on the step thread, the 11 counter reads that feed game state (an effect-element seed, frame
+  deltas and timer stamps) read a counter driven by the steps; every other read (profiling, streaming, the loop's own
+  frame time, the replay wait, other threads, menus) keeps the real counter. Reader list: `docs/research/step-lock-30.md`
+  section 9. Without it the shared random state drifted in 2 of 4 full races (an extra draw when an effect element
+  outlived its wall-clock seed), though no car changed.
+- Settings: no Frame Rate row; `fps` / `NFSU2_FPS_CAP` lines are dropped on update (`installer/install_steps.sh`), so an
+  old 60 does not turn the tweak on. Test switches: `NFSU1_STEP_LOCK=0` (the old wall-clock step), `NFSU1_STEP_CLOCK=0`;
+  proof tools `NFSU1_SEED`, `NFSU1_STEP_LOG`, `NFSU1_PAD_STEPS`, `NFSU1_PROBE`, `NFSU1_STALL`, `NFSU1_FLIP_STATS`, all off.
+
+**Evidence** (M1 Pro, shared machine; Quick Race Olympic Square, 4 racers; `NFSU1_SEED=1234ABCD`; a 240 s run with a
+step-indexed pad script from the green light; logs compared word by word for every racer's position and velocity,
+the player's angular velocity and orientation, the race clock, the step and the random state):
+
+| Runs | Mode | Host | Green steps compared | Result |
+|---|---|---|---|---|
+| A1 vs A2 | default (30) | - | 5365 | identical (all 8 racers, random state) |
+| B1 vs B2 | 60 fps tweak | - | 10362 | identical |
+| A1 vs S1, S2, S3 | default | stalls of 250 ms at step 1500, 150 ms at 400, 300 ms at 3000 | 5361, 5297, 5355 | identical |
+| A1 vs F30 | default vs the study's build without the step clock | - | 5362 | identical |
+
+Flip pacing (`NFSU1_FLIP_STATS=1`, every race window of 600 Presents): default 600 of 600 two vblanks apart, wall ms
+p50 33.3-33.5, p95 34.0-34.1, max 34.5-34.9; 60 fps tweak 600 of 600 one vblank apart, p50 16.7, p95 17.2-17.6, max
+18.4. Speed (A1): 4900 race steps in 163.4 s of wall time, 29.99 a second (on a 60.00 Hz display the simulation runs at
+1.0167 x wall, the Xbox 1.0157); 60 fps tweak (B1): 4900 steps in 81.7 s, 60.0 a second, 61 ticks each (1.0167 x). Earlier study runs (`docs/research/step-lock-30.md` 4): a 300 ms host sleep changes
+nothing; the S30/S60 split once seen was the proof tool's own pad timing (fixed: the script now writes
+`XInputGetState`'s result on the game's thread). `ctest` 15/15, `tools/smoke.sh` OK, `tools/publish_check.sh` PASS.
+
+**Not done / risks.**
+- Display side at 30 fps on a 120 Hz ProMotion panel (`RECOMP_FPS_LOG=1`): about 0.9 % of shown frames were a
+  panel refresh early or late (51-57 of ~6000 shown 14-25 ms instead of 33.3; max 41.7 ms outside hitches) and the
+  present phase lock stayed 4.6-6.4 ms off, where at 60 fps it locks to 0.01 ms. The game's flips are exact; the
+  presenter (`nv2a_post_pace_shown`, `presentDrawable:afterMinimumDuration:`) needs a 30 fps rule. Not fixed here.
+- Loading screens and the race intro now flip at the title's own interval (2), as on the Xbox; before they were forced
+  to 1. Menus stay at 1 vblank.
+- The readers of the stamps at +0x294, +0x238, +0x7C were not found (section 9); not seen to matter in any run.
+- Career, replays and split screen were not run with the lock.
+

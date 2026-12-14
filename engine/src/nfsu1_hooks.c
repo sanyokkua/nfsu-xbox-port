@@ -49,6 +49,11 @@ extern void sub_000AB510_gen(void);   /* MU_Main constructor */
 extern void sub_000AAE80_gen(void);   /* MU_Main message handler */
 extern void sub_000BD7E0_gen(void);   /* profile list state */
 extern void sub_000BCD20_gen(void);   /* "load profile?" state */
+extern void sub_001410D0_gen(void);   /* game step from the frame time */
+extern void sub_00123280_gen(void);   /* read the time-stamp counter (low 32 bits) */
+extern void sub_0004DBA0_gen(void);   /* seed the race's random numbers */
+extern void sub_001235A0_gen(void);
+extern void sub_001ED1F7_gen(void);   /* XInputGetState(handle, state), stdcall */   /* draw a random number from a state (proof tool probe) */
 
 /* Lifted functions called from here (declared in recomp_funcs.h; named so that regen keeps their plain names):
  *   sub_000DD490 set object text      sub_000C1D30 show option row     sub_000C1E10 add row arrows
@@ -229,6 +234,7 @@ void sub_001D9BB0(void)
     IrqlRaise r = irql_enter();
 
     before = MEM32(blk + 0x1BC);
+    nfsu1_steplock_vblank();
     xbox_Nv2aVblankTaken();
     ecx = blk;
     sub_001D9BB0_gen();
@@ -236,13 +242,23 @@ void sub_001D9BB0(void)
     irql_leave(r);
 }
 
-/* Frame cap. D3D Present arrives as a NOP software method: address low half 0x0100, data (interval << 5) | 1,
- * interval 1/2/3 = 1/2/4 vblanks. The title asks for 2 in a race (30 fps). Unless NFSU2_FPS_CAP=30, make it 1. */
+/* Flip interval. D3D Present arrives as a NOP software method: address low half 0x0100, data (interval << 5) | 1,
+ * interval 1/2/3 = 1/2/4 vblanks. The title asks for 2 in a race (30 fps). The step lock (the default) chooses each
+ * flip (nfsu1_steplock_flip). With the lock off (NFSU1_STEP_LOCK=0, a test switch) the old behaviour: 1 unless
+ * NFSU2_FPS_CAP=30. */
 static void uncap_flip_interval(void)
 {
     static int cap30 = -1, said;
     uint32_t data;
 
+    if (nfsu1_steplock_on()) {
+        data = MEM32(0xFD000000u + 0x400708);
+        if ((data & 0x1F) == 1) {
+            unsigned field = nfsu1_steplock_flip((data >> 5) & 7);
+            MEM32(0xFD000000u + 0x400708) = (data & ~0xE0u) | (field << 5);
+        }
+        return;
+    }
     if (cap30 < 0) {
         const char *v = getenv("NFSU2_FPS_CAP");
         cap30 = v && atoi(v) == 30;
@@ -275,6 +291,77 @@ void sub_001DA120(void)
         nv2a_pb_trap_taken();
     nv2a_pb_trap_unlock();
     irql_leave(r);
+}
+
+/* The game step (cdecl, the frame time in seconds at [esp+4]). With NFSU1_STEP_LOCK the title gets a fixed frame
+ * time instead of the measured one; without it the argument is left as it is. */
+void sub_001410D0(void)
+{
+    float dt = MEMF(esp + 4), use = nfsu1_steplock_dt(dt);
+
+    if (use != dt)
+        MEMF(esp + 4) = use;
+    sub_001410D0_gen();
+    nfsu1_steplock_after_step();
+}
+
+/* The title's clock read. With NFSU1_STEP_CLOCK=1 (a proof tool, needs the lock) a race sees a clock that advances
+ * with the steps instead of the wall clock. */
+void sub_00123280(void)
+{
+    uint32_t from = MEM32(esp);
+    nfsu1_steplock_probe(2, from, 0);
+    sub_00123280_gen();
+    eax = nfsu1_steplock_clock(eax, from);
+}
+
+/* NFSU1_PAD_STEPS: the script replaces what the title reads, on its own thread. */
+void sub_001ED1F7(void)
+{
+    uint32_t state = MEM32(esp + 8);
+    sub_001ED1F7_gen();
+    if (eax == 0)
+        nfsu1_steplock_pad_state(state);
+}
+
+/* NFSU1_PROBE: who draws the race's random numbers, from which thread (a proof tool). */
+void sub_001235A0(void)
+{
+    if (MEM32(esp + 8) == 0x002503E8u) {
+        uint32_t from = MEM32(esp + 12);
+        if (from == 0x00077335u) {        /* sub_00077310 (framed): name its caller instead */
+            static int said;
+            uint32_t f = g_seh_ebp;
+            from = MEM32(f + 4) | 0x40000000u;
+            if (said < 4 && nfsu1_steplock_on()) {   /* the frame chain, a few times */
+                int i;
+                said++;
+                fprintf(stderr, "[probe] sub_00077310 frames:");
+                for (i = 0; i < 12 && f > 0x10000u && f < 0x84000000u; i++, f = MEM32(f))
+                    fprintf(stderr, " %08x", MEM32(f + 4));
+                fprintf(stderr, "\n");
+            }
+        }
+        nfsu1_steplock_probe(1, MEM32(esp), from);
+    }
+    sub_001235A0_gen();
+}
+
+/* The race's random numbers (state [0x2503E8], drawn by sub_00123600/sub_00123620) are seeded here from the
+ * time-stamp counter (+0x12345678, through sub_00123A70) and the seed goes into EA's record stream, so the grid and
+ * the traffic differ in every run. Found by the NFSU1 60 Hz step-lock study. NFSU1_SEED=<hex> (a proof tool) seeds
+ * it again with that value. */
+void sub_0004DBA0(void)
+{
+    uint32_t seed, keep;
+
+    sub_0004DBA0_gen();
+    if (nfsu1_steplock_seed(&seed)) {
+        const uint32_t args[2] = { seed, 0x002503E8u };
+        keep = eax;
+        guest_call(sub_00123A70, DUMMY_RETURN, 2, 2, args);
+        eax = keep;
+    }
 }
 
 /* ---- DirectSound ---------------------------------------------------------------------------------------------- */

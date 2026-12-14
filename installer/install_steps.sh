@@ -18,13 +18,17 @@ set -u
 SETTINGS_MAP=(
   "fullscreen NFSU2_FULLSCREEN"
   "screen NFSU2_SCREEN"
-  "fps NFSU2_FPS_CAP"
   "gamma NFSU2_GAMMA"
   "effects NFSU2_EFFECTS"
   "volume NFSU2_VOLUME"
   "keyboard NFSU2_KEYBOARD"
   "fps_counter NFSU2_FPS_COUNTER"
 )
+
+# Keys whose meaning went away; migrate_settings drops their lines. The frame rate (0.1.x "fps", later
+# NFSU2_FPS_CAP; its default was 60): the game now always runs at the Xbox's 30 fps (the step lock), and 60 fps is a
+# Tweak (NFSU2_FPS60) that changes the game, so an old 60 must not turn it on.
+SETTINGS_DROPPED=(fps NFSU2_FPS_CAP)
 
 APP_VERSION_FILE="VERSION"
 
@@ -136,6 +140,12 @@ migrate_saves() {
 }
 
 # The new name of a settings.ini key, or nothing when it keeps its name or is not in the table.
+dropped_key() {
+  local k
+  for k in "${SETTINGS_DROPPED[@]}"; do [ "$k" = "$1" ] && return 0; done
+  return 1
+}
+
 renamed_key() {
   local entry
   for entry in "${SETTINGS_MAP[@]}"; do
@@ -154,6 +164,11 @@ migrate_settings() {
   : >"$file.part" || return 0
   while IFS= read -r line || [ -n "$line" ]; do
     key="${line%%=*}"
+    if [ "$key" != "$line" ] && dropped_key "$key"; then
+      changed=1
+      echo "LOG Settings: dropped $key (the game runs at the Xbox's 30 fps; 60 fps is now a Tweak)."
+      continue
+    fi
     if [ "$key" != "$line" ]; then
       new="$(renamed_key "$key")"
       if [ -n "$new" ]; then

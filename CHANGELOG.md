@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- Game speed: races now run exactly like the Xbox, at any Mac speed. Every game step gets the Xbox's frame time (two
+  NTSC vblanks, 1001/30000 s) and the picture changes every two display refreshes, so the step sequence, the game's
+  speed against the clock and the race timer match a console that never misses a frame. Before, each step took the
+  Mac's measured frame time, so the physics changed with the frame rate and with every hitch. A late frame is caught up
+  with whole steps; a stall of more than four steps pauses the game instead of speeding up afterwards. With a fixed
+  seed, two races are bit-identical in every car, also with the Mac stalling (`docs/PORTING.md`, "Game clock").
+- Game speed: the game's clock reads during a race follow the steps too, so wall time cannot change a race through
+  effect seeds or timers.
+- Settings: the Frame Rate row is gone (races always run at the Xbox's 30 fps). New Tweak **60 fps** (off): races at 60 fps
+  with a constant shorter step (61/3600 s); this changes the game (cars handle about 1-3 % differently), experimental.
+  An old `fps=60` / `NFSU2_FPS_CAP=60` line in `settings.ini` is dropped on update: the old 60 was not the original game.
+
 - Graphics: the Metal renderer, its shader translator and the picture effects are now this project's own code, written from
   behaviour descriptions. The picture should look the same.
 - Graphics: on the first start (no shader cache yet) draws now wait for their new shaders instead of being left out, within a
