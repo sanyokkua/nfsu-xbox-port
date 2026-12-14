@@ -16,8 +16,9 @@ Almost everything here is other people's work, and this is their port as much as
   Xbox's hardware and system.
 - [nfsu2-ios](https://github.com/myUdav4iik/nfsu2-ios) by **myUdav4iik** brought the same engine to Apple devices, with a Metal
   renderer; NFS Underground uses its Apple host (the renderer is now this project's own).
-- [NFSU2Deadware](https://github.com/LeoDeadware/NFSU2Deadware) by **LeoDeadware** started the Mac engine work (its Metal patches are kept in the patch history) and had the idea
-  of building the game on the player's own Mac.
+- [NFSU2Deadware](https://github.com/LeoDeadware/NFSU2Deadware) by **LeoDeadware** started the Mac engine work of the
+  NFS Underground 2 port and had the idea of building the game on the player's own Mac. None of its code is left here (the
+  renderer and effects were written again; see the changelog).
 
 This project puts them together without changing the game's look (no HD texture packs, no translation), and shares the settings
 overlay, the installer and the style with the other ports in this series
@@ -200,7 +201,7 @@ flowchart TB
 | `installer/`, `mac/` | the installer app and the scripts it runs on the player's Mac (import and disc check, build, icon, app) |
 | `tools/` | for developers: dependencies, release build, boot check, play, the installer kit and DMG, publish check |
 | `tests/` | `dmg_no_game_code.sh`: the DMG holds no game code or data |
-| `docs/` | how the port was made, how `engine/` was put together (`upstream-patches/`), screenshots |
+| `docs/` | how the port was made and how `engine/` was put together (`PORTING.md`), screenshots |
 
 Everything the port is built from is in this repository; nothing is downloaded at build time but SDL's pinned source and
 Capstone (pip). The repository and the DMG hold no game files and no translated code.
@@ -235,10 +236,9 @@ To everyone whose work this is built on:
 |---|---|---|---|
 | [nfsu1-sw](https://github.com/antoxa2584x/nfsu1-sw) | antoxa2584x (Anton Artemov) | how the game is translated, and the lifter and runtime fixes (the hooks and seed notes are rewritten and ours) | no license file; used here with credit, under this project's GPL-3.0-or-later |
 | [nfsu1-android](https://github.com/cherepavel/nfsu1-android) | cherepavel | ideas: the timer watchdog, R3 = next song, the flip-retire read under the interrupt locks, the KeSetTimer race fix, the 16:9 racing HUD (our hooks are our own code; some runtime fixes in `engine/xboxrecomp` came from it via nfsu1-sw) | GPL-3.0-or-later (their README) |
-| [nfsu2-ios](https://github.com/myUdav4iik/nfsu2-ios) | myUdav4iik | the Apple host | no license file; as above |
+| [nfsu2-ios](https://github.com/myUdav4iik/nfsu2-ios) | myUdav4iik | the Apple host (`apple_main.c`, `apple_perf.m`) | no license file; as above |
 | [xboxrecomp](https://github.com/sp00nznet/xboxrecomp) | sp00nz | the Xbox translator and runtime | MIT |
 | [xemu](https://github.com/xemu-project/xemu) | xemu team | the audio chip in xboxrecomp | LGPL-2.1-or-later |
-| [NFSU2Deadware](https://github.com/LeoDeadware/NFSU2Deadware) | LeoDeadware | the start of the Mac engine work (its patches are kept in the patch history) and the idea of building the game on the player's Mac | MIT |
 | [reUndr-ps5](https://github.com/bystritskiy/reUndr-ps5) | bystritskiy | the disc check by the executable's section digests | MIT |
 | [Dear ImGui](https://github.com/ocornut/imgui) | Omar Cornut | draws the settings overlay | MIT |
 | [Roboto](https://fonts.google.com/specimen/Roboto) | Google | the settings overlay's font | Apache-2.0 |
@@ -251,10 +251,9 @@ The license texts are in [LICENSES/](LICENSES/) and in the installer (`Contents/
 ## License
 
 GPL-3.0-or-later ([LICENSE](LICENSE), [NOTICE](NOTICE)). The files of nfsu1-sw and nfsu2-ios that remain keep their authorship; how
-`engine/` was made from them is in [docs/upstream-patches/](docs/upstream-patches/), and later changes are in this repository's
-history. **If you reuse this code, keep the credit to those projects and their links**, as we do. NFSU2Deadware's patches
-in `docs/upstream-patches/` stay under the MIT License, xboxrecomp's xemu parts under the LGPL-2.1 (the installer links them on your Mac, so they can
-be relinked with your own versions).
+`engine/` was made from them is in [docs/PORTING.md](docs/PORTING.md), and later changes are in this repository's history.
+**If you reuse this code, keep the credit to those projects and their links**, as we do. xboxrecomp's xemu parts stay under the
+LGPL-2.1 (the installer links them on your Mac, so they can be relinked with your own versions).
 
 ## Legal notice
 
