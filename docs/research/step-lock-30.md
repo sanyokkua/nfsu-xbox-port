@@ -296,3 +296,23 @@ from this counter (identical with and without the step clock, 4.6). Open [unveri
 real-minus-virtual difference on another thread is not expected. At a race's end the real counter is ahead by the
 race's lag (30.00 vs 29.97 steps a second, plus stalls given up); a delta across that jumps once, inside the
 title's own 3-step clamp. Analysis: read-only review of the lifted code (a sub-agent, then checked here), 2026-12-15.
+
+## 10. Final design (integrated 2026-12-15, branch `wip/steplock`)
+
+The owner's decisions (2026-12-14): the 30 Hz lock with the Xbox's step sequence is the default (the original game);
+60 fps is a Tweak marked as changing the game, using the 61-tick lock of the 60 Hz study; the step clock is on in both
+modes; never interpolate frames.
+
+- One module, `engine/src/nfsu1_steplock.c`: mode 30 (default) or 61 (`NFSU2_FPS60=1`); `NFSU1_STEP_LOCK=0|30|61`
+  overrides for tests. Both use the same pacing (`nfsu1_lock_step` / `nfsu1_lock_flip`): 30 with the title's
+  interval (2 vblanks in a race, 1 in menus), 61 with 1 vblank always and the constant `dt` `0x3C88F9FC`.
+- The step clock (section 9) follows the steps only at the 11 reads that feed race state, allow-listed by return
+  address; `NFSU1_STEP_CLOCK=0` turns it off.
+- The proof tools of this study (seed, step log with every racer, pad script on `XInputGetState`, probes, stall,
+  flip stats, RAM dump) stay, each behind its own variable, off by default. The 60 Hz study's own copies (car log,
+  step script, trace) are not taken: one set of tools.
+- Settings: no Frame Rate row; Tweaks "60 fps" (Off/On, restart). Old `fps` / `NFSU2_FPS_CAP` lines are dropped by
+  the installer's settings migration.
+- Results with this build: `docs/PORTING.md`, "Game clock: Xbox step lock" (default twice, 60 fps twice, three host
+  stalls: identical in every racer and in the random state; flips 600/600 at 2 or 1 vblanks).
+
