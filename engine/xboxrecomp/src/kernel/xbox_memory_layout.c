@@ -14,11 +14,9 @@
 
 #include "xbox_memory_layout.h"
 #include "kernel.h"
+#include "guest_vmem.h"
 #include <stdio.h>
-#if !defined(_WIN32)
-#include <sched.h>
-#include <time.h>
-#endif
+/* clean-room: K16 (see facts-rt-kernel.md) */
 #include <stdlib.h>
 #include <string.h>
 #include <setjmp.h>
@@ -331,19 +329,13 @@ static const struct { uint32_t offset; uint32_t idle_mask; } NV2A_IDLE[] = {
 #define AC97_RR           0x02u
 
 static void *g_ac97_page = NULL;      /* host address of the trapped page */
-/* RECOMP_AC97_READY=plain: the NABM block, cleared from the ack thread. */
-static void *g_ac97_poll_page = NULL;
+/* clean-room: K15 (see facts-rt-kernel.md) */
 static void *g_ac97_veh  = NULL;
 static RECOMP_TLS int s_ac97_stepping = 0;
 
-static void ac97_clear_reset_bits_at(void *page);
-
+/* clean-room: K15 (see facts-rt-kernel.md) */
 static void ac97_clear_reset_bits(void)
-{
-    ac97_clear_reset_bits_at(g_ac97_page);
-}
-
-static void ac97_clear_reset_bits_at(void *page)
+/* clean-room: K15 (see facts-rt-kernel.md) */
 {
     /* Every bus-master channel, not the three a PC AC'97 has.
      *
@@ -357,7 +349,8 @@ static void ac97_clear_reset_bits_at(void *page)
     uint32_t off;
 
     for (off = 0x10B; off < 0x180; off += 0x10) {
-        volatile uint8_t *r = (volatile uint8_t *)((char *)page + off);
+        /* clean-room: K15 (see facts-rt-kernel.md) */
+        volatile uint8_t *r = (volatile uint8_t *)((char *)g_ac97_page + off);
         if (*r & AC97_RR)
             *r = (uint8_t)(*r & ~AC97_RR);
     }
@@ -365,7 +358,7 @@ static void ac97_clear_reset_bits_at(void *page)
 
 static LONG CALLBACK ac97_write_veh(PEXCEPTION_POINTERS ep)
 {
-#ifdef _WIN32
+/* clean-room: K31 (see facts-rt-kernel.md) */
     DWORD code = ep->ExceptionRecord->ExceptionCode;
     DWORD old;
 
@@ -399,11 +392,7 @@ static LONG CALLBACK ac97_write_veh(PEXCEPTION_POINTERS ep)
             return EXCEPTION_CONTINUE_EXECUTION;
         }
     }
-#else
-    /* No VEH on POSIX: AddVectoredExceptionHandler returns NULL there, so
-     * the trap is never armed and this never runs. */
-    (void)ep;
-#endif
+/* clean-room: K31 (see facts-rt-kernel.md) */
     return EXCEPTION_CONTINUE_SEARCH;
 }
 
@@ -467,90 +456,7 @@ static void ac97_arm_write_trap(void)
 static uint32_t g_dsp_ack[XBOX_MAX_DSP_ACK];
 static int g_dsp_ack_count = 0;
 
-/* ── Device-aware accesses (MMIO_RD/MMIO_WR in recomp_types.h) ──────────
- *
- * Functions lifted with tools.recomp --mmio-sections send every access at or
- * above 0xFD000000 here instead of touching memory. A device model registers
- * the range it answers; anything else in the apertures is the plain memory
- * they are backed with, exactly what an unrewritten access would have seen.
- * No fault handling is involved, so this works the same on every host. */
-#define XBOX_MAX_MMIO_HANDLERS 8
-static struct {
-    uint32_t lo, hi;
-    uint32_t (*read)(void *opaque, uint32_t offset, unsigned size);
-    void     (*write)(void *opaque, uint32_t offset, uint32_t val, unsigned size);
-    void     *opaque;
-} g_mmio[XBOX_MAX_MMIO_HANDLERS];
-static int g_mmio_count;
-
-int xbox_MmioRegister(uint32_t lo, uint32_t hi,
-                      uint32_t (*read)(void *, uint32_t, unsigned),
-                      void (*write)(void *, uint32_t, uint32_t, unsigned),
-                      void *opaque)
-{
-    if (g_mmio_count >= XBOX_MAX_MMIO_HANDLERS)
-        return -1;
-    g_mmio[g_mmio_count].lo = lo;
-    g_mmio[g_mmio_count].hi = hi;
-    g_mmio[g_mmio_count].read = read;
-    g_mmio[g_mmio_count].write = write;
-    g_mmio[g_mmio_count].opaque = opaque;
-    g_mmio_count++;
-    fprintf(stderr, "  MMIO: 0x%08X..0x%08X routed to a device model\n", lo, hi);
-    return 0;
-}
-
-uint32_t xbox_mmio_read(uint32_t va, unsigned size)
-{
-    int i;
-    volatile uint8_t *p;
-
-    for (i = 0; i < g_mmio_count; i++)
-        if (va >= g_mmio[i].lo && va < g_mmio[i].hi)
-            return g_mmio[i].read(g_mmio[i].opaque, va - g_mmio[i].lo, size);
-    p = (volatile uint8_t *)((uintptr_t)va + g_memory_offset);
-    return size == 1 ? *p : size == 2 ? *(volatile uint16_t *)p
-                                      : *(volatile uint32_t *)p;
-}
-
-void xbox_mmio_write(uint32_t va, uint32_t val, unsigned size)
-{
-    int i;
-    volatile uint8_t *p;
-
-    for (i = 0; i < g_mmio_count; i++)
-        if (va >= g_mmio[i].lo && va < g_mmio[i].hi) {
-            g_mmio[i].write(g_mmio[i].opaque, va - g_mmio[i].lo, val, size);
-            return;
-        }
-    p = (volatile uint8_t *)((uintptr_t)va + g_memory_offset);
-    if (size == 1)
-        *p = (uint8_t)val;
-    else if (size == 2)
-        *(volatile uint16_t *)p = (uint16_t)val;
-    else
-        *(volatile uint32_t *)p = val;
-}
-
-/* The same, registered by a game project that knows where its title's
- * command word lives (it is usually reached through the DirectSound object,
- * so only the title's code can find it). Idempotent. Returns 0, or -1 when
- * the table is full. */
-int xbox_ApuDspAckWord(uint32_t va)
-{
-    int i;
-
-    for (i = 0; i < g_dsp_ack_count; i++)
-        if (g_dsp_ack[i] == va)
-            return 0;
-    if (g_dsp_ack_count >= XBOX_MAX_DSP_ACK)
-        return -1;
-    g_dsp_ack[g_dsp_ack_count++] = va;
-    fprintf(stderr, "  DSP ack: command word 0x%08X will be completed"
-                    " immediately\n", va);
-    return 0;
-}
-
+/* clean-room: K14, K15 (see facts-rt-kernel.md) */
 static void dsp_ack_init(void)
 {
     const char *spec = getenv("RECOMP_DSP_ACK");
@@ -916,7 +822,7 @@ static void fence_mirrors_tick(void)
 }
 
 static int s_nv2a_trace = 0;
-int xbox_log_quiet(void);           /* kernel_bridge.c */
+/* clean-room: K19 (see facts-rt-kernel.md) */
 
 /* The display framebuffer, as reported by AvSetDisplayMode. Checksummed once a
  * second so a run can answer the only question that matters before building a
@@ -976,281 +882,42 @@ static void framebuffer_probe_tick(void)
     fflush(stderr);
 }
 
-/* Pushbuffer executor load over the last second, in percent. */
-static int s_exec_busy_pct;
-int nv2a_exec_busy_percent(void) { return s_exec_busy_pct; }
-
-/* Non-zero while a device model has raised a GPU interrupt the title has not
- * serviced yet. The table above holds the interrupt-status registers at zero
- * because "nothing here raises GPU interrupts" -- which stops being true the
- * moment the pushbuffer executor traps a software method, and zeroing its
- * status bits a microsecond after it sets them means the ISR never sees
- * them. While held, the PGRAPH status is left alone. */
-static volatile LONG g_nv2a_intr_hold;
-
-/* An ack pass that sampled "not held" could still clear a trap published
- * after the sample, while the guest handler reads it. The hold changes and
- * each ack pass are serialised. */
-static volatile LONG g_nv2a_intr_guard;
-
-static void nv2a_intr_lock(void)
-{
-    while (InterlockedCompareExchange(&g_nv2a_intr_guard, 1, 0) != 0)
-        Sleep(0);
-}
-
-static void nv2a_intr_unlock(void)
-{
-    InterlockedExchange(&g_nv2a_intr_guard, 0);
-}
-
-void xbox_Nv2aHoldInterrupts(int on)
-{
-    nv2a_intr_lock();
-    if (on)
-        InterlockedIncrement(&g_nv2a_intr_hold);
-    else
-        InterlockedDecrement(&g_nv2a_intr_hold);
-    nv2a_intr_unlock();
-}
-
-/* The vblank bits, likewise. The runtime raises vblank on the timer thread:
- * the tick sets the bits and calls D3D's ISR, which masks the interrupt and
- * queues a DPC, and the DPC reads PMC_INTR again to decide what happened.
- * Cleared on this thread's next pass (up to a millisecond later) they were
- * usually gone before the DPC had the guest lock, so the DPC saw nothing and
- * D3D's vblank count stood still -- a flip then never retired, and NFSU2 hung
- * in PersistDisplay at the start of a race. Held until the DPC starts, plus a
- * grace period for it to read them; its own vblank handler then spins until
- * bit 24 drops, which it does on the next pass after that.
- *
- * 0: not held. -1: held. Otherwise the monotonic microsecond it ends. */
-static volatile LONGLONG g_vblank_hold;
-#define VBLANK_GRACE_US 300
-
-static LONGLONG vblank_now_us(void)
-{
-#if defined(_WIN32)
-    return (LONGLONG)GetTickCount64() * 1000;
-#else
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (LONGLONG)ts.tv_sec * 1000000 + ts.tv_nsec / 1000;
-#endif
-}
-
-static void vblank_set(LONGLONG v)
-{
-    LONGLONG old;
-    do
-        old = g_vblank_hold;
-    while (InterlockedCompareExchange64(&g_vblank_hold, v, old) != old);
-}
-
-void xbox_Nv2aVblankHold(void)
-{
-    vblank_set(-1);
-}
-
-void xbox_Nv2aVblankRelease(void)
-{
-    InterlockedCompareExchange64(&g_vblank_hold,
-                                 vblank_now_us() + VBLANK_GRACE_US, -1);
-}
-
-void xbox_Nv2aVblankDrop(void)
-{
-    vblank_set(0);
-}
-
-/* The vblank's handler is about to run, and whoever called it has read the
- * bits already: clear them now. The handler ends by acknowledging PCRTC and
- * spinning until PMC_INTR bit 24 drops -- left to the ack thread's next pass
- * that was up to a millisecond and more per vblank, spent holding the guest
- * lock and the dispatch lock. */
-void xbox_Nv2aVblankTaken(void)
-{
-    volatile uint32_t *nv = (volatile uint32_t *)
-        ((uint8_t *)g_memory_offset + 0xFD000000u);
-    vblank_set(0);
-    nv[0x000100 / 4] &= ~0x01000000u;             /* PMC_INTR_0: PCRTC */
-    nv[0x600100 / 4] &= ~0x00000001u;             /* PCRTC_INTR_0: vblank */
-}
-
-static int vblank_held(void)
-{
-    LONGLONG v = InterlockedCompareExchange64(&g_vblank_hold, 0, 0);
-    if (v == 0)
-        return 0;
-    if (v > 0 && vblank_now_us() >= v) {
-        InterlockedCompareExchange64(&g_vblank_hold, 0, v);
-        return 0;
-    }
-    return 1;
-}
-
-static void nv2a_ack_flags(volatile uint32_t *regs)
-{
-    nv2a_intr_lock();
-    int held = InterlockedCompareExchange(&g_nv2a_intr_hold, 0, 0) != 0;
-    int vblank = vblank_held();
-
-    for (size_t i = 0; i < sizeof(NV2A_ACK) / sizeof(NV2A_ACK[0]); i++) {
-        volatile uint32_t *r =
-            (volatile uint32_t *)((char *)regs + NV2A_ACK[i].offset);
-        uint32_t mask = NV2A_ACK[i].busy_mask;
-
-        /* Held: keep the PGRAPH source (PMC bit 12) and PGRAPH_INTR itself,
-         * and go on acknowledging everything else. Freezing the whole of
-         * PMC_INTR deadlocked: D3D's vblank DPC acknowledges PCRTC and spins
-         * until PMC bit 24 drops, on the thread that also has to deliver the
-         * held PGRAPH trap. */
-        if (held && NV2A_ACK[i].offset == 0x400100)
-            continue;
-        if (held && NV2A_ACK[i].offset == 0x000100)
-            mask &= ~0x00001000u;
-        if (vblank && NV2A_ACK[i].offset == 0x000100)
-            mask &= ~0x01000000u;
-        if (vblank && NV2A_ACK[i].offset == 0x600100)
-            mask &= ~0x00000001u;
-        if (*r & mask) {
-            *r &= ~mask;
-        }
-    }
-    for (size_t i = 0; i < sizeof(NV2A_IDLE) / sizeof(NV2A_IDLE[0]); i++) {
-        volatile uint32_t *r =
-            (volatile uint32_t *)((char *)regs + NV2A_IDLE[i].offset);
-        if ((*r & NV2A_IDLE[i].idle_mask) != NV2A_IDLE[i].idle_mask) {
-            *r |= NV2A_IDLE[i].idle_mask;
-        }
-    }
-    nv2a_intr_unlock();
-}
-
-/* Busy/idle flags, on a thread of their own.
- *
- * Software sets a request bit and spins until "hardware" clears it -- XDK
- * D3D's CDevice::KickOff does this on every kickoff ([nv2a + 0x100410] bit
- * 16, the write-combine flush). The thread below this one also runs the
- * pushbuffer executor and the render back end, so one pass of it can take a
- * whole frame; with the flags cleared only there, every kickoff waited a
- * frame. X-Men Legends' mission load, thousands of kickoffs long, looked
- * frozen on its loading screen. Clearing the flags is a few loads and stores,
- * so it gets a loop that does nothing else. */
-/* Between passes of the two register threads.
- *
- * Sleep(0) is a bare yield: with nothing else runnable it returns at once,
- * and each thread spun a core flat out -- two of a Switch's three. But a
- * fixed sleep delays every kickoff the title then waits on. So they sleep
- * until woken, for at most a millisecond: the title's own poll loops wake
- * them (RECOMP_SPIN_HINT -> recomp_spin_wake), which is exactly when an
- * answer is wanted. While the pushbuffer has work they only yield. */
-#if !defined(_WIN32)
-#include <pthread.h>
-static pthread_mutex_t s_hw_lock = PTHREAD_MUTEX_INITIALIZER;
-static pthread_cond_t  s_hw_cond = PTHREAD_COND_INITIALIZER;
-static volatile int    s_hw_sleepers;
-static volatile unsigned s_hw_wakes;
-
-/* The kickoff's write-combine flush (NV2A_ACK's first entry) is answered
- * here as well, on the thread that polls for it. Waking the flag thread and
- * waiting for Horizon to schedule it made every kickoff spin up to its
- * yield, give up the guest lock and wait to get it back: ~12% of NFSU2's
- * main thread in a race on the console. Only the title sets the bit, so
- * clearing it here cannot lose a request. */
-static void spin_ack_flush(void)
-{
-    volatile uint32_t *pfb = (volatile uint32_t *)
-        ((uint8_t *)xbox_GetMemoryOffset() + 0xFD000000u + 0x100410u);
-    if (*pfb & 0x00010000u) {
-        __atomic_thread_fence(__ATOMIC_SEQ_CST);  /* its pushbuffer writes first */
-        *pfb &= ~0x00010000u;
-    }
-}
-
-void recomp_spin_wake(void)
-{
-    spin_ack_flush();
-    if (!__atomic_load_n(&s_hw_sleepers, __ATOMIC_RELAXED))
-        return;
-    pthread_mutex_lock(&s_hw_lock);
-    s_hw_wakes++;
-    pthread_cond_broadcast(&s_hw_cond);
-    pthread_mutex_unlock(&s_hw_lock);
-}
-#else
-void recomp_spin_wake(void)
-{
-    volatile uint32_t *pfb = (volatile uint32_t *)
-        ((uint8_t *)xbox_GetMemoryOffset() + 0xFD000000u + 0x100410u);
-    if (*pfb & 0x00010000u)
-        *pfb &= ~0x00010000u;
-}
-#endif
-
-static void nv2a_thread_pause(int busy)
-{
-#if defined(_WIN32)
-    (void)busy;
-    Sleep(0);
-#else
-    if (busy) {
-        sched_yield();
-    } else {
-        struct timespec ts;
-        unsigned seen;
-        clock_gettime(CLOCK_REALTIME, &ts);
-        ts.tv_nsec += 1000000L;
-        if (ts.tv_nsec >= 1000000000L) { ts.tv_sec++; ts.tv_nsec -= 1000000000L; }
-        pthread_mutex_lock(&s_hw_lock);
-        seen = s_hw_wakes;
-        __atomic_add_fetch(&s_hw_sleepers, 1, __ATOMIC_RELAXED);
-        while (seen == s_hw_wakes)
-            if (pthread_cond_timedwait(&s_hw_cond, &s_hw_lock, &ts) != 0)
-                break;
-        __atomic_sub_fetch(&s_hw_sleepers, 1, __ATOMIC_RELAXED);
-        pthread_mutex_unlock(&s_hw_lock);
-    }
-#endif
-}
-
-static DWORD WINAPI nv2a_flag_thread(LPVOID param)
-{
-    volatile uint32_t *regs = (volatile uint32_t *)param;
-    while (!InterlockedCompareExchange(&g_nv2a_ack_stop, 0, 0)) {
-        nv2a_ack_flags(regs);
-        nv2a_thread_pause(0);
-    }
-    return 0;
-}
-
+/* clean-room: K8, K16 (see facts-rt-kernel.md) */
 static DWORD WINAPI nv2a_ack_thread(LPVOID param)
 {
     volatile uint32_t *regs = (volatile uint32_t *)param;
     while (!InterlockedCompareExchange(&g_nv2a_ack_stop, 0, 0)) {
-        nv2a_ack_flags(regs);
-        {
-            volatile uint32_t *put =
-                (volatile uint32_t *)((char *)regs + NV2A_USER_DMA_PUT);
-            volatile uint32_t *get =
-                (volatile uint32_t *)((char *)regs + NV2A_USER_DMA_GET);
-            /* With the pushbuffer executor running, GET is advanced only
-             * after the executor has walked up to PUT (below). Mirroring it
-             * here first told D3D the commands were consumed while they were
-             * still unread; D3D reused that ring space, and the executor
-             * read the new data as old commands -- index data turned up as
-             * blend factors. */
-            static int exec;
-            if (!exec)
-                exec = getenv("RECOMP_PB_EXEC") != NULL;
-            if (!exec && *get != *put) {
-                *get = *put;
+        /* clean-room: K16 (see facts-rt-kernel.md) */
+        for (size_t i = 0; i < sizeof(NV2A_ACK) / sizeof(NV2A_ACK[0]); i++) {
+            volatile uint32_t *r =
+                (volatile uint32_t *)((char *)regs + NV2A_ACK[i].offset);
+            if (*r & NV2A_ACK[i].busy_mask) {
+                *r &= ~NV2A_ACK[i].busy_mask;
             }
         }
+        for (size_t i = 0; i < sizeof(NV2A_IDLE) / sizeof(NV2A_IDLE[0]); i++) {
+            volatile uint32_t *r =
+                (volatile uint32_t *)((char *)regs + NV2A_IDLE[i].offset);
+            if ((*r & NV2A_IDLE[i].idle_mask) != NV2A_IDLE[i].idle_mask) {
+                *r |= NV2A_IDLE[i].idle_mask;
+            }
+        }
+        /* DMA_GET used to be set to DMA_PUT here, at the top of the tick,
+         * before the scan below had executed anything.
+         *
+         * GET is what tells the title how far the GPU has consumed, and D3D
+         * waits on it before reusing the ring. Reporting "all consumed"
+         * while the commands were still unread gave the title permission to
+         * overwrite them, and it took it: the executor then read whatever
+         * part of the segment had survived, so each pass drew a different
+         * subset of the frame. It looks like unstable geometry and is a
+         * lost-command race.
+         *
+         * The advance now happens after the scan, further down, which is
+         * also the only ordering that gives the title real back-pressure. */
         fence_mirrors_tick();
         dsp_ack_tick();
-        if (g_ac97_poll_page)
-            ac97_clear_reset_bits_at(g_ac97_poll_page);
+        /* clean-room: K15 (see facts-rt-kernel.md) */
         poke_tick();
         counter_mirrors_tick();
         frame_counters_tick();
@@ -1298,7 +965,7 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
                      * OR-ing its base is the documented round trip, not a
                      * guess. */
                     extern void nv2a_pb_resync(uint32_t);
-                    static uint32_t get_written = 0xFFFFFFFFu;
+                    static uint32_t get_written = 0xFFFFFFFFu;  /* GET as we last left it */
                     uint32_t get_now = *(volatile uint32_t *)
                                        ((char *)regs + NV2A_USER_DMA_GET);
                     /* GET is ours to advance; if it is not what we last
@@ -1308,28 +975,17 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
                      * (depth function, and so on) sent before it. */
                     if (get_written == 0xFFFFFFFFu || get_now != get_written)
                         nv2a_pb_resync(get_now);
-                    if (put != last_put) {
-                        /* Executor load over the last second (see
-                         * nv2a_exec_busy_percent): the share of wall time
-                         * spent executing pushbuffer commands. Near 100%
-                         * means the "GPU" is the frame-rate limit. */
-                        static LARGE_INTEGER f, t_last;
-                        static LONGLONG busy;
-                        LARGE_INTEGER a, b;
-                        if (!f.QuadPart) { QueryPerformanceFrequency(&f); QueryPerformanceCounter(&t_last); }
-                        QueryPerformanceCounter(&a);
+                    /* clean-room: K16 (see facts-rt-kernel.md) */
+                    if (put != last_put)
                         nv2a_pb_scan(put);
-                        QueryPerformanceCounter(&b);
-                        busy += b.QuadPart - a.QuadPart;
-                        if (b.QuadPart - t_last.QuadPart > f.QuadPart) {
-                            s_exec_busy_pct = (int)(100.0 * busy / (double)(b.QuadPart - t_last.QuadPart));
-                            busy = 0;
-                            t_last = b;
-                        }
+                    /* Consumed, now that it has actually been executed. */
+                    {
+                        volatile uint32_t *get =
+                            (volatile uint32_t *)((char *)regs
+                                                  + NV2A_USER_DMA_GET);
+                        *get = put;
+                        get_written = put;
                     }
-                    /* Consumed: now the space before PUT may be reused. */
-                    *(volatile uint32_t *)((char *)regs + NV2A_USER_DMA_GET) = put;
-                    get_written = put;
                     /* Periodic, because what the title submits at init is not
                      * what it submits once it is drawing a menu, and the
                      * question the survey answers is about the latter. */
@@ -1355,7 +1011,8 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
                  * in its device struct rather than assuming 0xFD800000, and
                  * mirroring the wrong block leaves it spinning on a GET that
                  * never moves. */
-                if (s_nv2a_trace && !xbox_log_quiet()) {
+                /* clean-room: K19 (see facts-rt-kernel.md) */
+                if (s_nv2a_trace) {
                     uint32_t g = *(volatile uint32_t *)
                                  ((char *)regs + NV2A_USER_DMA_GET);
                     fprintf(stderr, "  [NV2A] DMA_PUT = 0x%08X  DMA_GET = "
@@ -1365,7 +1022,8 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
                 }
             }
         }
-        if (s_nv2a_trace && !xbox_log_quiet()) {
+        /* clean-room: K19 (see facts-rt-kernel.md) */
+        if (s_nv2a_trace) {
             static uint32_t last_start = 0xFFFFFFFFu;
             uint32_t start = *(volatile uint32_t *)((char *)regs + 0x600800);
             if (start != last_start) {
@@ -1392,30 +1050,8 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
         *(volatile uint32_t *)((uintptr_t)(XBOX_KERNEL_DATA_BASE + KDATA_TICK_COUNT)
                                + g_memory_offset) = GetTickCount();
 
-        {
-            /* Busy while the pushbuffer moves or has unread commands. */
-            static uint32_t prev_put;
-            uint32_t put = *(volatile uint32_t *)((char *)regs + NV2A_USER_DMA_PUT);
-            uint32_t get = *(volatile uint32_t *)((char *)regs + NV2A_USER_DMA_GET);
-            nv2a_thread_pause(put != prev_put || get != put);
-            prev_put = put;
-        }
-    }
-    return 0;
-}
-
-/* KeTickCount on its own thread. The ack thread's write above stalls
- * whenever that thread does: it runs the pushbuffer executor, which waits on
- * GPU traps and retired flips. NFSU2's EA audio scheduler sleeps until
- * "deadline - KeTickCount" with the deadline 10 ms further each turn, so a
- * frozen tick ran it at 2 Hz and the game never mixed a sound. */
-static DWORD WINAPI tick_count_thread(LPVOID unused)
-{
-    (void)unused;
-    while (!InterlockedCompareExchange(&g_nv2a_ack_stop, 0, 0)) {
-        *(volatile uint32_t *)((uintptr_t)(XBOX_KERNEL_DATA_BASE + KDATA_TICK_COUNT)
-                               + g_memory_offset) = GetTickCount();
-        Sleep(1);
+        /* clean-room: K16 (see facts-rt-kernel.md) */
+        Sleep(0);  /* yield; the waiter is spinning on another core */
     }
     return 0;
 }
@@ -1427,10 +1063,7 @@ static void xbox_Nv2aAckStart(void)
     g_nv2a_ack_stop = 0;
     g_nv2a_ack_thread = CreateThread(NULL, 0, nv2a_ack_thread,
                                      g_nv2a_memory, 0, NULL);
-    /* ponytail: not joined at shutdown; it only reads and writes guest RAM
-     * and stops with g_nv2a_ack_stop like the thread above. */
-    CloseHandle(CreateThread(NULL, 0, nv2a_flag_thread, g_nv2a_memory, 0, NULL));
-    CloseHandle(CreateThread(NULL, 0, tick_count_thread, NULL, 0, NULL));
+    /* clean-room: K16 (see facts-rt-kernel.md) */
     if (g_nv2a_ack_thread) {
         fprintf(stderr, "  NV2A busy-bit ack: %zu register(s) acknowledged\n",
                 sizeof(NV2A_ACK) / sizeof(NV2A_ACK[0]));
@@ -1444,10 +1077,7 @@ static void *g_kernel_memory = NULL;
 /* Global offset accessible by recompiled code (via recomp_types.h) */
 ptrdiff_t g_xbox_mem_offset = 0;
 
-/* Set once xbox_MemoryLayoutInit successfully reserves real host memory
- * for guest_vmem.c's extended-VMA range; see that reservation below. */
-int g_xbox_extvma_reserved = 0;
-
+/* clean-room: K13 (see facts-rt-kernel.md) */
 /* Bounds of the title's executable sections, from its own XBE section table.
  *
  * RECOMP_ICALL uses these to decide whether an indirect-call target is code
@@ -1753,7 +1383,7 @@ static void watch_report(void)
 
 static LONG CALLBACK watch_veh(PEXCEPTION_POINTERS ep)
 {
-#ifdef _WIN32
+/* clean-room: K31 (see facts-rt-kernel.md) */
     DWORD code = ep->ExceptionRecord->ExceptionCode;
     DWORD old;
 
@@ -1781,11 +1411,7 @@ static LONG CALLBACK watch_veh(PEXCEPTION_POINTERS ep)
             return EXCEPTION_CONTINUE_EXECUTION;
         }
     }
-#else
-    /* No VEH on POSIX: AddVectoredExceptionHandler returns NULL there, so
-     * the trap is never armed and this never runs. */
-    (void)ep;
-#endif
+/* clean-room: K31 (see facts-rt-kernel.md) */
     return EXCEPTION_CONTINUE_SEARCH;
 }
 
@@ -1951,20 +1577,19 @@ void xbox_PeekSample(const char *label)
     fflush(stderr);
 }
 
-/* The snapshot itself: the main guest thread's registers and stack, the
- * recent indirect calls, the pushbuffer pointers. Also taken on demand
- * (xbox_WatchdogDump), e.g. by a host that notices the title stopped
- * presenting. */
-static void watchdog_dump(const char *why)
+static DWORD WINAPI xbox_watchdog_thread(LPVOID unused)
 {
     const uint8_t *mem;
     uint32_t esp, i;
 
+    (void)unused;
+    Sleep(s_watchdog_secs * 1000u);
+
     mem = (const uint8_t *)g_memory_offset;
     esp = s_watchdog_esp ? *s_watchdog_esp : 0;
-    fprintf(stderr, "[WATCHDOG] %s; guest esp=0x%08X\n"
+    fprintf(stderr, "[WATCHDOG] no exit after %us; guest esp=0x%08X\n"
             "  regs: eax=%08X ecx=%08X edx=%08X ebx=%08X esi=%08X edi=%08X\n",
-            why, esp,
+            s_watchdog_secs, esp,
             s_watchdog_regs[0] ? *s_watchdog_regs[0] : 0,
             s_watchdog_regs[1] ? *s_watchdog_regs[1] : 0,
             s_watchdog_regs[2] ? *s_watchdog_regs[2] : 0,
@@ -2027,30 +1652,6 @@ static void watchdog_dump(const char *why)
                 *(const uint32_t *)(mem + a));
     }
     fflush(stderr);
-}
-
-void xbox_WatchdogDump(const char *why)
-{
-    watchdog_dump(why ? why : "snapshot");
-}
-
-static DWORD WINAPI xbox_watchdog_thread(LPVOID unused)
-{
-    char why[64];
-
-    (void)unused;
-    Sleep(s_watchdog_secs * 1000u);
-    snprintf(why, sizeof why, "no exit after %us", s_watchdog_secs);
-    watchdog_dump(why);
-    /* RECOMP_WATCHDOG_KEEP=1: a snapshot, not a verdict -- on a slow host
-     * (a Switch) a healthy boot can still be loading at the deadline. */
-    {
-        const char *keep = getenv("RECOMP_WATCHDOG_KEEP");
-        if (keep && *keep == '1') {
-            fflush(stderr);
-            return 0;
-        }
-    }
     _exit(3);
     return 0;
 }
@@ -2060,19 +1661,19 @@ void xbox_WatchdogStart(void)
     const char *secs = getenv("RECOMP_WATCHDOG_SECS");
     HANDLE h;
 
-    /* Taken on the guest thread: g_esp is thread-local, so the watchdog has to
-     * be handed the address of the one that matters rather than reading its
-     * own, which is always zero. Always, so xbox_WatchdogDump works without
-     * the timed watchdog. */
-    s_watchdog_esp = &g_esp;
-    s_watchdog_regs[0] = &g_eax; s_watchdog_regs[1] = &g_ecx;
-    s_watchdog_regs[2] = &g_edx; s_watchdog_regs[3] = &g_ebx;
-    s_watchdog_regs[4] = &g_esi; s_watchdog_regs[5] = &g_edi;
     if (!secs || !*secs)
         return;
     s_watchdog_secs = (unsigned)atoi(secs);
     if (!s_watchdog_secs)
         return;
+
+    /* Taken on the guest thread: g_esp is thread-local, so the watchdog has to
+     * be handed the address of the one that matters rather than reading its
+     * own, which is always zero. */
+    s_watchdog_esp = &g_esp;
+    s_watchdog_regs[0] = &g_eax; s_watchdog_regs[1] = &g_ecx;
+    s_watchdog_regs[2] = &g_edx; s_watchdog_regs[3] = &g_ebx;
+    s_watchdog_regs[4] = &g_esi; s_watchdog_regs[5] = &g_edi;
     h = CreateThread(NULL, 0, xbox_watchdog_thread, NULL, 0, NULL);
     if (h)
         CloseHandle(h);
@@ -2099,29 +1700,7 @@ RECOMP_TLS int g_df = 0;
 /* ICALL trace ring buffer */
 volatile uint32_t g_icall_trace[16] = {0};
 volatile uint32_t g_icall_trace_idx = 0;
-
-/* One line for a periodic report (the Switch's [perf]): indirect and kernel
- * calls since the last sample and the latest indirect-call targets. A title
- * spinning in lifted code keeps the indirect count moving with the same few
- * targets; one blocked in the kernel moves neither. */
-long long xbox_kernel_call_count(void);
-
-void xbox_perf_sample(void)
-{
-    static uint64_t last_icalls;
-    static long long last_kcalls;
-    uint64_t ic = g_icall_count;
-    long long kc = xbox_kernel_call_count();
-    uint32_t k, idx = g_icall_trace_idx;
-
-    fprintf(stderr, "[perf] guest: %llu indirect calls, %lld kernel calls; last targets",
-            (unsigned long long)(ic - last_icalls), kc - last_kcalls);
-    for (k = 1; k <= 6; k++)
-        fprintf(stderr, " %08X", g_icall_trace[(idx - k) & 15]);
-    fprintf(stderr, "\n");
-    last_icalls = ic;
-    last_kcalls = kc;
-}
+/* clean-room: K18 (see facts-rt-kernel.md) */
 volatile uint64_t g_icall_count = 0;
 
 BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
@@ -2803,25 +2382,8 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
              * init. Until the DSP handshake is answered, the honest default is
              * the failure that gets further, with the correct behaviour one
              * variable away. */
-            if (getenv("RECOMP_AC97_READY")
-                    && strcmp(getenv("RECOMP_AC97_READY"), "plain") == 0) {
-                /* Codec ready, everything else plain memory.
-                 *
-                 * For hosts with no fault handling (POSIX, Switch): the APU
-                 * stays unemulated and the channel-reset bits are cleared by
-                 * the ack thread instead of a write trap. That loses against
-                 * a title whose compiler hoisted the reset poll (see
-                 * ac97_arm_write_trap), and wins against one that re-reads.
-                 * DirectSound creates either way, which is what the engine
-                 * behind it needs. */
-                *(volatile uint32_t *)((char *)g_mcpx_memory
-                                       + MCPX_AC97_CODEC_STATUS)
-                    |= MCPX_AC97_CODEC_READY;
-                g_ac97_poll_page = (char *)g_mcpx_memory + AC97_NABM_OFFSET;
-                fprintf(stderr, "  AC97: codec reported ready at 0x%08X"
-                                " (plain memory; reset bits polled)\n",
-                        XBOX_MCPX_BASE + MCPX_AC97_CODEC_STATUS);
-            } else if (getenv("RECOMP_AC97_READY")) {
+            /* clean-room: K15 (see facts-rt-kernel.md) */
+            if (getenv("RECOMP_AC97_READY")) {
                 /* The APU's registers have to fault so they can be routed to
                  * the emulated APU, which is the half that answers the DSP
                  * handshake. Backed as plain memory the guest's writes go
@@ -2953,13 +2515,10 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
          * (m + 1) * g_memory_size. */
         uint64_t tiled_lo = XBOX_TILED_BASE;
         uint64_t tiled_hi = tiled_lo + xbox_TiledApertureSize();
-        /* RECOMP_NO_MIRRORS=1: leave the wrap unmapped, as on a host that
-         * cannot alias memory (Horizon), so stray reads past the top of RAM
-         * fault here too. */
-        const char *no_mirrors = getenv("RECOMP_NO_MIRRORS");
-        int mirror_count = (no_mirrors && *no_mirrors == '1') ? 0 : XBOX_NUM_MIRRORS;
+        /* clean-room: K31 (see facts-rt-kernel.md) */
 
-        for (int m = 0; m < mirror_count; m++) {
+        /* clean-room: K31 (see facts-rt-kernel.md) */
+        for (int m = 0; m < XBOX_NUM_MIRRORS; m++) {
             uintptr_t mirror_base = (uintptr_t)g_memory_base +
                                     (uintptr_t)(m + 1) * g_memory_size;
             uint64_t guest_lo = (uint64_t)(m + 1) * g_memory_size;
@@ -2995,49 +2554,12 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
                 (int)((mirrors_ok + 1) * g_memory_size / (1024 * 1024)));
     }
 
-    /*
-     * Host backing for guest_vmem.c's extended-VMA tracker -- the range
-     * above the RAM-mirror scheme (aliased_top, exactly where the last
-     * mirror view above ends) up to the top of Xbox user address space
-     * (0x7FFE0000). guest_vmem.c reserves/commits guest requests up here
-     * for titles that ask NtAllocateVirtualMemory for a specific high
-     * address, but until now nothing ever gave that range real host
-     * memory -- confirmed live, a title's own allocation there succeeded
-     * at the bookkeeping level and then took a real access violation the
-     * first time it touched the memory, because g_xbox_mem_offset+guest_va
-     * pointed at host address space nobody had reserved.
-     *
-     * Reserve it here, right after the mirrors, for the same reason the
-     * mirrors themselves use an exact-address MapViewOfFileEx this early:
-     * this point in the process's life is when a fixed host address is
-     * most likely to still be free. Doing this lazily instead, the first
-     * time a title actually asks for extended VMA (which can be deep into
-     * boot, after the CRT heap, loaded DLLs, and other engine subsystems
-     * have already claimed nearby address space), measurably fails --
-     * that was the original, lazy version of this reservation, and it lost
-     * the exact address to something else nearly every run.
-     *
-     * MEM_RESERVE only: guest_vmem_allocate's own commit path
-     * (extvma_commit in guest_vmem.c) MEM_COMMITs the specific sub-ranges
-     * a title actually uses, exactly like real Xbox reserve-then-commit.
-     */
-    {
-        uint64_t aliased_top = (uint64_t)g_xbox_total_ram * (1u + XBOX_NUM_MIRRORS);
-        uint64_t extvma_size = (uint64_t)0x7FFE0000u - aliased_top;
-        void *extvma_base = (void *)((uintptr_t)g_memory_base + (uintptr_t)aliased_top);
-
-        if (VirtualAlloc(extvma_base, (SIZE_T)extvma_size, MEM_RESERVE, PAGE_NOACCESS)) {
-            g_xbox_extvma_reserved = 1;
-            fprintf(stderr, "  Extended VMA: reserved %llu MB at %p\n",
-                    (unsigned long long)(extvma_size / (1024 * 1024)), extvma_base);
-        } else {
-            fprintf(stderr, "  Extended VMA: FAILED to reserve %llu MB at %p (error %lu) --"
-                            " a title reservation up here will get a clean failure"
-                            " instead of using this memory\n",
-                    (unsigned long long)(extvma_size / (1024 * 1024)), extvma_base,
-                    GetLastError());
-        }
-    }
+    /* Guest address space above the mirrors, for titles that ask for a specific
+     * high address. RECOMP_EXT_VMA; a no-op without it. Straight after the
+     * mirrors, while a fixed host address is still likely to be free. */
+    guest_vmem_init(g_memory_offset, g_memory_size,
+                    (uint64_t)g_memory_size * (1u + XBOX_NUM_MIRRORS));
+    /* clean-room: K13 (see facts-rt-kernel.md) */
 
     /*
      * Tiled / write-combined aperture at 0xF0000000.
@@ -3214,6 +2736,8 @@ void xbox_MemoryLayoutShutdown(void)
         g_mapping_handle = NULL;
     }
 
+    guest_vmem_shutdown();
+
     /* Whatever is left of the base+mirrors reservation. The views carved out
      * of it are already unmapped above; this releases the range itself. */
     if (g_span_base) {
@@ -3300,8 +2824,8 @@ static int g_heap_alloc_count = 0;
 static struct { uint32_t addr; uint32_t size; uint8_t free; }
     g_heap_blocks[XBOX_HEAP_MAX_BLOCKS];
 static int g_heap_block_count = 0;
-/* Guest threads (DirectSound, CRI's movie threads, the game) allocate at
- * once; the table was unguarded. */
+/* Guest threads allocate at once (audio, movie and streaming threads next to
+ * the main one), and the table above is shared state. */
 static SRWLOCK g_heap_lock = SRWLOCK_INIT;
 
 /* Insert a free block at index `at`, keeping address order. Reuses an empty
@@ -3452,244 +2976,44 @@ void xbox_FreeThreadStack(uint32_t stack_top)
  *
  * Grows up from the base; XBOX_GPU_INSTANCE_DEFAULT is carved off the top by
  * the GPU-instance bridge, so the two do not meet until the window is full.
- *
- * Freed blocks are reused (first fit, coalesced). The arena used to be a bump
- * pointer that MmFreeContiguousMemory never gave back -- it called
- * xbox_HeapFree, which does not know these addresses. NFSU2 allocates its
- * textures and frame buffers here (XPhysicalAlloc) and frees them on every
- * switch between the garage and the world; after ~20 minutes of Career the
- * 64 MB window was full, a 16 KB request failed while leaving the car lot and
- * the game hung on the loading screen. */
+ /* clean-room: K11 (see facts-rt-kernel.md) */
+ * Never freed: contiguous blocks are framebuffers and pushbuffers, which a
+ * title allocates once. */
 static uint32_t g_contig_next = XBOX_CONTIG_BASE;
-static uint32_t g_contig_hwm = XBOX_CONTIG_BASE;   /* highest end ever handed out */
-
-/* Where the arena starts: just above the loaded image, not at the window base.
- *
- * The window is separate storage from low RAM, but its physical addresses
- * (VA - 0x80000000) are the same numbers as low-RAM VAs, and
- * MmGetPhysicalAddress passes non-contiguous VAs through unchanged. With the
- * arena at physical 0, a DMA address below the image end was ambiguous: X-Men
- * Legends' USB stack hands the controller both contiguous descriptors
- * (physical 0x006DC6A0) and a static .data buffer (VA 0x005DCE24), and no rule
- * can tell those apart. Starting the arena above the image makes the two
- * ranges disjoint: xbox_ContiguousIsPhysical() then answers exactly. */
-static uint32_t g_contig_start = XBOX_CONTIG_BASE;
-
-/* Block table, address order, covering [g_contig_start, g_contig_next).
- * A freed block that reaches g_contig_next is dropped and the pointer moves
- * back, so the table holds only what is below the top. */
-#define XBOX_CONTIG_MAX_BLOCKS 16384
-static struct { uint32_t addr, size; uint8_t free; }
-    g_contig_blocks[XBOX_CONTIG_MAX_BLOCKS];
-static int g_contig_count;
-static SRWLOCK g_contig_lock = SRWLOCK_INIT;
-
-static int contig_insert(int at, uint32_t addr, uint32_t size, int is_free)
-{
-    if (g_contig_count >= XBOX_CONTIG_MAX_BLOCKS)
-        return 0;
-    memmove(&g_contig_blocks[at + 1], &g_contig_blocks[at],
-            (size_t)(g_contig_count - at) * sizeof g_contig_blocks[0]);
-    g_contig_blocks[at].addr = addr;
-    g_contig_blocks[at].size = size;
-    g_contig_blocks[at].free = (uint8_t)is_free;
-    g_contig_count++;
-    return 1;
-}
-
-static void contig_remove(int at)
-{
-    memmove(&g_contig_blocks[at], &g_contig_blocks[at + 1],
-            (size_t)(g_contig_count - at - 1) * sizeof g_contig_blocks[0]);
-    g_contig_count--;
-}
-
-/* Index of the block starting at addr, or -1. */
-static int contig_find(uint32_t addr)
-{
-    int lo = 0, hi = g_contig_count - 1;
-    while (lo <= hi) {
-        int mid = (lo + hi) / 2;
-        if (g_contig_blocks[mid].addr == addr) return mid;
-        if (g_contig_blocks[mid].addr < addr) lo = mid + 1;
-        else hi = mid - 1;
-    }
-    return -1;
-}
-
-/* Take [start, start+size) out of free block i. Returns 0 if the table is full. */
-static int contig_carve(int i, uint32_t start, uint32_t size)
-{
-    uint32_t a = g_contig_blocks[i].addr;
-    uint32_t end = a + g_contig_blocks[i].size;
-    uint32_t front = start - a, back = end - (start + size);
-
-    if ((front != 0) + (back != 0) > XBOX_CONTIG_MAX_BLOCKS - g_contig_count)
-        return 0;
-    if (front) {
-        g_contig_blocks[i].size = front;
-        contig_insert(++i, start, size, 0);
-    } else {
-        g_contig_blocks[i].size = size;
-        g_contig_blocks[i].free = 0;
-    }
-    if (back)
-        contig_insert(i + 1, start + size, back, 1);
-    return 1;
-}
 
 uint32_t xbox_ContiguousAlloc(uint32_t size, uint32_t alignment)
 {
-    uint32_t result = 0;
-    int i;
+    uint32_t result;
 
-    if (!size) size = 1;
-    size = (size + 4095u) & ~4095u;
     if (alignment < 4096) alignment = 4096;
+    result = (g_contig_next + alignment - 1) & ~(alignment - 1);
 
-    AcquireSRWLockExclusive(&g_contig_lock);
-    if (g_contig_next == XBOX_CONTIG_BASE && g_xbox_image_hi) {
-        g_contig_start = XBOX_CONTIG_BASE + ((g_xbox_image_hi + 0xFFFFu) & ~0xFFFFu);
-        g_contig_next = g_contig_hwm = g_contig_start;
+    /* Leave the top of the window for GPU instance memory. */
+    if ((uint64_t)result + size >
+            (uint64_t)XBOX_CONTIG_BASE + XBOX_CONTIG_SIZE
+                - XBOX_GPU_INSTANCE_DEFAULT) {
+        fprintf(stderr, "  [CONTIG] arena exhausted (%u requested, %u of %u used)\n",
+                size, g_contig_next - XBOX_CONTIG_BASE,
+                (unsigned)XBOX_CONTIG_SIZE);
+        fflush(stderr);
+        return 0;
     }
 
-    /* First fit among freed blocks. */
-    for (i = 0; i < g_contig_count; i++) {
-        uint32_t a, start;
-        if (!g_contig_blocks[i].free || g_contig_blocks[i].size < size)
-            continue;
-        a = g_contig_blocks[i].addr;
-        start = (a + alignment - 1) & ~(alignment - 1);
-        if ((uint64_t)start + size > (uint64_t)a + g_contig_blocks[i].size)
-            continue;
-        if (contig_carve(i, start, size))
-            result = start;
-        break;
-    }
-
-    if (!result) {
-        uint32_t gap_at = g_contig_next;
-        result = (g_contig_next + alignment - 1) & ~(alignment - 1);
-
-        /* Leave the top of the window for GPU instance memory. */
-        if ((uint64_t)result + size >
-                (uint64_t)XBOX_CONTIG_BASE + XBOX_CONTIG_SIZE
-                    - XBOX_GPU_INSTANCE_DEFAULT
-            || g_contig_count + 2 > XBOX_CONTIG_MAX_BLOCKS) {
-            uint32_t free_bytes = 0, largest = 0;
-            for (i = 0; i < g_contig_count; i++)
-                if (g_contig_blocks[i].free) {
-                    free_bytes += g_contig_blocks[i].size;
-                    if (g_contig_blocks[i].size > largest)
-                        largest = g_contig_blocks[i].size;
-                }
-            ReleaseSRWLockExclusive(&g_contig_lock);
-            fprintf(stderr, "  [CONTIG] arena exhausted (%u requested, %u of %u used, "
-                    "%u free below the top in %d blocks, largest %u)\n",
-                    size, g_contig_next - XBOX_CONTIG_BASE,
-                    (unsigned)XBOX_CONTIG_SIZE, free_bytes, g_contig_count, largest);
-            fflush(stderr);
-            return 0;
-        }
-        /* An alignment gap becomes a free block of its own. */
-        if (result > gap_at) {
-            if (g_contig_count && g_contig_blocks[g_contig_count - 1].free)
-                g_contig_blocks[g_contig_count - 1].size += result - gap_at;
-            else
-                contig_insert(g_contig_count, gap_at, result - gap_at, 1);
-        }
-        contig_insert(g_contig_count, result, size, 0);
-        g_contig_next = result + size;
-        if (g_contig_next > g_contig_hwm) {
-            g_contig_hwm = g_contig_next;
-            /* The published range only grows: a device may still hold a
-             * physical address from a block that has since been freed. */
-            xbox_ContiguousSetPhysicalRange(g_contig_start - XBOX_CONTIG_BASE,
-                                            g_contig_hwm   - XBOX_CONTIG_BASE);
-        }
-    }
-    ReleaseSRWLockExclusive(&g_contig_lock);
-
+    g_contig_next = result + size;
     memset((void *)((uintptr_t)result + g_memory_offset), 0, size);
     return result;
 }
 
-/* MmFreeContiguousMemory. Returns 0 for an address the arena never handed
- * out (a pinned physical block, or a heap pointer), which is then ignored. */
-int xbox_ContiguousFree(uint32_t va)
-{
-    int i;
-
-    AcquireSRWLockExclusive(&g_contig_lock);
-    i = contig_find(va);
-    if (i < 0 || g_contig_blocks[i].free) {
-        ReleaseSRWLockExclusive(&g_contig_lock);
-        return 0;
-    }
-    g_contig_blocks[i].free = 1;
-    if (i + 1 < g_contig_count && g_contig_blocks[i + 1].free) {
-        g_contig_blocks[i].size += g_contig_blocks[i + 1].size;
-        contig_remove(i + 1);
-    }
-    if (i > 0 && g_contig_blocks[i - 1].free) {
-        g_contig_blocks[i - 1].size += g_contig_blocks[i].size;
-        contig_remove(i);
-        i--;
-    }
-    if (i == g_contig_count - 1) {           /* the top block: give it back */
-        g_contig_next = g_contig_blocks[i].addr;
-        g_contig_count--;
-    }
-    {
-        static unsigned frees;
-        uint32_t top = g_contig_next - XBOX_CONTIG_BASE;
-        int blocks = g_contig_count;
-        ReleaseSRWLockExclusive(&g_contig_lock);
-        if (++frees <= 4 || frees % 256 == 0) {
-            fprintf(stderr, "  [CONTIG] free #%u va=0x%08X (top %u KB, %d blocks)\n",
-                    frees, va, top / 1024, blocks);
-            fflush(stderr);
-        }
-    }
-    return 1;
-}
-
-/* Size of the live contiguous block containing va, or 0. */
-uint32_t xbox_ContiguousBlockSize(uint32_t va)
-{
-    uint32_t r = 0;
-    int lo = 0, hi;
-
-    AcquireSRWLockShared(&g_contig_lock);
-    hi = g_contig_count - 1;
-    while (lo <= hi) {
-        int mid = (lo + hi) / 2;
-        uint32_t a = g_contig_blocks[mid].addr;
-        if (va < a) hi = mid - 1;
-        else if (va - a >= g_contig_blocks[mid].size) lo = mid + 1;
-        else { if (!g_contig_blocks[mid].free) r = g_contig_blocks[mid].size; break; }
-    }
-    ReleaseSRWLockShared(&g_contig_lock);
-    return r;
-}
-
-/* How much of the window has been handed out (the high-water mark).
+/* How much of the window has been handed out.
  *
  * Lets a caller holding a physical address decide whether it names contiguous
  * memory this runtime allocated. The pushbuffer executor needs exactly that:
  * a surface offset is physical, and only the window makes it addressable. */
 uint32_t xbox_ContiguousAllocatedBytes(void)
 {
-    return g_contig_hwm - XBOX_CONTIG_BASE;
+    return g_contig_next - XBOX_CONTIG_BASE;
 }
 
-/* xbox_ContiguousIsPhysical lives in xbox_devbus.c, where a device model can
- * reach it without linking the kernel; every change to the arena is published
- * there. */
-void xbox_ContiguousSetPhysicalRange(uint32_t lo, uint32_t hi);
-
-
-static uint32_t heap_alloc_locked(uint32_t size, uint32_t alignment);
 
 uint32_t xbox_HeapAlloc(uint32_t size, uint32_t alignment)
 {
@@ -3719,13 +3043,6 @@ static uint32_t heap_alloc_locked(uint32_t size, uint32_t alignment)
      * 48 MB in 4,726 allocations, and its second D3D CreateDevice then failed
      * with E_OUTOFMEMORY -- which the title reports by clearing
      * global_d3d_device, so the rasterizer asserts and startup stops. */
-    /* ...and take only what the request needs from it. Reuse used to hand
-     * over the whole block: a 16-byte request could take a freed 2 MB block,
-     * and once audio streaming started churning allocations the 48 MB heap
-     * drained in seconds (209 failed 2 MB requests, then no thread stack for
-     * the next movie's decoder, which then ran inline on the main thread and
-     * froze the game). The aligned piece is carved out; what is left in front
-     * and behind stays free. */
     /* A garbage size near 4 GB rounded to 0 and passed every check below. */
     if (size > (uint32_t)(XBOX_HEAP_TOP - XBOX_HEAP_BASE)) {
         fprintf(stderr, "xbox_HeapAlloc: refused %u bytes (larger than the heap)\n", size);
@@ -3881,10 +3198,6 @@ void xbox_HeapFree(uint32_t xbox_va)
             fflush(stderr);
         }
 
-        /* Coalesce with neighbours. Index order is address order, and
-         * adjacency is a simple end==start test -- stepping over the empty
-         * slots (size 0) earlier merges left behind, which used to stop a
-         * merge dead. Keeps large requests satisfiable after small churn. */
         {
             int n = i + 1, p = i - 1;
             while (n < g_heap_block_count && g_heap_blocks[n].size == 0) n++;

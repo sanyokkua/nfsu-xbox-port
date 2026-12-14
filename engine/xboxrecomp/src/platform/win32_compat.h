@@ -131,7 +131,7 @@ int         w32_handle_fd(HANDLE h);
 int         w32_handle_get_fd(HANDLE h, void **ref);
 void        w32_handle_put(void *ref);
 const char *w32_handle_path(HANDLE h);
-void        w32_handle_delete_on_close(HANDLE h, int on);
+/* clean-room: K23 (see facts-rt-kernel.md) */
 
 /* ---- Events ----------------------------------------------------------- */
 HANDLE CreateEventA(LPSECURITY_ATTRIBUTES sa, BOOL manualReset, BOOL initialState, LPCSTR name);
@@ -167,7 +167,7 @@ DWORD  ResumeThread(HANDLE h);
 DWORD  SuspendThread(HANDLE h);
 BOOL   TerminateThread(HANDLE h, DWORD exitCode);
 DWORD  GetCurrentThreadId(void);
-DWORD  GetThreadId(HANDLE Thread);
+/* clean-room: K26 (see facts-rt-kernel.md) */
 HANDLE GetCurrentThread(void);
 HANDLE GetCurrentProcess(void);
 DWORD  GetCurrentProcessId(void);

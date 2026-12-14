@@ -200,10 +200,8 @@ NTSTATUS __stdcall xbox_NtWaitForSingleObject(
     PLARGE_INTEGER Timeout)
 {
     DWORD ms = xbox_nt_timeout_to_ms(Timeout);
-    DWORD result;
-    xbox_kernel_busy(-1);   /* blocked in a wait: a safe point */
-    result = WaitForSingleObjectEx(Handle, ms, Alertable);
-    xbox_kernel_busy(1);
+    /* clean-room: K3 (see facts-rt-kernel.md) */
+    DWORD result = WaitForSingleObjectEx(Handle, ms, Alertable);
     return xbox_wait_result_to_ntstatus(result, 1);
 }
 
@@ -223,9 +221,9 @@ NTSTATUS __stdcall xbox_NtWaitForSingleObjectEx(
      */
     (void)WaitMode;
 
-    xbox_kernel_busy(-1);   /* blocked in a wait: a safe point */
+    /* clean-room: K3 (see facts-rt-kernel.md) */
     result = WaitForSingleObjectEx(Handle, ms, Alertable);
-    xbox_kernel_busy(1);
+    /* clean-room: K3 (see facts-rt-kernel.md) */
     return xbox_wait_result_to_ntstatus(result, 1);
 }
 
@@ -243,9 +241,9 @@ NTSTATUS __stdcall xbox_NtWaitForMultipleObjectsEx(
     /* WaitType: 0 = WaitAll, 1 = WaitAny (matches NT definitions) */
     bWaitAll = (WaitType == 0) ? TRUE : FALSE;
 
-    xbox_kernel_busy(-1);   /* blocked in a wait: a safe point */
+    /* clean-room: K3 (see facts-rt-kernel.md) */
     result = WaitForMultipleObjectsEx(Count, Handles, bWaitAll, ms, Alertable);
-    xbox_kernel_busy(1);
+    /* clean-room: K3 (see facts-rt-kernel.md) */
     return xbox_wait_result_to_ntstatus(result, Count);
 }
 
@@ -266,10 +264,8 @@ NTSTATUS __stdcall xbox_KeWaitForSingleObject(
 
     HANDLE hObject = (HANDLE)Object;
     DWORD ms = xbox_nt_timeout_to_ms(Timeout);
-    DWORD result;
-    xbox_kernel_busy(-1);   /* blocked in a wait: a safe point */
-    result = WaitForSingleObjectEx(hObject, ms, Alertable);
-    xbox_kernel_busy(1);
+    /* clean-room: K3 (see facts-rt-kernel.md) */
+    DWORD result = WaitForSingleObjectEx(hObject, ms, Alertable);
     return xbox_wait_result_to_ntstatus(result, 1);
 }
 
@@ -291,11 +287,10 @@ NTSTATUS __stdcall xbox_KeWaitForMultipleObjects(
     DWORD ms = xbox_nt_timeout_to_ms(Timeout);
 
     /* Objects[] is an array of PVOID which we treat as HANDLE[] */
-    DWORD result;
-    xbox_kernel_busy(-1);   /* blocked in a wait: a safe point */
-    result = WaitForMultipleObjectsEx(Count, (HANDLE*)Objects,
+    /* clean-room: K3 (see facts-rt-kernel.md) */
+    DWORD result = WaitForMultipleObjectsEx(Count, (HANDLE*)Objects,
                                             bWaitAll, ms, Alertable);
-    xbox_kernel_busy(1);
+    /* clean-room: K3 (see facts-rt-kernel.md) */
     return xbox_wait_result_to_ntstatus(result, Count);
 }
 

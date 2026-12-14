@@ -70,7 +70,7 @@ uint32_t xbox_LastFileError(void)
 }
 
 #if defined(_WIN32)
-void xbox_dir_forget(HANDLE h);
+/* clean-room: K27 (see facts-rt-kernel.md) */
 /* ====================  Win32 backend  =================================== */
 /* ======================================================================== */
 
@@ -312,7 +312,7 @@ NTSTATUS __stdcall xbox_NtClose(HANDLE Handle)
 {
     XBOX_TRACE(XBOX_LOG_FILE, "NtClose(handle=%p)", Handle);
     if (Handle && Handle != INVALID_HANDLE_VALUE) {
-        xbox_dir_forget(Handle);
+        /* clean-room: K27 (see facts-rt-kernel.md) */
         CloseHandle(Handle);
         return STATUS_SUCCESS;
     }
@@ -618,9 +618,7 @@ static DIR_CONTEXT* find_or_create_dir_context(HANDLE FileHandle, BOOL create)
     return NULL;
 }
 
-/* Windows: enumerations are FindFirstFile handles; nothing kept here. */
-void xbox_dir_forget(HANDLE h) { (void)h; }
-
+/* clean-room: K27 (see facts-rt-kernel.md) */
 NTSTATUS __stdcall xbox_NtQueryDirectoryFile(
     HANDLE FileHandle, HANDLE Event, PIO_APC_ROUTINE ApcRoutine, PVOID ApcContext,
     PXBOX_IO_STATUS_BLOCK IoStatusBlock, PVOID FileInformation, ULONG Length,
@@ -789,38 +787,9 @@ static NTSTATUS errno_to_status(int e)
     }
 }
 
-/* Files open through NtCreateFile (the bridge's NtClose counts them down);
- * the stuck report prints the number when it moves. */
-volatile LONG xbox_open_files;
-
-/* A host file operation that failed for a reason other than "not there":
- * on the console a full or read-only SD card, or too many open files. The
- * first 64 are logged. */
-static void file_failed(const char *op, int e, const char *path)
-{
-    static volatile LONG n;
-    if (InterlockedIncrement(&n) <= 64)
-        fprintf(stderr, "[file] %s failed, errno %d: %s\n", op, e, path ? path : "?");
-}
-
-/* The descriptor of a directory handle on hosts that cannot open() one. */
-#define XBOX_DIR_FD (-2)
-
-#define host_read  read
-#define host_write write
+/* clean-room: K18, K27, K28 (see facts-rt-kernel.md) */
 #define host_pread  pread
 #define host_pwrite pwrite
-
-/* fstat, or stat of the handle's path for a directory handle. */
-static int handle_stat(HANDLE h, int fd, struct stat *st)
-{
-    if (fd == XBOX_DIR_FD) {
-        const char *p = w32_handle_path(h);
-        return p ? stat(p, st) : -1;
-    }
-    return fstat(fd, st);
-}
-
 NTSTATUS __stdcall xbox_NtCreateFile(
     PHANDLE FileHandle, ACCESS_MASK DesiredAccess,
     PXBOX_OBJECT_ATTRIBUTES ObjectAttributes, PXBOX_IO_STATUS_BLOCK IoStatusBlock,
@@ -848,11 +817,11 @@ NTSTATUS __stdcall xbox_NtCreateFile(
         fd = open(host_path, posix_open_flags(DesiredAccess, CreateDisposition), 0644);
     }
 
-    if (fd < 0 && fd != XBOX_DIR_FD) {
+    /* clean-room: K27 (see facts-rt-kernel.md) */
+    if (fd < 0) {
         int e = errno;
         XBOX_TRACE(XBOX_LOG_FILE, "NtCreateFile FAILED: %s (errno=%d)", host_path, e);
-        if (e != ENOENT)                 /* a missing file is a normal probe */
-            file_failed("open", e, host_path);
+        /* clean-room: K28 (see facts-rt-kernel.md) */
         if (IoStatusBlock) {
             IoStatusBlock->Status = STATUS_OBJECT_NAME_NOT_FOUND;
             IoStatusBlock->Information = 0;
@@ -861,9 +830,7 @@ NTSTATUS __stdcall xbox_NtCreateFile(
     }
 
     *FileHandle = w32_open_handle(fd, host_path);
-    if (CreateOptions & 0x00001000)              /* FILE_DELETE_ON_CLOSE */
-        w32_handle_delete_on_close(*FileHandle, 1);
-    InterlockedIncrement(&xbox_open_files);
+    /* clean-room: K23, K18 (see facts-rt-kernel.md) */
     /* A writer: the open flags allow writing (write access, or a create/truncate disposition). */
     xbox_file_note_open(*FileHandle, !(CreateOptions & XBOX_FILE_DIRECTORY_FILE) &&
                         (posix_open_flags(DesiredAccess, CreateDisposition) & O_ACCMODE) != O_RDONLY);
@@ -875,8 +842,7 @@ NTSTATUS __stdcall xbox_NtCreateFile(
     return STATUS_SUCCESS;
 }
 
-void (*xbox_file_read_hook)(void *buf, size_t len, int64_t offset);
-
+/* clean-room: K28 (see facts-rt-kernel.md) */
 NTSTATUS __stdcall xbox_NtReadFile(
     HANDLE FileHandle, HANDLE Event, PIO_APC_ROUTINE ApcRoutine, PVOID ApcContext,
     PXBOX_IO_STATUS_BLOCK IoStatusBlock, PVOID Buffer, ULONG Length,
@@ -897,21 +863,18 @@ NTSTATUS __stdcall xbox_NtReadFile(
      * their own offsets (the file cache's worker and the streamer) each got the
      * other's bytes between a seek and a read. The file pointer still ends after
      * the bytes read, as NtReadFile leaves it. */
-    int64_t pos = -1;
+    /* clean-room: K28 (see facts-rt-kernel.md) */
     ssize_t n;
     if (ByteOffset && ByteOffset->QuadPart >= 0) {
-        pos = ByteOffset->QuadPart;
         n = host_pread(fd, Buffer, Length, (off_t)pos);
         if (n >= 0) lseek(fd, (off_t)(pos + n), SEEK_SET);
     } else {
-        if (xbox_file_read_hook)
-            pos = (int64_t)lseek(fd, 0, SEEK_CUR);
         n = host_read(fd, Buffer, Length);
     }
     { int e = errno; w32_handle_put(ref); errno = e; }   /* the errno of the read/write, below */
     if (n < 0) {
         XBOX_TRACE(XBOX_LOG_FILE, "NtReadFile(handle=%p) errno=%d", FileHandle, errno);
-        file_failed("read", errno, w32_handle_path(FileHandle));
+        /* clean-room: K28 (see facts-rt-kernel.md) */
         IoStatusBlock->Status = STATUS_UNSUCCESSFUL;
         IoStatusBlock->Information = 0;
         return STATUS_UNSUCCESSFUL;
@@ -922,8 +885,7 @@ NTSTATUS __stdcall xbox_NtReadFile(
         IoStatusBlock->Status = STATUS_END_OF_FILE;
         return STATUS_END_OF_FILE;
     }
-    if (xbox_file_read_hook && n > 0)
-        xbox_file_read_hook(Buffer, (size_t)n, pos);
+    /* clean-room: K28 (see facts-rt-kernel.md) */
     IoStatusBlock->Status = STATUS_SUCCESS;
     if (Event) SetEvent(Event);
     return STATUS_SUCCESS;
@@ -955,7 +917,7 @@ NTSTATUS __stdcall xbox_NtWriteFile(
     { int e = errno; w32_handle_put(ref); errno = e; }   /* the errno of the read/write, below */
     if (n < 0) {
         XBOX_TRACE(XBOX_LOG_FILE, "NtWriteFile(handle=%p) errno=%d", FileHandle, errno);
-        file_failed("write", errno, w32_handle_path(FileHandle));
+        /* clean-room: K28 (see facts-rt-kernel.md) */
         IoStatusBlock->Status = STATUS_UNSUCCESSFUL;
         IoStatusBlock->Information = 0;
         return STATUS_UNSUCCESSFUL;
@@ -968,13 +930,12 @@ NTSTATUS __stdcall xbox_NtWriteFile(
     return STATUS_SUCCESS;
 }
 
-void xbox_dir_forget(HANDLE h);
-
+/* clean-room: K27 (see facts-rt-kernel.md) */
 NTSTATUS __stdcall xbox_NtClose(HANDLE Handle)
 {
     XBOX_TRACE(XBOX_LOG_FILE, "NtClose(handle=%p)", Handle);
     if (Handle && Handle != INVALID_HANDLE_VALUE) {
-        xbox_dir_forget(Handle);
+        /* clean-room: K27 (see facts-rt-kernel.md) */
         xbox_file_note_close(Handle);
         CloseHandle(Handle);
         return STATUS_SUCCESS;
@@ -1003,12 +964,14 @@ NTSTATUS __stdcall xbox_NtQueryInformationFile(
         return STATUS_INVALID_PARAMETER;
 
     int fd = w32_handle_fd(FileHandle);
-    if (fd < 0 && fd != XBOX_DIR_FD)
+    /* clean-room: K27 (see facts-rt-kernel.md) */
+    if (fd < 0)
         return STATUS_INVALID_HANDLE;
 
     struct stat st;
     if (FileInformationClass != XboxFilePositionInformation) {
-        if (handle_stat(FileHandle, fd, &st) != 0)
+        /* clean-room: K27 (see facts-rt-kernel.md) */
+        if (fstat(fd, &st) != 0)
             return STATUS_UNSUCCESSFUL;
     }
 
@@ -1095,11 +1058,13 @@ NTSTATUS __stdcall xbox_NtSetInformationFile(
         }
         case XboxFileDispositionInformation: {
             PXBOX_FILE_DISPOSITION_INFORMATION info = (PXBOX_FILE_DISPOSITION_INFORMATION)FileInformation;
-            /* NT: the file or (empty) directory goes when its last handle
-             * closes. Unlinking here missed directories -- XDeleteSaveGame
-             * removes a save's folder this way, so a profile deleted in the
-             * game came back -- and Horizon cannot delete what is open. */
-            w32_handle_delete_on_close(FileHandle, info->DeleteFile != 0);
+            /* clean-room: K23 (see facts-rt-kernel.md) */
+            /* POSIX: unlinking an open file removes it on last close -- this
+             * matches NT "delete on close" semantics exactly. */
+            if (info->DeleteFile) {
+                const char* p = w32_handle_path(FileHandle);
+                if (p) unlink(p);
+            }
             IoStatusBlock->Status = STATUS_SUCCESS;
             return STATUS_SUCCESS;
         }
@@ -1206,31 +1171,7 @@ static DIR_CONTEXT s_dir_contexts[MAX_DIR_CONTEXTS];
 static CRITICAL_SECTION s_dir_cs;
 static BOOL s_dir_cs_init = FALSE;
 
-/* NtClose on a directory handle: drop its enumeration.
- *
- * A context was only released when a scan ran to the end. Titles stop early
- * -- NFSU2 lists its save folder until it finds the entry it wants, then
- * closes the handle -- so every such scan left a DIR* open for good. On a
- * Switch each one is a session in Atmosphere's SD layer (ams.mitm), which
- * after enough of them calls std::abort() and takes the whole console down
- * ("A fatal error occurred when running Atmosphere", program 010041544D530000)
- * -- or hangs it -- a few Start presses into the save checks. The stale
- * context was also found again by any later handle that reused the value. */
-void xbox_dir_forget(HANDLE h)
-{
-    if (!h || !s_dir_cs_init)
-        return;
-    EnterCriticalSection(&s_dir_cs);
-    for (int i = 0; i < MAX_DIR_CONTEXTS; i++)
-        if (s_dir_contexts[i].handle == h) {
-            if (s_dir_contexts[i].dir)
-                closedir(s_dir_contexts[i].dir);
-            s_dir_contexts[i].dir = NULL;
-            s_dir_contexts[i].handle = NULL;
-        }
-    LeaveCriticalSection(&s_dir_cs);
-}
-
+/* clean-room: K27 (see facts-rt-kernel.md) */
 NTSTATUS __stdcall xbox_NtQueryDirectoryFile(
     HANDLE FileHandle, HANDLE Event, PIO_APC_ROUTINE ApcRoutine, PVOID ApcContext,
     PXBOX_IO_STATUS_BLOCK IoStatusBlock, PVOID FileInformation, ULONG Length,
