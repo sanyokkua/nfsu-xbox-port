@@ -49,9 +49,7 @@ class Base(unittest.TestCase):
 
 
 class SettingsTable(unittest.TestCase):
-    def test_the_table_lists_every_old_key_and_is_marked_for_the_overlay_task(self):
-        text = read(SCRIPT)
-        self.assertIn("TODO(overlay)", text)
+    def test_the_table_lists_every_old_key(self):
         _, lines = bash('for e in "${SETTINGS_MAP[@]}"; do echo "${e%% *}"; done', {})
         self.assertEqual(lines, OLD_KEYS)
 
@@ -81,11 +79,13 @@ class MigrateSettings(Base):
         ini, _ = self.run_migration("gamma=old\npicture_gamma=new\n", ["gamma picture_gamma"])
         self.assertEqual(read(ini), "picture_gamma=new\n")
 
-    def test_the_current_table_leaves_a_file_untouched(self):
-        text = "".join("%s=1\n" % k for k in OLD_KEYS)
+    def test_the_real_table_renames_all_eight_keys_and_keeps_values(self):
         ini = os.path.join(self.t, "settings.ini")
-        write(ini, text)
-        rc, _ = bash('migrate_settings "%s"' % ini, self.env)
+        write(ini, "".join("%s=v_%s\n" % (k, k) for k in OLD_KEYS) + "blur=1\n")
+        rc, _ = bash('migrate_settings "%s"; migrate_settings "%s"' % (ini, ini), self.env)
+        want = ["NFSU2_FULLSCREEN", "NFSU2_SCREEN", "NFSU2_FPS_CAP", "NFSU2_GAMMA", "NFSU2_EFFECTS", "NFSU2_VOLUME",
+                "NFSU2_KEYBOARD", "NFSU2_FPS_COUNTER"]
+        text = "".join("%s=v_%s\n" % (n, k) for n, k in zip(want, OLD_KEYS)) + "blur=1\n"
         self.assertEqual((rc, read(ini)), (0, text))
 
     def test_no_file_is_not_an_error_and_is_not_created(self):

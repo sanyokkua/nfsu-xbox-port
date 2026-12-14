@@ -13,18 +13,17 @@
 #    app is built in PORT_WORK and swapped into PORT_APP as the very last action.
 set -u
 
-# Old settings.ini key -> new key ("old new" per entry). Used by migrate_settings in the finish step.
-# TODO(overlay): the overlay task renames the keys of the settings menu. Until it does, every key keeps its name and
-# the migration changes nothing. Old keys (0.1.x): fullscreen screen fps gamma effects volume keyboard fps_counter.
+# Old settings.ini key (0.1.x) -> new key of the overlay menu ("old new" per entry; the values stay). Used by
+# migrate_settings in the finish step. The new names come from the overlay's options (engine/src/overlay).
 SETTINGS_MAP=(
-  "fullscreen fullscreen"
-  "screen screen"
-  "fps fps"
-  "gamma gamma"
-  "effects effects"
-  "volume volume"
-  "keyboard keyboard"
-  "fps_counter fps_counter"
+  "fullscreen NFSU2_FULLSCREEN"
+  "screen NFSU2_SCREEN"
+  "fps NFSU2_FPS_CAP"
+  "gamma NFSU2_GAMMA"
+  "effects NFSU2_EFFECTS"
+  "volume NFSU2_VOLUME"
+  "keyboard NFSU2_KEYBOARD"
+  "fps_counter NFSU2_FPS_COUNTER"
 )
 
 APP_VERSION_FILE="VERSION"
