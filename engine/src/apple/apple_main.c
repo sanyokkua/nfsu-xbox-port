@@ -2,16 +2,13 @@
  * apple_main.c -- macOS host for the NFSU2 recompilation (iOS later).
  *
  * AppKit (and UIKit) own the main thread: windows are created there and
- * events are pumped there. Linux runs the title on main() and lets the
- * renderer make its window on the pushbuffer executor's thread; AppKit
- * refuses that. So here, as on the Switch, the title runs on a 16 MB thread
- * of its own, and the main thread makes the window, hands it to the renderer
- * (nv2a_gl_adopt_window, the hook the Switch loading screen uses) and pumps
- * events until the title returns.
+ * events are pumped there. The title runs on a 16 MB thread of its own, and
+ * the main thread makes the window, hands it to the renderer and pumps events
+ * until the title returns.
  *
- * The main thread must not block anywhere but SDL_WaitEvent: SDL's Cocoa GL
- * backend dispatch_sync()s [NSOpenGLContext update]/setView from the render
- * thread to the main queue, which only runs while the main loop does.
+ * The main thread must not block anywhere but SDL_WaitEvent: the Metal view is
+ * made by dispatch_sync() from the render thread to the main queue, which only
+ * runs while the main loop does.
  *
  * With NFSU2_METAL built in, the native Metal renderer (nv2a_metal) is used; its
  * view and layer are made here on the main thread.
@@ -107,30 +104,8 @@ static void quit_app(const char *why)
 void overlay_host_quit(void) { quit_app("Exit Game"); }
 void overlay_host_fullscreen(int on) { set_full(s_win, on); }
 #endif
-/* Neither GPU renderer is built: the window and context are OpenGL's (nv2a_gl). */
-#if !defined(NFSU2_METAL)
-#define APPLE_HOST_GL 1
-#else
-#define APPLE_HOST_GL 0
-#endif
-#if APPLE_HOST_GL
-static SDL_GLContext s_ctx;
-#endif
 static int           s_rc = 1;
 static Uint32        s_done_event;
-
-#if APPLE_HOST_GL
-/* nv2a_gl.c: a weak default returns 0 and the renderer would create its own
- * window on the executor thread. */
-int nv2a_gl_adopt_window(void **win, void **ctx)
-{
-    if (!s_win || !s_ctx)
-        return 0;
-    *win = s_win;
-    *ctx = s_ctx;
-    return 1;
-}
-#endif
 
 #if defined(NFSU2_METAL)
 #include <SDL_metal.h>
@@ -330,22 +305,6 @@ int main(int argc, char **argv)
 #if defined(NFSU2_METAL)
     fprintf(stderr, "[apple] renderer: Metal\n");
 #endif
-#if APPLE_HOST_GL
-    /* The attributes nv2a_gl.c asks for when it makes the window itself. */
-    SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
-    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
-    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 3);
-    SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
-    s_win = SDL_CreateWindow("NV2A", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
-                             1280, 720, SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE);
-    if (s_win)
-        s_ctx = SDL_GL_CreateContext(s_win);
-    if (!s_ctx) {
-        fprintf(stderr, "[apple] GL window/context: %s\n", SDL_GetError());
-        return 1;
-    }
-    SDL_GL_MakeCurrent(s_win, NULL);    /* the executor thread takes it */
-#else
     {
         const char *h = getenv("RECOMP_VK_HEADLESS");
         if (!(h && *h == '1')) {
@@ -370,7 +329,6 @@ int main(int argc, char **argv)
                 fprintf(stderr, "[apple] Metal window: %s\n", SDL_GetError());
         }
     }
-#endif
 #if !TARGET_OS_IPHONE
     apple_menu_install(s_win);              /* NFS Underground > Settings... */
     overlay_init(s_win);                    /* F1 / Cmd+, / Back + Start: the settings overlay */

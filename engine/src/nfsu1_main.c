@@ -14,12 +14,10 @@
 
 #include <SDL.h>
 #include <xbox/xboxrecomp.h>
-#if defined(NFSU2_METAL)
-#include "nv2a_metal/nv2a_metal.h"
-#endif
 #if !defined(NFSU2_METAL)
-#include "nv2a_gl/nv2a_gl.h"
+#error "the Metal renderer is the only one: configure with -DNFSU2_METAL=ON"
 #endif
+#include "nv2a_metal/nv2a_metal.h"
 
 extern RECOMP_TLS uint32_t g_eax, g_ecx, g_edx, g_esp, g_ebx, g_esi, g_edi;
 extern ptrdiff_t g_xbox_mem_offset;
@@ -149,11 +147,7 @@ static void install_renderer(void)
     const char *gl = getenv("NFSU2_GL");
     if (gl && !strcmp(gl, "0"))
         return;
-#if defined(NFSU2_METAL)
     nv2a_mtl_install();
-#else
-    nv2a_gl_install();
-#endif
 }
 
 int nfsu2_game_main(void)

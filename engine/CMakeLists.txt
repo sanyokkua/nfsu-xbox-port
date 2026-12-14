@@ -3,7 +3,7 @@ cmake_minimum_required(VERSION 3.20)
 # ============================================================================
 # Need for Speed: Underground 2 (Xbox, NTSC-U) - Static Recompilation
 #
-# Hosts: Windows (MSVC, D3D11), Linux (GCC, SDL2 + OpenGL) and macOS (Metal).
+# Host: macOS (Metal).
 # ============================================================================
 
 project(nfsu2_recomp C)
@@ -36,6 +36,9 @@ else()
     set(NFSU2_METAL OFF)
 endif()
 set(XBOXRECOMP_METAL ${NFSU2_METAL} CACHE BOOL "" FORCE)
+if(NOT NFSU2_METAL)
+    message(FATAL_ERROR "The Metal renderer is the only one: build on macOS with -DNFSU2_METAL=ON.")
+endif()
 
 # macOS: the pads and the keyboard go through the porting kit's input map (overlay/), not through xinput_device.c's SDL code.
 if(APPLE AND NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")

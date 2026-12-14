@@ -58,15 +58,8 @@ add_subdirectory(src/input)
 # Shared FMV player (Media Foundation -> D3D8 texture)
 add_subdirectory(src/video)
 
-# Renderer for the pushbuffer executor (Linux, macOS): OpenGL. Windows keeps
-# its D3D11 path. An Apple build with Metal has no use for the OpenGL one.
-set(XBOXRECOMP_USE_GL OFF)
-if(NOT WIN32 AND NOT (APPLE AND XBOXRECOMP_METAL))
-    set(XBOXRECOMP_USE_GL ON)
-endif()
-if(NOT WIN32 AND XBOXRECOMP_USE_GL)
-    add_subdirectory(src/nv2a_gl)
-endif()
+# Renderer for the pushbuffer executor: Metal (Apple only). src/nv2a_gl holds
+# the shader generators the Metal library compiles (gl_vsh.c, gl_psh.c).
 if(APPLE AND XBOXRECOMP_METAL)
     add_subdirectory(src/nv2a_metal)
 endif()
@@ -85,9 +78,6 @@ target_link_libraries(xboxrecomp INTERFACE
     xbox_nv2a
     xbox_video
 )
-if(NOT WIN32 AND XBOXRECOMP_USE_GL)
-    target_link_libraries(xboxrecomp INTERFACE xbox_nv2a_gl)
-endif()
 if(APPLE AND XBOXRECOMP_METAL)
     target_link_libraries(xboxrecomp INTERFACE xbox_nv2a_metal)
 endif()
