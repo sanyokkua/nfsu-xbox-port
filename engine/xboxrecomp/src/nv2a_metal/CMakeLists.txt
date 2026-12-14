@@ -9,6 +9,7 @@ add_library(xbox_nv2a_metal STATIC
     mtl_render.m
     mtl_pipes.m
     mtl_translate.c
+    mtl_cachefile.c
     mtl_util.c
     nv2a_post.m
     nv2a_frametime.c
