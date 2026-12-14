@@ -166,11 +166,11 @@ DWORD xbox_InputGetState(DWORD dwPort, XBOX_INPUT_STATE *pState)
         (xi_state.Gamepad.wButtons & XINPUT_GAMEPAD_X) ? 255 : 0;
     pState->Gamepad.bAnalogButtons[XBOX_BUTTON_Y] =
         (xi_state.Gamepad.wButtons & XINPUT_GAMEPAD_Y) ? 255 : 0;
-    pState->Gamepad.bAnalogButtons[XBOX_BUTTON_BLACK] =
-        (xi_state.Gamepad.wButtons & XINPUT_GAMEPAD_LEFT_SHOULDER) ? 255 : 0;
+    /* LB = White, RB = Black, as the SDL branch below maps them. */
     pState->Gamepad.bAnalogButtons[XBOX_BUTTON_WHITE] =
+        (xi_state.Gamepad.wButtons & XINPUT_GAMEPAD_LEFT_SHOULDER) ? 255 : 0;
+    pState->Gamepad.bAnalogButtons[XBOX_BUTTON_BLACK] =
         (xi_state.Gamepad.wButtons & XINPUT_GAMEPAD_RIGHT_SHOULDER) ? 255 : 0;
-    /* clean-room: I29 (see facts-rt-usb.md) */
     pState->Gamepad.bAnalogButtons[XBOX_BUTTON_LTRIGGER] = xi_state.Gamepad.bLeftTrigger;
     pState->Gamepad.bAnalogButtons[XBOX_BUTTON_RTRIGGER] = xi_state.Gamepad.bRightTrigger;
 
@@ -336,8 +336,6 @@ static void open_controllers(void)
     }
 }
 
-/* clean-room: I30 (see facts-rt-usb.md) */
-
 /* Presses since the last read, per port (bit = SDL button; 30, 31 = the left,
  * right trigger past a third): a tap that begins and ends between two reads
  * of the title (a slow frame, a load) is still seen once, as pressed. Kept
@@ -422,7 +420,9 @@ static DWORD input_get_state(DWORD dwPort, XBOX_INPUT_STATE *pState)
         g_controller_connected[dwPort] = FALSE;
         return ERROR_DEVICE_NOT_CONNECTED;
     }
-    /* clean-room: I31 (see facts-rt-usb.md) */
+    /* A pad that arrives later is opened by xbox_input_rescan(), which the
+     * host calls from its main thread; without that, only xbox_InputInit's
+     * scan opens pads. */
 
     if (!g_host_scans)                        /* else the host's event pump updates them */
         SDL_GameControllerUpdate();
@@ -515,7 +515,6 @@ static DWORD input_get_state(DWORD dwPort, XBOX_INPUT_STATE *pState)
         if ((l & (1u << 31)) && pState->Gamepad.bAnalogButtons[XBOX_BUTTON_RTRIGGER] < 128)
             pState->Gamepad.bAnalogButtons[XBOX_BUTTON_RTRIGGER] = 255;
     }
-    /* clean-room: I30 (see facts-rt-usb.md) */
 
     return ERROR_SUCCESS;
 }
