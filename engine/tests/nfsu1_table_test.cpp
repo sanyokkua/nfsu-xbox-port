@@ -5,6 +5,7 @@
 // help parts, keyed rows have values, keys and default keys are used once, nothing sits in Tweaks, and the whole menu
 // draws with it. The game's own functions are stubbed here.
 #include <cstdlib>
+#include <cstdio>
 #include <cstring>
 #include <set>
 #include <string>
@@ -34,6 +35,10 @@ static const OverlayRow *find(const char *label) {
   return nullptr;
 }
 
+// The kit's order rule: the original, lowest or off choice on the left, rising to the right.
+#define CHECK_MSG_ORDER(r) do { const char *why = row_order_problem(&(r)); \
+    if (why) std::fprintf(stderr, "order: %s: %s\n", (r).label, why); CHECK(why == nullptr); } while (0)
+
 int main() {
   char tmpl[] = "/tmp/nfsu1_table_test_XXXXXX";
   if (!mkdtemp(tmpl)) return 2;
@@ -53,6 +58,7 @@ int main() {
     CHECK(!r.tweak && r.section != OV_TWEAKS);              // nothing here changes the original game
     CHECK(r.choices && r.n > 0 && r.def >= 0 && r.def < r.n);
     for (int c = 0; c < r.n; c++) CHECK(filled(r.choices[c]));
+    CHECK_MSG_ORDER(r);
     if (r.key) {
       CHECK(std::strncmp(r.key, "NFSU2_", 6) == 0 && r.values);
       CHECK(keys.insert(r.key).second);
@@ -86,12 +92,17 @@ int main() {
   // rows do what they say
   const OverlayRow *fx = find("Effects");
   CHECK(fx != nullptr);
-  row_choose(fx, 1);
-  CHECK(std::string(getenv("NFSU2_AO")) == "1" && std::string(getenv("NFSU2_EFFECTS")) == "ssao" && g_reload == 1);
+  CHECK(fx->def == 1 && std::string(fx->values[fx->def]) == "bloom");   // the default stays Bloom
   row_choose(fx, 2);
-  CHECK(std::string(getenv("NFSU2_AO")) == "0" && std::string(getenv("NFSU2_BLOOM")) == "0");
+  CHECK(std::string(getenv("NFSU2_AO")) == "1" && std::string(getenv("NFSU2_EFFECTS")) == "ssao" && g_reload == 1);
+  row_choose(fx, 0);
+  CHECK(std::string(getenv("NFSU2_AO")) == "0" && std::string(getenv("NFSU2_BLOOM")) == "0" && std::string(getenv("NFSU2_EFFECTS")) == "off");
+  row_choose(fx, 1);
+  CHECK(std::string(getenv("NFSU2_AO")) == "0" && std::string(getenv("NFSU2_BLOOM")) == "0.35");
+  const OverlayRow *fps = find("Frame Rate");
+  CHECK(fps != nullptr && std::string(fps->values[fps->def]) == "60");   // the default stays 60
   row_choose(find("Gamma"), 1);
-  CHECK(std::string(getenv("NFSU2_GAMMA")) == "modern" && g_reload == 3);
+  CHECK(std::string(getenv("NFSU2_GAMMA")) == "modern" && g_reload == 4);
   row_choose(find("Show FPS"), 1);
   CHECK(nv2a_mtl_fps_overlay == 1);
   row_choose(find("Master Volume"), 3);
@@ -100,12 +111,14 @@ int main() {
   CHECK(g_opt[1] == 2);                                    // OPT_SCALE
   row_choose(find("Picture"), 1);
   CHECK(std::string(getenv("NFSU2_SCREEN")) == "crop");
-  row_choose(find("Keyboard as Controller"), 1);
+  const OverlayRow *kb = find("Keyboard as Controller");
+  CHECK(std::string(kb->values[kb->def]) == "1");          // the default stays "Without a controller"
+  row_choose(kb, 2);
   CHECK(std::string(getenv("NFSU2_KEYBOARD")) == "2" && core().map.keys_mode == KEYS_ALWAYS);
-  row_choose(find("Keyboard as Controller"), 2);
-  CHECK(core().map.keys_mode == KEYS_OFF);
-  row_choose(find("Keyboard as Controller"), 0);
-  CHECK(core().map.keys_mode == KEYS_NO_PAD);
+  row_choose(kb, 0);
+  CHECK(std::string(getenv("NFSU2_KEYBOARD")) == "0" && core().map.keys_mode == KEYS_OFF);
+  row_choose(kb, 1);
+  CHECK(std::string(getenv("NFSU2_KEYBOARD")) == "1" && core().map.keys_mode == KEYS_NO_PAD);
 
   // every section draws with every row focused
   RecordingDraw d;

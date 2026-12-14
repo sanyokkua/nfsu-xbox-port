@@ -129,6 +129,9 @@ int row_value(const OverlayRow *r);
 bool row_restart_tag(const OverlayRow *r);
 bool row_is_action(const OverlayRow *r);
 bool row_is_info(const OverlayRow *r);
+// The choice order rule: the original or lowest (or off) on the left, rising to the right. NULL when the row keeps it,
+// else why not. Checks "Off"/"Original" first, "Unlimited" last and numbers rising; words it cannot rank pass.
+const char *row_order_problem(const OverlayRow *r);
 void row_choose(const OverlayRow *r, int choice);   // keyed: store, environment, apply, save. Game-owned: set()
 const OverlayControl *control_at(int i);
 int pad_console();                            // the console of the game's pad

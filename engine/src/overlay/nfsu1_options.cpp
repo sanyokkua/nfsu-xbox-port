@@ -53,7 +53,7 @@ static void set_scale(int choice) { nfsu1_option_set(OPT_SCALE, choice); }
 static const char *const k_screen[] = {"Fit", "Fill"};
 static const char *const k_screen_v[] = {"fit", "crop"};
 
-static const char *const k_fps[] = {"60", "30"};
+static const char *const k_fps[] = {"30", "60"};
 
 static void apply_fps_counter(int choice, int) { nv2a_mtl_fps_overlay = choice; }
 
@@ -73,12 +73,12 @@ static void apply_gamma(int, int at_start) {          // the core has already se
   if (!at_start) nv2a_mtl_post_reload();
 }
 
-static const char *const k_fx[] = {"Bloom", "Bloom + AO", "Off"};
-static const char *const k_fx_v[] = {"bloom", "ssao", "off"};
+static const char *const k_fx[] = {"Off", "Bloom", "Bloom + AO"};
+static const char *const k_fx_v[] = {"off", "bloom", "ssao"};
 static void apply_fx(int choice, int at_start) {
   // NFSU2_AO and NFSU2_BLOOM are what the renderer reads. At start a value set by hand wins; on a change always.
-  setenv("NFSU2_AO", choice == 1 ? "1" : "0", !at_start);
-  setenv("NFSU2_BLOOM", choice == 2 ? "0" : "0.35", !at_start);
+  setenv("NFSU2_AO", choice == 2 ? "1" : "0", !at_start);
+  setenv("NFSU2_BLOOM", choice == 0 ? "0" : "0.35", !at_start);
   if (!at_start) nv2a_mtl_post_reload();
 }
 
@@ -88,10 +88,10 @@ static const char *const k_pct_v[] = {"0", "10", "20", "30", "40", "50", "60", "
 static void apply_volume(int choice, int) { xa2_set_master_volume((float)choice / 10.0f); }
 
 // ---- Controls ----
-static const char *const k_kbd[] = {"Without a controller", "Always", "Off"};
-static const char *const k_kbd_v[] = {"1", "2", "0"};
-static void apply_keyboard(int choice, int) {        // the choice's value, as the kit's keys mode (NFSU2_KEYBOARD: 1, 2, 0)
-  static const int mode[] = {KEYS_NO_PAD, KEYS_ALWAYS, KEYS_OFF};
+static const char *const k_kbd[] = {"Off", "Without a controller", "Always"};
+static const char *const k_kbd_v[] = {"0", "1", "2"};
+static void apply_keyboard(int choice, int) {        // the choice's value, as the kit's keys mode (NFSU2_KEYBOARD: 0, 1, 2)
+  static const int mode[] = {KEYS_OFF, KEYS_NO_PAD, KEYS_ALWAYS};
   overlay_set_keys_mode(mode[choice]);
 }
 
@@ -112,9 +112,9 @@ static const OverlayRow g_rows[] = {
    "Fill hides the corners of the race display. Needs a restart.",
    k_screen, COUNT(k_screen), 0, 1, 0, "NFSU2_SCREEN", k_screen_v, 0, 0, 0, 0, 0, 0},
   {OV_GRAPHICS, 0, "Frame Rate",
-   "Sets how many pictures per second the races draw.", "60 looks smoother. 30 is how the Xbox ran.",
+   "Sets how many pictures per second the races draw.", "30 is how the Xbox ran. 60 looks smoother.",
    "Menus always run at 60. Needs a restart.",
-   k_fps, COUNT(k_fps), 0, 1, 0, "NFSU2_FPS_CAP", k_fps, 0, 0, 0, 0, 0, 0},
+   k_fps, COUNT(k_fps), 1, 1, 0, "NFSU2_FPS_CAP", k_fps, 0, 0, 0, 0, 0, 0},
   {OV_GRAPHICS, 0, "Show FPS",
    "Shows the frames per second and the slowest frame in a corner.", "Two small green and white numbers at the top left.",
    "None. Cmd+Option+F also switches it.",
@@ -146,7 +146,7 @@ static const OverlayRow g_rows[] = {
    "Adds a glow to bright lights, and optionally soft shadows in corners and under objects.",
    "Races and the garage look softer and deeper. The 2D menus and movies do not change.",
    "Bloom + AO costs the most speed, mostly at big scales.",
-   k_fx, COUNT(k_fx), 0, 0, 0, "NFSU2_EFFECTS", k_fx_v, apply_fx, 0, 0, 0, 0, 0},
+   k_fx, COUNT(k_fx), 1, 0, 0, "NFSU2_EFFECTS", k_fx_v, apply_fx, 0, 0, 0, 0, 0},
 
   // Sound
   {OV_SOUND, 0, "Master Volume",
@@ -158,7 +158,7 @@ static const OverlayRow g_rows[] = {
   {OV_CONTROLS, 0, "Keyboard as Controller",
    "Lets the keyboard play the game like a controller.", "Arrows or WASD drive, and Enter, Esc and Space act as buttons.",
    "Always keeps it on next to a controller, as a second controller: player 2 can use the keyboard.",
-   k_kbd, COUNT(k_kbd), 0, 0, 0, "NFSU2_KEYBOARD", k_kbd_v, apply_keyboard, 0, 0, 0, 0, 0},
+   k_kbd, COUNT(k_kbd), 1, 0, 0, "NFSU2_KEYBOARD", k_kbd_v, apply_keyboard, 0, 0, 0, 0, 0},
 };
 
 // The folders the running game really uses: NFSU2_GAME_DIR (a test run, tools/play.sh, or what apple_player_setup() took from

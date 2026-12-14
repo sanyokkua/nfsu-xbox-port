@@ -91,12 +91,12 @@ and, after a change, whether it was applied at once or needs a restart. At the b
 | Display | Display | Window, Full Screen | at once (F11 also switches it, for this run) |
 | | Resolution Scale | 1x, 1.5x, 2x, 2.5x, 4x (default) | at once |
 | | Picture | Fit (the whole 16:9 picture, default), Fill (a 16:10 screen filled, the sides cut) | after a restart |
-| | Frame Rate | 60 fps (default), 30 fps (the Xbox's) | after a restart |
-| Graphics | Anti-Aliasing, Anisotropic Filtering, Square Pixels, Car Reflections | On/Off, Off-16x | at once |
+| | Frame Rate | 30 fps (the Xbox's), 60 fps (default) | after a restart |
+| Graphics | Anti-Aliasing, Anisotropic Filtering, Square Pixels, Car Reflections | Off/On, Off-16x | at once |
 | | Gamma | Original, Modern (brighter), Warm | at once |
-| | Effects | Bloom (default), Bloom + Ambient Occlusion, Off | at once |
+| | Effects | Off, Bloom (default), Bloom + Ambient Occlusion | at once |
 | Audio | Master Volume | 0-100% (50% default) | at once |
-| Input | Keyboard as Controller | Without a controller (default), Always, Off | after a restart |
+| Input | Keyboard as Controller | Off, Without a controller (default), Always | after a restart |
 | Advanced | Performance Overlay | frames per second and the slowest frame, top left | at once (also **Cmd+Option+F**) |
 | | Logs | opens the logs folder in Finder | |
 

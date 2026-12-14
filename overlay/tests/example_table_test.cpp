@@ -39,6 +39,7 @@ int main() {
     if (r.action) { saw_action = true; CHECK(filled(r.action_label)); continue; }
     CHECK(r.choices && r.n > 0 && r.def >= 0 && r.def < r.n);
     for (int c = 0; c < r.n; c++) CHECK(filled(r.choices[c]));
+    CHECK(row_order_problem(&r) == nullptr);              // original or lowest on the left, rising to the right
     if (r.key) {
       CHECK(r.values != nullptr);
       CHECK(keys.insert(r.key).second);                    // one environment variable per row

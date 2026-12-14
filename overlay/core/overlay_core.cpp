@@ -3,6 +3,7 @@
 #include "overlay_core.h"
 
 #include <spawn.h>
+#include <strings.h>
 #include <sys/wait.h>
 
 #include <algorithm>
@@ -673,6 +674,37 @@ bool row_restart_tag(const OverlayRow *r) {
 
 bool row_is_action(const OverlayRow *r) { return r->action != nullptr; }
 bool row_is_info(const OverlayRow *r) { return !r->action && row_n(r) <= 0; }
+
+static bool choice_is(const char *c, const char *word) {   // the choice is the word, or starts with it and a space
+  size_t n = strlen(word);
+  return strncasecmp(c, word, n) == 0 && (c[n] == 0 || c[n] == ' ');
+}
+
+static bool choice_number(const char *c, double *out) {    // "2x", "1.5x", "60", "50%"; not "16:9"
+  char *end = nullptr;
+  double v = strtod(c, &end);
+  if (end == c || *end == ':') return false;
+  *out = v;
+  return true;
+}
+
+const char *row_order_problem(const OverlayRow *r) {
+  int n = row_n(r);
+  bool have_last = false; double last = 0;
+  for (int i = 0; i < n; i++) {
+    const char *c = r->choices[i];
+    if (i > 0 && (choice_is(c, "Off") || choice_is(c, "Original") || choice_is(c, "None")))
+      return "Off, None or Original must be the first (leftmost) choice";
+    if (i < n - 1 && (choice_is(c, "Unlimited") || choice_is(c, "Max")))
+      return "Unlimited or Max must be the last (rightmost) choice";
+    double v;
+    if (choice_number(c, &v)) {
+      if (have_last && v <= last) return "numbers must rise from left to right";
+      have_last = true; last = v;
+    }
+  }
+  return nullptr;
+}
 void row_choose(const OverlayRow *r, int choice) { set_value(r, choice, true); }
 const OverlayControl *control_at(int i) { return i >= 0 && i < core().ncontrols ? &core().controls[i] : nullptr; }
 int pad_console() { return core().map.console; }

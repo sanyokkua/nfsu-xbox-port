@@ -771,12 +771,39 @@ static void test_axis_keys_and_ini() {
   CHECK(input_map_keys_text(core().map.key[PS_LSTICK_X]) == "Right|D" && input_map_keys_text(core().map.key_neg[PS_LSTICK_X]) == "Z|A");
 }
 
+// Choices go from the original or lowest (or off) on the left to the highest on the right (docs/settings-overlay.md).
+static bool order_ok(std::initializer_list<const char *> l) {
+  static const char *buf[16]; int n = 0;
+  for (const char *c : l) buf[n++] = c;
+  OverlayRow r{}; r.label = "Row"; r.choices = buf; r.n = n;
+  return row_order_problem(&r) == nullptr;
+}
+
+static void test_choice_order() {
+  CHECK(order_ok({"Off", "On"}));
+  CHECK(order_ok({"1x", "1.5x", "2x", "4x"}));
+  CHECK(order_ok({"30", "60", "120", "Unlimited"}));
+  CHECK(order_ok({"Off", "2x", "4x", "8x", "16x"}));
+  CHECK(order_ok({"0%", "50%", "100%"}));
+  CHECK(order_ok({"Original", "Modern", "Warm"}));
+  CHECK(order_ok({"Original 4:3", "16:9 wide", "16:10"}));     // aspect ratios are not one number: not checked
+  CHECK(order_ok({"Window", "Full Screen"}));
+  CHECK(!order_ok({"On", "Off"}));
+  CHECK(!order_ok({"Bloom", "Bloom + AO", "Off"}));
+  CHECK(!order_ok({"60", "30"}));
+  CHECK(!order_ok({"4x", "2x", "1x"}));
+  CHECK(!order_ok({"Modern", "Original"}));
+  CHECK(!order_ok({"30", "Unlimited", "60"}));
+  CHECK(!order_ok({"Without a controller", "Always", "Off"}));
+}
+
 int main() {
   char tmpl[] = "/tmp/overlay_core_test_XXXXXX";
   if (!mkdtemp(tmpl)) return 2;
   g_dir = std::string(tmpl) + "/Test Racer";
   setenv("HOME", tmpl, 1);                                 // never the real home
   test_sections_and_items();
+  test_choice_order();
   test_navigation();
   test_values_and_restart();
   test_settings_file();
