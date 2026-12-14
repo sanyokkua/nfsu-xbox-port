@@ -166,10 +166,11 @@ DWORD xbox_InputGetState(DWORD dwPort, XBOX_INPUT_STATE *pState)
         (xi_state.Gamepad.wButtons & XINPUT_GAMEPAD_X) ? 255 : 0;
     pState->Gamepad.bAnalogButtons[XBOX_BUTTON_Y] =
         (xi_state.Gamepad.wButtons & XINPUT_GAMEPAD_Y) ? 255 : 0;
-    pState->Gamepad.bAnalogButtons[XBOX_BUTTON_WHITE] =
-        (xi_state.Gamepad.wButtons & XINPUT_GAMEPAD_LEFT_SHOULDER) ? 255 : 0;
     pState->Gamepad.bAnalogButtons[XBOX_BUTTON_BLACK] =
+        (xi_state.Gamepad.wButtons & XINPUT_GAMEPAD_LEFT_SHOULDER) ? 255 : 0;
+    pState->Gamepad.bAnalogButtons[XBOX_BUTTON_WHITE] =
         (xi_state.Gamepad.wButtons & XINPUT_GAMEPAD_RIGHT_SHOULDER) ? 255 : 0;
+    /* clean-room: I29 (see facts-rt-usb.md) */
     pState->Gamepad.bAnalogButtons[XBOX_BUTTON_LTRIGGER] = xi_state.Gamepad.bLeftTrigger;
     pState->Gamepad.bAnalogButtons[XBOX_BUTTON_RTRIGGER] = xi_state.Gamepad.bRightTrigger;
 
@@ -314,7 +315,7 @@ static SDL_GameController *g_pads[XBOX_MAX_CONTROLLERS];
  * through xbox_input_rescan(); the game's thread only reads the open pads, under
  * g_pad_lock. Before: the game's thread re-scanned when a pad went away and freed that
  * list a second time (the app aborted when a controller disconnected). Hosts that never
- * call xbox_input_rescan() keep the old way: the game's thread scans once a second. */
+ * call xbox_input_rescan() get only the scan in xbox_InputInit (see facts-rt-usb.md, I31). */
 static pthread_mutex_t g_pad_lock = PTHREAD_MUTEX_INITIALIZER;
 static volatile int g_host_scans;
 static BOOL  g_controller_connected[XBOX_MAX_CONTROLLERS];
@@ -335,9 +336,7 @@ static void open_controllers(void)
     }
 }
 
-/* Set while a host overlay (the settings menu) owns the controllers: every
- * port reads a connected, neutral pad. */
-volatile int xbox_input_blocked;
+/* clean-room: I30 (see facts-rt-usb.md) */
 
 /* Presses since the last read, per port (bit = SDL button; 30, 31 = the left,
  * right trigger past a third): a tap that begins and ends between two reads
@@ -419,34 +418,11 @@ static DWORD input_get_state(DWORD dwPort, XBOX_INPUT_STATE *pState)
         return ERROR_DEVICE_NOT_CONNECTED;
 
     SDL_GameController *c = g_pads[dwPort];
-    if (g_host_scans) {                       /* the host opens and closes them */
-        if (!c || !SDL_GameControllerGetAttached(c)) {
-            g_controller_connected[dwPort] = FALSE;
-            return ERROR_DEVICE_NOT_CONNECTED;
-        }
-    } else if (!c || !SDL_GameControllerGetAttached(c)) {
-        /* Nothing calls xbox_InputInit, and pads come and go (macOS also
-         * reports them only some time after start): look again, at most
-         * once a second per port. */
-        static DWORD last_scan[XBOX_MAX_CONTROLLERS];
-        DWORD now = GetTickCount();
-        if (now - last_scan[dwPort] >= 1000) {
-            last_scan[dwPort] = now;
-            if (c) {
-                SDL_GameControllerClose(c);
-                g_pads[dwPort] = NULL;
-            }
-            xbox_InputInit();
-            c = g_pads[dwPort];
-            if (c)
-                fprintf(stderr, "  [INPUT] port %lu: %s\n", (unsigned long)dwPort,
-                        SDL_GameControllerName(c) ? SDL_GameControllerName(c) : "controller");
-        }
-        if (!c || !SDL_GameControllerGetAttached(c)) {
-            g_controller_connected[dwPort] = FALSE;
-            return ERROR_DEVICE_NOT_CONNECTED;
-        }
+    if (!c || !SDL_GameControllerGetAttached(c)) {
+        g_controller_connected[dwPort] = FALSE;
+        return ERROR_DEVICE_NOT_CONNECTED;
     }
+    /* clean-room: I31 (see facts-rt-usb.md) */
 
     if (!g_host_scans)                        /* else the host's event pump updates them */
         SDL_GameControllerUpdate();
@@ -539,8 +515,7 @@ static DWORD input_get_state(DWORD dwPort, XBOX_INPUT_STATE *pState)
         if ((l & (1u << 31)) && pState->Gamepad.bAnalogButtons[XBOX_BUTTON_RTRIGGER] < 128)
             pState->Gamepad.bAnalogButtons[XBOX_BUTTON_RTRIGGER] = 255;
     }
-    if (xbox_input_blocked)                  /* the overlay menu has the controllers */
-        memset(&pState->Gamepad, 0, sizeof pState->Gamepad);
+    /* clean-room: I30 (see facts-rt-usb.md) */
 
     return ERROR_SUCCESS;
 }

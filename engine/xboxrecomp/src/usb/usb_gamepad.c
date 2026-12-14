@@ -50,16 +50,11 @@ static const uint8_t s_config_desc[32] = {
     7, 0x05, 0x02, 0x03, 0x20, 0x00, 0x04
 };
 
-static uint8_t s_address[USB_GAMEPADS];
-static uint8_t s_configuration[USB_GAMEPADS];
+/* clean-room: I21 (see facts-rt-usb.md) */
+static uint8_t s_address;
+static uint8_t s_configuration;
 
-uint8_t usb_gamepad_address(int dev) { return s_address[dev]; }
-
-void usb_gamepad_reset(int dev)
-{
-    s_address[dev] = 0;
-    s_configuration[dev] = 0;
-}
+uint8_t usb_gamepad_address(void) { return s_address; }
 
 /* ---- control transfers ------------------------------------------------- */
 
@@ -86,7 +81,7 @@ static int copy_out(uint8_t *out, int max, const uint8_t *src, int len,
     return len;
 }
 
-int usb_gamepad_control(int dev, const UsbSetup *setup, uint8_t *out, int max)
+int usb_gamepad_control(const UsbSetup *setup, uint8_t *out, int max)
 {
     int is_in = (setup->bmRequestType & 0x80) != 0;
     int type  = (setup->bmRequestType >> 5) & 3;   /* 0 standard, 1 class */
@@ -111,16 +106,16 @@ int usb_gamepad_control(int dev, const UsbSetup *setup, uint8_t *out, int max)
             }
 
         case REQ_SET_ADDRESS:
-            s_address[dev] = (uint8_t)(setup->wValue & 0x7F);
+            s_address = (uint8_t)(setup->wValue & 0x7F);
             return 0;                    /* zero-length status stage */
 
         case REQ_SET_CONFIGURATION:
-            s_configuration[dev] = (uint8_t)(setup->wValue & 0xFF);
+            s_configuration = (uint8_t)(setup->wValue & 0xFF);
             return 0;
 
         case REQ_GET_CONFIGURATION:
             if (!is_in || max < 1) return -1;
-            out[0] = s_configuration[dev];
+            out[0] = s_configuration;
             return 1;
 
         case REQ_GET_STATUS:
@@ -157,18 +152,13 @@ int usb_gamepad_control(int dev, const UsbSetup *setup, uint8_t *out, int max)
         && setup->bRequest == 0x01u                    /* GET_REPORT */
         && is_in) {
         uint8_t report[20];
-        int n = usb_gamepad_report(dev, report, (int)sizeof report);
+        int n = usb_gamepad_report(report, (int)sizeof report);
         if (n <= 0)
             return -1;
         return copy_out(out, max, report, n, setup->wLength);
     }
 
-    /* SET_REPORT is the control-pipe way to send the rumble report. The
-     * report itself arrives in the OUT data stage (usb_gamepad_output);
-     * this only answers the status stage. */
-    if ((setup->bmRequestType & 0x60u) == 0x20u
-        && setup->bRequest == 0x09u && !is_in)
-        return 0;
+    /* clean-room: I22 (see facts-rt-usb.md) */
 
     /* Vendor requests on the interface -- the XID protocol.
      *
@@ -290,193 +280,19 @@ static uint8_t synthetic_buttons(void)
     return (uint8_t)((phase < hold_ms) ? mask : 0u);
 }
 
-/* RECOMP_PAD_SCRIPT: a timed sequence of presses, for driving a title
- * through its menus without a pad (headless runs, CI, a Switch run with no
- * controller attached yet).
- *
- *   RECOMP_PAD_SCRIPT="4000:start:300,9000:a:200,12000:down+a:200"
- *
- * Each step is  time_ms:buttons:hold_ms , times measured from the first
- * report the title reads (so boot-time variance does not shift the script).
- * Buttons, joined with '+': up down left right start back lthumb rthumb
- * (digital) and a b x y black white lt rt (analog, pressed fully).
- * Up to 64 steps. RECOMP_PAD2_SCRIPT drives the second pad the same way
- * (and keeps it plugged in), with times from the first pad's first read. */
-#define PAD_SCRIPT_MAX 64
-typedef struct { unsigned at, hold; uint8_t digital; uint8_t analog; } PadStep;
-static PadStep s_script_steps[USB_GAMEPADS][PAD_SCRIPT_MAX];
-static int s_script_count[USB_GAMEPADS] = { -1, -1 };
-static unsigned long s_script_t0;
-
-static void pad_script_parse(int dev)
-{
-    PadStep *steps = s_script_steps[dev];
-    int n;
-    static const struct { const char *name; uint8_t digital, analog; } names[] = {
-        { "up", 0x01, 0 }, { "down", 0x02, 0 }, { "left", 0x04, 0 },
-        { "right", 0x08, 0 }, { "start", 0x10, 0 }, { "back", 0x20, 0 },
-        { "lthumb", 0x40, 0 }, { "rthumb", 0x80, 0 },
-        { "a", 0, 0x01 }, { "b", 0, 0x02 }, { "x", 0, 0x04 }, { "y", 0, 0x08 },
-        { "black", 0, 0x10 }, { "white", 0, 0x20 }, { "lt", 0, 0x40 },
-        { "rt", 0, 0x80 },
-    };
-    const char *spec = getenv(dev ? "RECOMP_PAD2_SCRIPT" : "RECOMP_PAD_SCRIPT");
-    const char *p = spec;
-
-    n = 0;
-    while (p && *p && n < PAD_SCRIPT_MAX) {
-        char *end;
-        unsigned at = (unsigned)strtoul(p, &end, 10);
-        uint8_t dig = 0, ana = 0;
-
-        if (*end != ':')
-            break;
-        p = end + 1;
-        while (*p && *p != ':') {
-            size_t len = strcspn(p, "+:");
-            size_t k;
-            for (k = 0; k < sizeof names / sizeof names[0]; k++)
-                if (strlen(names[k].name) == len
-                        && strncmp(names[k].name, p, len) == 0) {
-                    dig |= names[k].digital;
-                    ana |= names[k].analog;
-                }
-            p += len;
-            if (*p == '+')
-                p++;
-        }
-        if (*p != ':')
-            break;
-        steps[n].at = at;
-        steps[n].hold = (unsigned)strtoul(p + 1, &end, 10);
-        steps[n].digital = dig;
-        steps[n].analog = ana;
-        n++;
-        p = (*end == ',') ? end + 1 : NULL;
-    }
-    if (n) {
-        fprintf(stderr, "  PAD%d: script with %d step(s)\n", dev + 1, n);
-        fflush(stderr);
-    }
-    s_script_count[dev] = n;
-}
-
-static void pad_script(int dev, uint8_t *digital, uint8_t *analog)
-{
-    const PadStep *steps = s_script_steps[dev];
-    unsigned long now;
-    int i;
-
-    now = (unsigned long)GetTickCount();
-    if (!s_script_t0) {
-        if (dev)
-            return;                     /* the clock starts with pad 1 */
-        s_script_t0 = now;
-    }
-    if (s_script_count[dev] < 0)
-        pad_script_parse(dev);
-    /* RECOMP_PAD_CMD=<file>: "buttons:hold_ms" written there is pressed
-     * now and the file removed -- drives pad 1 live from a shell. */
-    if (!dev) {
-        static const char *cmd = (const char *)1;
-        static unsigned long live_until;
-        static uint8_t live_dig, live_ana;
-        static unsigned long checked;
-        if (cmd == (const char *)1)
-            cmd = getenv("RECOMP_PAD_CMD");
-        if (cmd && now - checked >= 50) {
-            FILE *f = fopen(cmd, "r");
-            checked = now;
-            if (f) {
-                char line[128] = "";
-                if (fgets(line, sizeof line, f)) {
-                    char *nl = strpbrk(line, "\r\n");
-                    if (nl)
-                        *nl = 0;
-                    {
-                        /* tiny local parse: buttons joined with '+', then :hold */
-                        static const struct { const char *n; uint8_t d, a; } nm[] = {
-                            { "up", 0x01, 0 }, { "down", 0x02, 0 }, { "left", 0x04, 0 },
-                            { "right", 0x08, 0 }, { "start", 0x10, 0 }, { "back", 0x20, 0 },
-                            { "a", 0, 0x01 }, { "b", 0, 0x02 }, { "x", 0, 0x04 }, { "y", 0, 0x08 },
-                            { "black", 0, 0x10 }, { "white", 0, 0x20 }, { "lt", 0, 0x40 },
-                            { "rt", 0, 0x80 },
-                        };
-                        char *p = line, *colon = strchr(line, ':');
-                        unsigned hold = colon ? (unsigned)strtoul(colon + 1, NULL, 10) : 200;
-                        size_t k;
-                        if (colon)
-                            *colon = 0;
-                        live_dig = live_ana = 0;
-                        while (*p) {
-                            size_t len = strcspn(p, "+");
-                            for (k = 0; k < sizeof nm / sizeof nm[0]; k++)
-                                if (strlen(nm[k].n) == len && !strncmp(nm[k].n, p, len)) {
-                                    live_dig |= nm[k].d;
-                                    live_ana |= nm[k].a;
-                                }
-                            p += len;
-                            if (*p == '+')
-                                p++;
-                        }
-                        live_until = now + hold;
-                        fprintf(stderr, "  PAD1: live %s for %u ms\n", line, hold);
-                        fflush(stderr);
-                    }
-                }
-                fclose(f);
-                remove(cmd);
-            }
-        }
-        if (cmd && now < live_until) {
-            int b;
-            *digital |= live_dig;
-            for (b = 0; b < 8; b++)
-                if (live_ana & (1u << b))
-                    analog[b] = 0xFF;
-        }
-    }
-    if (!s_script_count[dev])
-        return;
-    now -= s_script_t0;
-    for (i = 0; i < s_script_count[dev]; i++) {
-        if (now >= steps[i].at && now < steps[i].at + steps[i].hold) {
-            static uint64_t shown[USB_GAMEPADS];
-            int b;
-            if (i < 64 && !(shown[dev] & (1ull << i))) {
-                shown[dev] |= 1ull << i;
-                fprintf(stderr, "  PAD%d: step %d at %lu ms\n", dev + 1, i, now);
-                fflush(stderr);
-            }
-            *digital |= steps[i].digital;
-            for (b = 0; b < 8; b++)
-                if (steps[i].analog & (1u << b))
-                    analog[b] = 0xFF;
-        }
-    }
-}
-
-int usb_gamepad_connected(int dev)
-{
-    XBOX_INPUT_STATE state;
-
-    if (dev == 0)
-        return 1;
-    if (s_script_count[dev] < 0)
-        pad_script_parse(dev);
-    return s_script_count[dev] > 0
-        || xbox_InputGetState((DWORD)dev, &state) == 0;
-}
-
-/* Called with every report's digital buttons (byte 2) before it goes out,
- * for a title to take a button for itself (NFSU1's R3 next song). */
+/* clean-room: I23 (see facts-rt-usb.md) */
+/* clean-room: I24 (see facts-rt-usb.md) */
+/* clean-room: I25 (see facts-rt-usb.md) */
+/* Called with each report's digital-button byte before the report goes out; the host's overlay (nfsu1_host.c) sets it.
+ * `dev` is the pad index, always 0 here. */
 void (*usb_gamepad_report_hook)(int dev, uint8_t *digital);
 
-int usb_gamepad_report(int dev, uint8_t *out, int max)
+/* clean-room: I26 (see facts-rt-usb.md) */
+int usb_gamepad_report(uint8_t *out, int max)
 {
     XBOX_INPUT_STATE state;
     const XBOX_GAMEPAD *g;
-    uint8_t synth = dev ? 0 : synthetic_buttons();
+    uint8_t synth = synthetic_buttons();
     int i;
 
     if (max < 20)
@@ -502,7 +318,7 @@ int usb_gamepad_report(int dev, uint8_t *out, int max)
         static int diag = -1;
         if (diag < 0)
             diag = getenv("RECOMP_INPUT_DIAG") != NULL;
-        if (diag && dev == 0) {
+        if (diag) {
             extern int xbox_FramebufferKeyDown(int vk);
             static unsigned long last;
             unsigned long now = (unsigned long)GetTickCount();
@@ -521,11 +337,10 @@ int usb_gamepad_report(int dev, uint8_t *out, int max)
         }
     }
 
-    if (xbox_InputGetState((DWORD)dev, &state) != 0) {
+    if (xbox_InputGetState(0, &state) != 0) {
         out[2] = synth;
-        pad_script(dev, &out[2], &out[4]);
         if (usb_gamepad_report_hook)
-            usb_gamepad_report_hook(dev, &out[2]);
+            usb_gamepad_report_hook(0, &out[2]);
         return 20;
     }
 
@@ -542,37 +357,9 @@ int usb_gamepad_report(int dev, uint8_t *out, int max)
     out[17] = (uint8_t)((g->sThumbRX >> 8) & 0xFF);
     out[18] = (uint8_t)(g->sThumbRY & 0xFF);
     out[19] = (uint8_t)((g->sThumbRY >> 8) & 0xFF);
-    pad_script(dev, &out[2], &out[4]);
     if (usb_gamepad_report_hook)
-        usb_gamepad_report_hook(dev, &out[2]);
+        usb_gamepad_report_hook(0, &out[2]);
     return 20;
 }
 
-/* ---- the output report ------------------------------------------------- */
-
-void usb_gamepad_output(int dev, const uint8_t *data, int len)
-{
-    static int trace = -1;
-    static uint16_t last_l[USB_GAMEPADS] = { 0xFFFF, 0xFFFF };
-    static uint16_t last_r[USB_GAMEPADS] = { 0xFFFF, 0xFFFF };
-    XBOX_VIBRATION vib;
-
-    if (len < 6 || data[0] != 0x00 || data[1] < 6)
-        return;
-    vib.wLeftMotorSpeed  = (uint16_t)(data[2] | (data[3] << 8));
-    vib.wRightMotorSpeed = (uint16_t)(data[4] | (data[5] << 8));
-    /* The title resends the same speeds every frame or so; the host call
-     * can be an IPC (Switch hid), so only changes go out. */
-    if (vib.wLeftMotorSpeed == last_l[dev] && vib.wRightMotorSpeed == last_r[dev])
-        return;
-    last_l[dev] = vib.wLeftMotorSpeed;
-    last_r[dev] = vib.wRightMotorSpeed;
-    if (trace < 0)
-        trace = getenv("RECOMP_RUMBLE_TRACE") != NULL;
-    if (trace) {
-        fprintf(stderr, "  PAD%d: rumble %04X %04X\n", dev + 1,
-                vib.wLeftMotorSpeed, vib.wRightMotorSpeed);
-        fflush(stderr);
-    }
-    xbox_InputSetState((DWORD)dev, &vib);
-}
+/* clean-room: I27 (see facts-rt-usb.md) */
