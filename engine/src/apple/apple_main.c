@@ -111,7 +111,13 @@ static void quit_app(const char *why)
 void overlay_host_quit(void) { quit_app("Exit Game"); }
 void overlay_host_fullscreen(int on) { set_full(s_win, on); }
 #endif
-#if !defined(NFSU2_VULKAN) && !defined(NFSU2_METAL)   /* OpenGL host (no GPU renderer of ours) */
+/* Neither GPU renderer is built: the window and context are OpenGL's (nv2a_gl). */
+#if !defined(NFSU2_VULKAN) && !defined(NFSU2_METAL)
+#define APPLE_HOST_GL 1
+#else
+#define APPLE_HOST_GL 0
+#endif
+#if APPLE_HOST_GL
 static SDL_GLContext s_ctx;
 #endif
 static int           s_rc = 1;
@@ -124,7 +130,7 @@ int nfsu2_apple_metal(void)
     return s_metal;
 }
 
-#if !defined(NFSU2_VULKAN) && !defined(NFSU2_METAL)   /* OpenGL host (no GPU renderer of ours) */
+#if APPLE_HOST_GL
 /* nv2a_gl.c: a weak default returns 0 and the renderer would create its own
  * window on the executor thread. */
 int nv2a_gl_adopt_window(void **win, void **ctx)
@@ -317,11 +323,19 @@ static void *game_thread(void *arg)
     return NULL;
 }
 
+/* NFSU2_SMOKE_SECONDS=1..600 (tools/smoke.sh): the tick at which the app quits by itself; 0 without it. */
+static Uint64 smoke_end_ticks(void)
+{
+    const char *v = getenv("NFSU2_SMOKE_SECONDS");
+    int secs = v ? atoi(v) : 0;
+    return (secs >= 1 && secs <= 600) ? SDL_GetTicks64() + (Uint64)secs * 1000 : 0;
+}
+
 int main(int argc, char **argv)
 {
     pthread_attr_t attr;
     pthread_t th;
-    Uint64 smoke_deadline = 0;
+    Uint64 smoke_end;
 
     (void)argc;
     (void)argv;
@@ -377,7 +391,7 @@ int main(int argc, char **argv)
         fprintf(stderr, "[apple] renderer: %s\n", s_metal ? "Metal" : "Vulkan (MoltenVK)");
     }
 #endif
-#if !defined(NFSU2_VULKAN) && !defined(NFSU2_METAL)   /* OpenGL host (no GPU renderer of ours) */
+#if APPLE_HOST_GL
     /* The attributes nv2a_gl.c asks for when it makes the window itself. */
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
@@ -444,19 +458,13 @@ int main(int argc, char **argv)
     pthread_attr_destroy(&attr);
     apple_perf_start();
 
-    /* Optional bounded local smoke run; ordinary launches are unchanged. */
-    {
-        const char *limit = getenv("NFSU2_SMOKE_SECONDS");
-        int seconds = limit ? atoi(limit) : 0;
-        if (seconds > 0 && seconds <= 600)
-            smoke_deadline = SDL_GetTicks64() + (Uint64)seconds * 1000;
-    }
+    smoke_end = smoke_end_ticks();
 
 #if !TARGET_OS_IPHONE
 #endif
     for (;;) {
         SDL_Event e;
-        if (smoke_deadline && SDL_GetTicks64() >= smoke_deadline) {
+        if (smoke_end && SDL_GetTicks64() >= smoke_end) {
             fprintf(stderr, "[apple] smoke time limit reached\n");
 #if TARGET_OS_IPHONE
             fflush(stdout);

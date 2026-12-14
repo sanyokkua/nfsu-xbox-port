@@ -1,6 +1,6 @@
 # How engine/ was made
 
-`engine/` is [antoxa2584x/nfsu1-sw](https://github.com/antoxa2584x/nfsu1-sw) at `d597e08f` (v0.4.0, Linux and Switch) with
+`engine/` is [antoxa2584x/nfsu1-sw](https://github.com/antoxa2584x/nfsu1-sw) at `d597e08f` (v0.4.0) with
 these patches applied in order (`git am`), imported on 2026-11-19 so that the port builds from this repository alone. Later
 changes to `engine/` are in this repository's git history.
 
@@ -9,7 +9,11 @@ changes to `engine/` are in this repository's git history.
   [myUdav4iik/nfsu2-ios](https://github.com/myUdav4iik/nfsu2-ios) `85d2cbf`: its generic changes over nfsu2-sw (`git diff
   d3bbc30 85d2cbf`, no iOS-only files), with NFSU1's entry point kept in `src/main.c`.
 - `0003`, `0004`: NFSU2Deadware's (LeoDeadware, MIT) macOS baseline and Metal-only build, without their `CMakeLists.txt` and
-  `src/main.c` hunks (written by hand into 0002).
+  `src/main.c` hunks (written by hand into 0002). Nothing of their text is left in the tree: on 2026-12-14 each surviving
+  piece (the `NFSU2_SMOKE_SECONDS` smoke timer, the OpenGL-host guard in `apple_main.c`, the `c++` / `stdc++` link choice for
+  `xbox_nv2a_vk`, the `XBOXRECOMP_D3D8_NULL` switch, the skipped OpenSSL link on Apple, and the no-OpenGL-renderer rule for a
+  Metal-only build) was rewritten from its facts (names, values, order) with the same behaviour. What is not an expression
+  of anyone: the `-O2` option and the `NFSU2_SMOKE_SECONDS` variable name. The patch files stay as the record of the history.
 - `0005`: the window title.
 - `0006`: a first Settings window (Cmd+,); replaced by 0007's menu.
 - `0007`: the engine changes of the [NFS Underground 2 port](https://github.com/sanyokkua/nfsu2-xbox-port) v0.1.0 that don't
@@ -18,3 +22,5 @@ changes to `engine/` are in this repository's git history.
   and Roboto Medium, copied unchanged from the NFS Underground 2 port's `engine/third_party`).
 
 The upstream agent notes (`CLAUDE.md` of nfsu1-sw) are in `engine/docs/NFSU1_SW_AGENT_NOTES.md`.
+
+The Switch-only code of nfsu1-sw (libnx glue, SaltyNX, the loading screen, the pad reader, the NRO build, and the `__SWITCH__` blocks of the runtime) was removed on 2026-12-14; the patches above still show it.

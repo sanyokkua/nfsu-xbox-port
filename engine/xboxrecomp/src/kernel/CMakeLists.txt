@@ -51,11 +51,10 @@ if(WIN32)
     # include path that "platform/xbox_winnt.h" resolves against.
     target_link_libraries(xbox_kernel PUBLIC platform kernel32 bcrypt)
 else()
-    # Linux: platform layer (POSIX host primitives) + OpenSSL for crypto.
-    # The crypto (kernel_crypto.c) is portable C; nothing calls OpenSSL. It
-    # stays linked on desktop for compatibility and is skipped on the Switch,
-    # which has no OpenSSL package.
-    if(NINTENDO_SWITCH OR APPLE)      # nothing calls OpenSSL (none on iOS; macOS: no Homebrew at run time)
+    # POSIX host primitives (platform), and on Linux OpenSSL for crypto. The
+    # crypto (kernel_crypto.c) is portable C and nothing calls OpenSSL; Apple
+    # builds leave it out so the binary needs no Homebrew library at run time.
+    if(APPLE)
         target_link_libraries(xbox_kernel PUBLIC platform)
     else()
         find_package(OpenSSL REQUIRED)
