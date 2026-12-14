@@ -242,18 +242,15 @@ void sub_001D9BB0(void)
     irql_leave(r);
 }
 
-/* Frame cap. D3D Present arrives as a NOP software method: address low half 0x0100, data (interval << 5) | 1,
- * interval 1/2/3 = 1/2/4 vblanks. The title asks for 2 in a race (30 fps). Unless NFSU2_FPS_CAP=30, make it 1. */
+/* Flip interval. D3D Present arrives as a NOP software method: address low half 0x0100, data (interval << 5) | 1,
+ * interval 1/2/3 = 1/2/4 vblanks. The title asks for 2 in a race (30 fps). The step lock (the default) chooses each
+ * flip (nfsu1_steplock_flip). With the lock off (NFSU1_STEP_LOCK=0, a test switch) the old behaviour: 1 unless
+ * NFSU2_FPS_CAP=30. */
 static void uncap_flip_interval(void)
 {
     static int cap30 = -1, said;
     uint32_t data;
 
-    if (cap30 < 0) {
-        const char *v = getenv("NFSU2_FPS_CAP");
-        cap30 = v && atoi(v) == 30;
-        fprintf(stderr, cap30 ? "[fps] cap: 30 (title)\n" : "[fps] cap: 60 (NFSU2_FPS_CAP=30 for 30)\n");
-    }
     if (nfsu1_steplock_on()) {
         data = MEM32(0xFD000000u + 0x400708);
         if ((data & 0x1F) == 1) {
@@ -261,6 +258,11 @@ static void uncap_flip_interval(void)
             MEM32(0xFD000000u + 0x400708) = (data & ~0xE0u) | (field << 5);
         }
         return;
+    }
+    if (cap30 < 0) {
+        const char *v = getenv("NFSU2_FPS_CAP");
+        cap30 = v && atoi(v) == 30;
+        fprintf(stderr, cap30 ? "[fps] cap: 30 (title)\n" : "[fps] cap: 60 (NFSU2_FPS_CAP=30 for 30)\n");
     }
     if (cap30)
         return;

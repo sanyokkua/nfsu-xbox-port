@@ -259,3 +259,40 @@ claims were made (shared machine).
 A run: `NFSU1_STEP_LOCK=30 NFSU1_STEP_LOG=steps.log NFSU1_PAD_STEPS="0:rt:1400,..."` plus the usual menu route
 (`RECOMP_PAD_SCRIPT`); compare two logs on the part before `|`, aligned on the green step (`g`). The comparison and speed scripts and the logs of this
 study are kept outside the repository (scratch), not committed.
+
+## 9. The step clock: every reader of the counter (2026-12-15)
+
+`sub_00123280` returns the low 32 bits of the time-stamp counter (the runtime scales it to 733.33 MHz). It has 61 call
+sites [code]; the race probe (`NFSU1_PROBE=1`) showed which run in a race and on which thread [log]. The step clock
+changes only the reads that feed game state, in a race (flow 6), on the step thread: they get `base + vblanks of steps
+x 12,233,333 + n` (n = the index of such a read within the step; base = the real counter at the race's first such
+read). Every other read keeps the real counter. Analysed from the lifted code (helper `sub_001232A0(a,b)` = `max(0,
+b-a-4) x [0x2C66B0]` ms, signed, so gaps over 2.93 s give 0, as on the Xbox).
+
+| Reader (return address) | Function | What the value does | In a race | Step clock |
+|---|---|---|---|---|
+| `0x7733C` | `sub_00077310` | effect-element seed `rand(0xFFFF) + counter` | step thread | **follows the steps** (the random-state drift of 4.6) |
+| `0xFBD40`, `0xFBD61` | `sub_000FBD10` (object `[0x2BEF9C]`, racers at +0x168) | ms since the last frame -> `[obj+0x178]`, stamp `[obj+0x17C]` | step | follows (a frame delta; ~33.4 ms) |
+| `0x1127F` | `sub_00110FC0` | slot stamp (+0x238) | step | follows |
+| `0x111C07`, `0x111FF3`, `0x11200B` | `sub_00111990`, `sub_00111FE0` | timer stamp; ms since it into timers +0xD4/+0xD8 that drive a timed blend [inferred: visual/sound] | step | follows |
+| `0x1142B6` | `sub_001142A0` | stamp +0x7C | step | follows |
+| `0x1157EB`, `0x115803` | `sub_001157E0` | ms since the last frame -> +0x278, stamp +0x27C | step | follows |
+| `0x116A21` | `sub_001168D0` | start stamp of a timed item (+0x294; duration +0x234) | step | follows |
+| `0x4DFA7`, `0x4E1BD` | `sub_0004DF80` main loop | frame start/end stamps for its FPS statistics (`sub_0004DD80`, written, never read) | step | real |
+| `0x4DF91`, `0x4E02C`, `0x4E04C` | `sub_0004DF80` | the loop's measured frame time | step | real: the lock replaces it; a step-driven value would read ~0 across the step boundary |
+| `0x13B4A`, `0x14208` | `sub_00013B30` | times itself into `[this+0x5C]` (no reader) | step | real (profiling) |
+| `0x79DFF`, `0x79E1B`, `0x11BE56`, `0x11BE89`, `0x11C03C`, `0x11C08F`, `0x11CA27`, `0x11CA66`, `0x11CAF0`, `0x14906A`, `0x149075` | `sub_00079C70`, `sub_0011BE50`, `sub_0011C030`, `sub_0011CA20`, `sub_00148FD0` | profiling: deltas dropped or summed into write-only statistics | step | real |
+| `0x2FDB7`, `0x4BC2A`, `0x4E545`, `0x79C7C`, `0x7CFA6`, `0x7D709`, `0x111E3D` | various | value overwritten unused | step | real |
+| `0x2B6B4` ... `0x2B84E` (7), `0x2A7B8` | `sub_0002B500`, `sub_0002A770` (stream read scheduling) [inferred] | deltas thrown away; stamps only feed them | step and another thread | real: these reads come when I/O finishes, so counting them would shift the others |
+| `0x2F1A6`, `0x2F1AD` | `sub_0002F0E0` (replay pacing) | spin-wait `while (elapsed < x)` | not seen | real: on a counter that moves one count per read it would spin ~733,000 reads per ms |
+| `0x4DBCD` | `sub_0004DBA0` | the race seed (`NFSU1_SEED` replaces it in proofs) | before flow 6 | real (seeded before the race; the original behaviour) |
+| `0xFC06A`, `0xFC0E8`, `0xFC122`, `0xFCCD2`, `0x111612`, `0x1116E4`, `0x117B07`, `0x117B29`, `0x11BD77`, `0x11BDC2`, `0x11C3F2`, `0x13B841`, `0x1413ED` | sound fades [inferred], init stamps, a timed cue, profiling, dead reads, a path whose stamp is never written | not seen in a race | real |
+
+Why the rest of the game is unaffected: menus, movies and loading (flows 3/4/5) never use the step clock; sound runs
+on its own threads with the real counter; the race timer is the game clock `[0x2CA448]`, made from the steps, not
+from this counter (identical with and without the step clock, 4.6). Open [unverified]: the readers of the stamps at
++0x294, +0x238 and +0x7C were not found; none of the other six counter functions (`rdtsc` in `sub_0015D370`,
+`sub_0016CB50`, `sub_00177690`, `sub_00178120`, `sub_001781C0`, `sub_001D99A0`) touches those offsets, so a
+real-minus-virtual difference on another thread is not expected. At a race's end the real counter is ahead by the
+race's lag (30.00 vs 29.97 steps a second, plus stalls given up); a delta across that jumps once, inside the
+title's own 3-step clamp. Analysis: read-only review of the lifted code (a sub-agent, then checked here), 2026-12-15.
