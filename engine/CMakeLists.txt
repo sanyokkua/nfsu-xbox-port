@@ -134,22 +134,6 @@ if(APPLE)
     add_test(NAME nfsu1_options COMMAND nfsu1_options_test)
 endif()
 
-# Movies: VP6 decoded by FFmpeg instead of the lifted On2 decoder
-# (src/movie_vp6.c). NFSU2_FFMPEG_DIR is an install of the minimal LGPL
-# build from tools/build_ffmpeg_vp6.sh (libavcodec with only the vp6
-# decoder); without it the lifted decoder plays the movies.
-set(NFSU2_FFMPEG_DIR "" CACHE PATH "FFmpeg (vp6 decoder) install prefix")
-if(NFSU2_FFMPEG_DIR)
-    if(NOT EXISTS "${NFSU2_FFMPEG_DIR}/lib/libavcodec.a")
-        message(FATAL_ERROR "no libavcodec.a in ${NFSU2_FFMPEG_DIR}/lib (tools/build_ffmpeg_vp6.sh)")
-    endif()
-    target_sources(${PROJECT_NAME} PRIVATE src/movie_vp6.c)
-    target_compile_definitions(${PROJECT_NAME} PRIVATE NFSU2_NATIVE_VP6=1)
-    target_include_directories(${PROJECT_NAME} PRIVATE "${NFSU2_FFMPEG_DIR}/include")
-    target_link_libraries(${PROJECT_NAME} PRIVATE
-        "${NFSU2_FFMPEG_DIR}/lib/libavcodec.a" "${NFSU2_FFMPEG_DIR}/lib/libavutil.a")
-endif()
-
 if(NFSU2_METAL)
     target_compile_definitions(${PROJECT_NAME} PRIVATE NFSU2_METAL=1)
 endif()
