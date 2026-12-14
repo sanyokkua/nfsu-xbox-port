@@ -3,13 +3,16 @@
 //
 // nfsu1_options.cpp: NFS Underground's table for the settings overlay (overlay/overlay_options.h; spec:
 // porting-kit docs/settings-overlay.md, sections 7 and 8). Rows are the port's own: the Metal renderer's picture
-// options, NFSU2Deadware's picture effects, the game's Options > Camera rows (src/recomp_manual.c), the host's sound
+// options and picture effects, the game's Options > Camera rows (src/nfsu1_options_game.c), the host's sound
 // volume and the keyboard.
 //
 // Not here, because they hook NFSU2's own code and have no NFSU1 version yet: 120 fps, Draw Distance, Vibration and
 // Motion Blur.
 //
-// Live: every row except Picture and Frame Rate, which the game reads at start.
+// Live: every row except Picture and 60 fps, which the game reads at start.
+//
+// No Frame Rate row: the races always run at the Xbox's 30 fps, the step lock (src/nfsu1_steplock.c); 60 fps
+// changes the game's physics, so it is the one Tweak.
 #include <cstdlib>
 
 #include "overlay.h"
@@ -26,7 +29,7 @@ using namespace ov;
 
 #define COUNT(a) ((int)(sizeof(a) / sizeof((a)[0])))
 
-// The game's Options rows (recomp_manual.c) and the renderer's switches.
+// The game's Options rows (nfsu1_options_game.c) and the renderer's switches.
 extern "C" {
 int nfsu1_option_get(int which);
 void nfsu1_option_set(int which, int choice);
@@ -53,7 +56,6 @@ static void set_scale(int choice) { nfsu1_option_set(OPT_SCALE, choice); }
 static const char *const k_screen[] = {"Fit", "Fill"};
 static const char *const k_screen_v[] = {"fit", "crop"};
 
-static const char *const k_fps[] = {"30", "60"};
 
 static void apply_fps_counter(int choice, int) { nv2a_mtl_fps_overlay = choice; }
 
@@ -111,10 +113,6 @@ static const OverlayRow g_rows[] = {
    "Fit shows the whole picture with thin bars. Fill has no bars but cuts off the sides.",
    "Fill hides the corners of the race display. Needs a restart.",
    k_screen, COUNT(k_screen), 0, 1, 0, "NFSU2_SCREEN", k_screen_v, 0, 0, 0, 0, 0, 0},
-  {OV_GRAPHICS, 0, "Frame Rate",
-   "Sets how many pictures per second the races draw.", "30 is how the Xbox ran. 60 looks smoother.",
-   "Menus always run at 60. Needs a restart.",
-   k_fps, COUNT(k_fps), 1, 1, 0, "NFSU2_FPS_CAP", k_fps, 0, 0, 0, 0, 0, 0},
   {OV_GRAPHICS, 0, "Show FPS",
    "Shows the frames per second and the slowest frame in a corner.", "Two small green and white numbers at the top left.",
    "None. Cmd+Option+F also switches it.",
@@ -153,6 +151,14 @@ static const OverlayRow g_rows[] = {
    "Sets how loud the whole game is.", "Music, engines and effects all change together.",
    "None. The game's own sliders in Options > Audio still work on top.",
    k_pct, COUNT(k_pct), 5, 0, 0, "NFSU2_VOLUME", k_pct_v, apply_volume, 0, 0, 0, 0, 0},
+
+  // Tweaks: change the original game
+  {OV_TWEAKS, 0, "60 fps",
+   "Runs races at 60 pictures a second instead of the Xbox's 30, with a shorter game step.",
+   "Smoother motion in races. Menus run at 60 either way.",
+   "Experimental. Cars handle about 1 to 3 percent differently from the Xbox, so lap times can change. "
+   "Needs a restart.",
+   k_off_on, COUNT(k_off_on), 0, 1, 1, "NFSU2_FPS60", k_01, 0, 0, 0, 0, 0, 0},
 
   // Controls (the diagram, the test and the key table come from the core)
   {OV_CONTROLS, 0, "Keyboard as Controller",
@@ -197,13 +203,21 @@ static const OverlayControl g_controls[] = {
 
 static const char *const g_about[] = {
   "NFS Underground for Mac v" NFSU2_PORT_VERSION " (" NFSU2_PORT_COMMIT "), macOS arm64, Metal.",
-  "Built on xboxrecomp (sp00nz, MIT), parts of xemu (LGPL-2.1), nfsu1-sw (antoxa2584x), nfsu2-ios (myUdav4iik)"
-  " and the picture effects of NFSU2Deadware (LeoDeadware, MIT; being rewritten).",
+  "Built on xboxrecomp (sp00nz, MIT), parts of xemu (LGPL-2.1), nfsu1-sw (antoxa2584x; the recompilation setup), with thanks"
+  " to nfsu2-ios (myUdav4iik) for bringing the engine to Apple devices and NFSU2Deadware (LeoDeadware) for the idea of"
+  " building on your Mac.",
   "Not affiliated with Electronic Arts or Microsoft.",
   nullptr,
 };
 
+namespace ov {
+bool settings_save();   // overlay/core/overlay_core.h
+}
+
 extern "C" {
+// The host's quit: settings.ini written once more (the overlay also writes it at each change).
+void nfsu1_settings_flush(void) { ov::settings_save(); }
+
 const OverlayRow *overlay_game_rows(int *count) { *count = COUNT(g_rows); return g_rows; }
 const OverlayGameInfo *overlay_game_info(void) { return &g_info; }
 const OverlayControl *overlay_game_controls(int *count) { *count = COUNT(g_controls); return g_controls; }

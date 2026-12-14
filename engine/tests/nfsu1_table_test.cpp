@@ -2,8 +2,8 @@
 // Copyright (c) 2026 The NFS Underground (Xbox) port authors
 //
 // The port's overlay table follows the rules of the porting kit's docs/settings-overlay.md: every row has its three
-// help parts, keyed rows have values, keys and default keys are used once, nothing sits in Tweaks, and the whole menu
-// draws with it. The game's own functions are stubbed here.
+// help parts, keyed rows have values, keys and default keys are used once, only "60 fps" sits in Tweaks, and the whole
+// menu draws with it. The game's own functions are stubbed here.
 #include <cstdlib>
 #include <cstdio>
 #include <cstring>
@@ -43,6 +43,15 @@ int main() {
   char tmpl[] = "/tmp/nfsu1_table_test_XXXXXX";
   if (!mkdtemp(tmpl)) return 2;
   setenv("HOME", tmpl, 1);
+  unsetenv("NFSU2_FPS60");
+  unsetenv("NFSU2_FPS_CAP");
+  {   // an old settings.ini that asked for 60 fps, before the step lock: it must not turn the tweak on
+    std::string dir = std::string(tmpl) + "/Library/Application Support/NFS Underground/player";
+    CHECK(system(("mkdir -p '" + dir + "'").c_str()) == 0);
+    FILE *f = std::fopen((dir + "/settings.ini").c_str(), "w");
+    CHECK(f != nullptr);
+    if (f) { std::fputs("fps=60\nNFSU2_FPS_CAP=60\n", f); std::fclose(f); }
+  }
   core_load();
   core_init(0);
 
@@ -55,7 +64,9 @@ int main() {
     sections.insert(r.section);
     CHECK(filled(r.label) && filled(r.what) && filled(r.see) && filled(r.risk));
     CHECK(labels.insert(r.label).second);
-    CHECK(!r.tweak && r.section != OV_TWEAKS);              // nothing here changes the original game
+    // only the 60 fps row changes the original game, and it is off by default
+    CHECK((r.tweak != 0) == (r.section == OV_TWEAKS));
+    CHECK(!r.tweak || (!std::strcmp(r.label, "60 fps") && r.def == 0));
     CHECK(r.choices && r.n > 0 && r.def >= 0 && r.def < r.n);
     for (int c = 0; c < r.n; c++) CHECK(filled(r.choices[c]));
     CHECK_MSG_ORDER(r);
@@ -69,7 +80,7 @@ int main() {
   }
   CHECK(n == 13);
   CHECK(sections.count(OV_GRAPHICS) && sections.count(OV_SOUND) && sections.count(OV_CONTROLS) && !sections.count(OV_OTHER));   // Other: the core's own rows
-  CHECK(!sections.count(OV_TWEAKS));
+  CHECK(sections.count(OV_TWEAKS));
 
   int nc = 0;
   const OverlayControl *controls = overlay_game_controls(&nc);
@@ -99,8 +110,11 @@ int main() {
   CHECK(std::string(getenv("NFSU2_AO")) == "0" && std::string(getenv("NFSU2_BLOOM")) == "0" && std::string(getenv("NFSU2_EFFECTS")) == "off");
   row_choose(fx, 1);
   CHECK(std::string(getenv("NFSU2_AO")) == "0" && std::string(getenv("NFSU2_BLOOM")) == "0.35");
-  const OverlayRow *fps = find("Frame Rate");
-  CHECK(fps != nullptr && std::string(fps->values[fps->def]) == "60");   // the default stays 60
+  CHECK(find("Frame Rate") == nullptr);                     // the races always run at the Xbox's 30
+  const OverlayRow *fps60 = find("60 fps");
+  CHECK(fps60 != nullptr && fps60->restart && std::string(fps60->key) == "NFSU2_FPS60");
+  CHECK(std::string(getenv("NFSU2_FPS60")) == "0");        // the old fps=60 left it off
+  CHECK(getenv("NFSU2_FPS_CAP") == nullptr);                // and the old key is not passed on
   row_choose(find("Gamma"), 1);
   CHECK(std::string(getenv("NFSU2_GAMMA")) == "modern" && g_reload == 4);
   row_choose(find("Show FPS"), 1);
@@ -123,7 +137,7 @@ int main() {
   // every section draws with every row focused
   RecordingDraw d;
   menu_open();
-  CHECK((int)visible_sections().size() == 4);
+  CHECK((int)visible_sections().size() == 5);
   for (int s : visible_sections()) {
     core().sec = s;
     for (int i = 0; i < (int)items(s).size(); i++) {

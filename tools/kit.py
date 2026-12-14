@@ -29,7 +29,7 @@ TARGET = "nfsu2_recomp"
 CHUNK_SRC = "/gen/recomp_0000.c"
 
 SKIP_NAMES = ("output", "tests", "conformance", "*.xbe", "__pycache__", "*.pyc", ".pytest_cache")
-ENGINE_FILES = ("tools/regen.sh", "config/seed_functions.json", "src/recomp_manual.c")
+ENGINE_FILES = ("tools/regen.sh", "config/seed_functions.json", "src/nfsu1_hooks.c")
 # compile options that take a value, and the ones that only matter for the build's own dependency tracking
 VALUE_OPTS = {"-MT", "-MF", "-o", "-c", "-I", "-isystem"}
 LOOSE_OPTS = {"-MD"}

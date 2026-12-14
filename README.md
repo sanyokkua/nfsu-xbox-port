@@ -6,7 +6,7 @@
 
 The game's own program, translated from the Xbox's x86 code into C and compiled for your Mac. It is not an emulator: there is no
 virtual Xbox, the game runs as a normal Mac app, with the disc's own cars, city, music, text and movies. On top of that it has the
-things that make it play well on a Mac: 60 fps, a 16:9 picture, up to 4x the Xbox's resolution, bloom, ambient occlusion and a
+things that make it play well on a Mac: races at the Xbox's own speed whatever the Mac does (60 fps as an optional tweak), a 16:9 picture, up to 4x the Xbox's resolution, bloom, ambient occlusion and a
 settings menu over the game.
 
 Almost everything here is other people's work, and this is their port as much as ours:
@@ -14,10 +14,12 @@ Almost everything here is other people's work, and this is their port as much as
 - [nfsu1-sw](https://github.com/antoxa2584x/nfsu1-sw) by **antoxa2584x** made the game run outside the Xbox, with
   [xboxrecomp](https://github.com/sp00nznet/xboxrecomp) by **sp00nz**, which translates Xbox games to C and stands in for the
   Xbox's hardware and system.
-- [nfsu2-ios](https://github.com/myUdav4iik/nfsu2-ios) by **myUdav4iik** brought the same engine to Apple devices, with a Metal
-  renderer; NFS Underground uses its Apple host and renderer.
-- [NFSU2Deadware](https://github.com/LeoDeadware/NFSU2Deadware) by **LeoDeadware** made the engine a Mac game: the resolution,
-  the effects, the pacing, and the idea of building the game on the player's own Mac.
+- [nfsu2-ios](https://github.com/myUdav4iik/nfsu2-ios) by **myUdav4iik** brought the same engine to Apple devices first, with
+  a Metal renderer and an Apple host; thanks for showing it could be done. The renderer and the Mac host here are now this
+  project's own code.
+- [NFSU2Deadware](https://github.com/LeoDeadware/NFSU2Deadware) by **LeoDeadware** started the Mac engine work of the
+  NFS Underground 2 port and had the idea of building the game on the player's own Mac. None of its code is left here (the
+  renderer and effects were written again; see the changelog).
 
 This project puts them together without changing the game's look (no HD texture packs, no translation), and shares the settings
 overlay, the installer and the style with the other ports in this series
@@ -25,7 +27,8 @@ overlay, the installer and the style with the other ports in this series
 [NFS Hot Pursuit 2](https://github.com/sanyokkua/nfs-hp2-ps2-port),
 [ProStreet](https://github.com/sanyokkua/speedbreaker-prostreet)).
 
-**Status:** the menus and Quick Race work at 60 fps on an M1 Pro with a gamepad or the keyboard.
+**Status:** the menus and Quick Race work on an M1 Pro with a gamepad or the keyboard; races run at the Xbox's 30 fps and speed
+(60 fps is a Tweak that changes the game).
 
 - It is an experiment, worked on when time allows; it is **not actively supported**.
 - The game has **not been played from start to finish** on it; Career (Go Underground) and its saves are untested.
@@ -91,17 +94,17 @@ and, after a change, whether it was applied at once or needs a restart. At the b
 | Display | Display | Window, Full Screen | at once (F11 also switches it, for this run) |
 | | Resolution Scale | 1x, 1.5x, 2x, 2.5x, 4x (default) | at once |
 | | Picture | Fit (the whole 16:9 picture, default), Fill (a 16:10 screen filled, the sides cut) | after a restart |
-| | Frame Rate | 30 fps (the Xbox's), 60 fps (default) | after a restart |
 | Graphics | Anti-Aliasing, Anisotropic Filtering, Square Pixels, Car Reflections | Off/On, Off-16x | at once |
 | | Gamma | Original, Modern (brighter), Warm | at once |
 | | Effects | Off, Bloom (default), Bloom + Ambient Occlusion | at once |
 | Audio | Master Volume | 0-100% (50% default) | at once |
 | Input | Keyboard as Controller | Off, Without a controller (default), Always | after a restart |
+| Tweaks | 60 fps | Off (default: races at the Xbox's 30 fps), On (60 fps; changes the game: cars handle 1-3 % differently, experimental) | after a restart |
 | Advanced | Performance Overlay | frames per second and the slowest frame, top left | at once (also **Cmd+Option+F**) |
 | | Logs | opens the logs folder in Finder | |
 
-Resolution Scale and the Graphics on/off rows are the same settings as the game's own **Options > Camera** (nfsu1-sw put them
-there: the game's Display page has no room); changing them in either place changes both. The game's own sliders for music and
+Resolution Scale and the Graphics on/off rows are the same settings as the game's own **Options > Camera** (they sit
+there because the game's Display page has no room); changing them in either place changes both. The game's own sliders for music and
 effects are in its **Options > Audio**.
 
 ### Saving and quitting
@@ -144,10 +147,10 @@ graphics chip. A Mac has none of these, so:
 - **A runtime stands in for the Xbox.** What the game asked of the Xbox's kernel (threads, files, saves, timers) is done by
   xboxrecomp's runtime with macOS. The memory layout is the Xbox's own, so the game's pointers work unchanged.
 - **Graphics:** the game still talks to the Xbox's graphics chip (it writes the chip's command lists). The runtime reads those
-  commands and nfsu2-ios's Metal renderer draws them on your Mac's GPU, at a higher resolution. nfsu1-sw widens the 3D view to
-  16:9 (Hor+); NFSU2Deadware's code adds bloom, ambient occlusion and the frame pacing.
+  commands and this project's own Metal renderer draws them on your Mac's GPU, at a higher resolution. Our hooks widen the 3D view to
+  16:9 (Hor+); this project's own post-effect code adds gamma, FXAA, bloom, ambient occlusion and the frame pacing.
 - **Sound:** the Xbox's audio chip is emulated (code from the xemu emulator) and played through SDL.
-- **Hand-written parts:** a few dozen functions are replaced by hand (nfsu1-sw): the frame-rate limit, the widescreen view, the
+- **Hand-written parts:** a few dozen functions are replaced or wrapped by hand (`engine/src/nfsu1_hooks.c`, this project's own code): the frame-rate limit, the widescreen view, the
   extra rows in the game's Options, and the places where a straight translation of the Xbox code doesn't work.
 
 ## Architecture
@@ -174,7 +177,7 @@ flowchart TB
         PLAYER["player folder, settings.ini"]
     end
     subgraph game["the game (translated to C)"]
-        CODE["the game's functions<br/>+ hand-written overrides (nfsu1-sw)"]
+        CODE["the game's functions<br/>+ hand-written overrides"]
     end
     subgraph runtime["Xbox runtime (xboxrecomp)"]
         KRN["kernel: threads, files, saves, timers"]
@@ -186,7 +189,7 @@ flowchart TB
     EV -->|"Back+Start, F1"| MENU
     CODE --> KRN
     CODE --> APU --> OUT["SDL sound"]
-    CODE --> PB --> MTL["Metal renderer (nfsu2-ios)<br/>+ effects (NFSU2Deadware)"]
+    CODE --> PB --> MTL["own Metal renderer<br/>+ picture effects"]
     MENU -->|"drawn over the frame"| MTL
     MTL --> SCREEN["your screen"]
 ```
@@ -200,7 +203,7 @@ flowchart TB
 | `installer/`, `mac/` | the installer app and the scripts it runs on the player's Mac (import and disc check, build, icon, app) |
 | `tools/` | for developers: dependencies, release build, boot check, play, the installer kit and DMG, publish check |
 | `tests/` | `dmg_no_game_code.sh`: the DMG holds no game code or data |
-| `docs/` | how the port was made, how `engine/` was put together (`upstream-patches/`), screenshots |
+| `docs/` | how the port was made and how `engine/` was put together (`PORTING.md`), screenshots |
 
 Everything the port is built from is in this repository; nothing is downloaded at build time but SDL's pinned source and
 Capstone (pip). The repository and the DMG hold no game files and no translated code.
@@ -222,7 +225,7 @@ The binary keeps the name `nfsu2_recomp`, and the environment variables their `N
 and shares its glue.
 
 **Diagnostics.** Environment variables: `NFSU2_GAME_DIR=<folder>` (the game's files; no player folder then),
-`NFSU2_FPS_CAP=30|60` (wins over the menu for that run), `RECOMP_FPS_LOG=1`, `RECOMP_GL_DUMP=<prefix>,<frames>` (frame dumps),
+`NFSU2_FPS60=1` (the 60 fps tweak for that run), `NFSU1_STEP_LOCK=0` (test: the game's own wall-clock step, the port before the step lock), `RECOMP_FPS_LOG=1`, `RECOMP_GL_DUMP=<prefix>,<frames>` (frame dumps),
 `NFSU2_SMOKE_SECONDS=<n>`, `NFSU1_OVERLAY_SCRIPT="<s>:open,<s>:next,..."` with `NFSU1_OVERLAY_SHOT=<prefix>` (scripted menu steps
 and screenshots). The installer: `NFSU1_IMPORT_ISO=<iso>`, `NFSU1_INSTALL_DIR=<folder>`, `NFSU1_NO_UI=1`. Disc check:
 `python3 mac/xbe_check.py <default.xbe>`.
@@ -233,11 +236,11 @@ To everyone whose work this is built on:
 
 | Project | Author | What it gives this port | License |
 |---|---|---|---|
-| [nfsu1-sw](https://github.com/antoxa2584x/nfsu1-sw) | antoxa2584x (Anton Artemov) | the game's translation and everything it needs to run: seeds, overrides, lifter fixes, Hor+ widescreen, the Options rows, 60 fps | no license file; used here with credit, under this project's GPL-3.0-or-later |
-| [nfsu2-ios](https://github.com/myUdav4iik/nfsu2-ios) | myUdav4iik | the Apple host and the Metal renderer | no license file; as above |
+| [nfsu1-sw](https://github.com/antoxa2584x/nfsu1-sw) | antoxa2584x (Anton Artemov) | how the game is translated, and the lifter and runtime fixes (the hooks and seed notes are rewritten and ours) | no license file; used here with credit, under this project's GPL-3.0-or-later |
+| [nfsu1-android](https://github.com/cherepavel/nfsu1-android) | cherepavel | ideas: the timer watchdog, R3 = next song, the flip-retire read under the interrupt locks, the KeSetTimer race fix, the 16:9 racing HUD (our hooks are our own code; some runtime fixes in `engine/xboxrecomp` came from it via nfsu1-sw) | GPL-3.0-or-later (their README) |
+| [nfsu2-ios](https://github.com/myUdav4iik/nfsu2-ios) | myUdav4iik | generic engine changes in `engine/xboxrecomp` (as far as they remain); the idea of the Apple host (ours is written from scratch) | no license file; as above |
 | [xboxrecomp](https://github.com/sp00nznet/xboxrecomp) | sp00nz | the Xbox translator and runtime | MIT |
-| [xemu](https://github.com/xemu-project/xemu) | xemu team | the audio chip and graphics parts in xboxrecomp | LGPL-2.1-or-later |
-| [NFSU2Deadware](https://github.com/LeoDeadware/NFSU2Deadware) | LeoDeadware | the Mac engine patches (resolution, effects, pacing, mip chains) and the idea of building the game on the player's Mac | MIT |
+| [xemu](https://github.com/xemu-project/xemu) | xemu team | the audio chip in xboxrecomp | LGPL-2.1-or-later |
 | [reUndr-ps5](https://github.com/bystritskiy/reUndr-ps5) | bystritskiy | the disc check by the executable's section digests | MIT |
 | [Dear ImGui](https://github.com/ocornut/imgui) | Omar Cornut | draws the settings overlay | MIT |
 | [Roboto](https://fonts.google.com/specimen/Roboto) | Google | the settings overlay's font | Apache-2.0 |
@@ -249,11 +252,10 @@ The license texts are in [LICENSES/](LICENSES/) and in the installer (`Contents/
 
 ## License
 
-GPL-3.0-or-later ([LICENSE](LICENSE), [NOTICE](NOTICE)). The files of nfsu1-sw and nfsu2-ios keep their authorship; how
-`engine/` was made from them is in [docs/upstream-patches/](docs/upstream-patches/), and later changes are in this repository's
-history. **If you reuse this code, keep the credit to those projects and their links**, as we do. NFSU2Deadware's code
-stays under the MIT License, xboxrecomp's xemu parts under the LGPL-2.1 (the installer links them on your Mac, so they can
-be relinked with your own versions).
+GPL-3.0-or-later ([LICENSE](LICENSE), [NOTICE](NOTICE)). The files of nfsu1-sw and nfsu2-ios that remain keep their authorship; how
+`engine/` was made from them is in [docs/PORTING.md](docs/PORTING.md), and later changes are in this repository's history.
+**If you reuse this code, keep the credit to those projects and their links**, as we do. xboxrecomp's xemu parts stay under the
+LGPL-2.1 (the installer links them on your Mac, so they can be relinked with your own versions).
 
 ## Legal notice
 

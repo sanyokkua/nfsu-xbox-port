@@ -9,8 +9,8 @@ engine; this file says where NFSU1 differs.
 | What | Where | Pin |
 |---|---|---|
 | Base | [antoxa2584x/nfsu1-sw](https://github.com/antoxa2584x/nfsu1-sw), branch `main` | `d597e08f` (v0.4.0, Linux and Switch; a fork of nfsu2-sw) |
-| Apple host, Metal renderer | [myUdav4iik/nfsu2-ios](https://github.com/myUdav4iik/nfsu2-ios), branch `ios` | `85d2cbf` |
-| Engine patches, overlay menu, installer | [sanyokkua/nfsu2-xbox-port](https://github.com/sanyokkua/nfsu2-xbox-port) | v0.1.0 (NFSU2Deadware's patches inside) |
+| Apple host and at first the Metal renderer (both since replaced by our own; see "Own Mac host") | [myUdav4iik/nfsu2-ios](https://github.com/myUdav4iik/nfsu2-ios), branch `ios` | `85d2cbf` |
+| Engine patches, overlay menu, installer | [sanyokkua/nfsu2-xbox-port](https://github.com/sanyokkua/nfsu2-xbox-port) | v0.1.0 (NFSU2Deadware's patches inside; none of their code is left here, see "Own Metal renderer") |
 | Disc | Xbox USA, `default.xbe` title `0x45410047`, XDK 5558, entry `0x164356`, `.text` 1,819,996 bytes | section digests in `mac/xbe_check.py` |
 
 No NFSU1 Mac, Metal or iOS port existed when this started (2026-11-19): nfsu1-sw runs on Linux and the Switch with OpenGL or
@@ -199,10 +199,68 @@ From `hpcos-xbox-port` `58773a1`, `33a2b93` and the stub check of `6ce58e0`.
     Route A/B (160 s Quick Race, all five off vs on): static scenery identical, no new artifact; timing differs by
     wall-clock pad script only.
 
+## 3f. Game facts kept from the removed upstream notes (2026-12-14)
+
+The upstream agent notes (`engine/docs/NFSU1_SW_AGENT_NOTES.md`) were deleted: they were upstream prose. What the port still needs
+from them, as facts:
+
+- **XDK build.** This game's XDK (5558) has the same D3D, DirectSound and CRT code as NFSU2's (5849) apart from relocations, but its game
+  code differs, so NFSU2's game-side patches do not carry over. D3D/audio functions the hooks wrap here: fence wait `0x1D0340`
+  (device pointer `0x1DE9E8`), vblank handler `0x1D9BB0`, PGRAPH handler `0x1DA120`, flip queue `0x1D9EB0`, DSP command post `0x1E4CA1`,
+  AC'97 channel reset `0x1EA5B2`, DirectSound lock `0x1E28B0`, CRT memmove `0x1B3640`.
+- **Missed functions** the runtime needed as seeds: `0x781F0` (without it the car load crashed), `0x1EBC9C`, `0x1EC4DA`, `0x1F0717`,
+  `0x1EFCB2` (USB/XPP). `config/seed_functions.json` holds them.
+- **Lifter fixes, both in `engine/xboxrecomp/tools/disasm/functions.py`:** a conditional-jump target is never taken as the start of a gap
+  function (an Options handler lost its epilogue, so the EA Trax select left `esi` wrong); and immediates read inside D3D are not function
+  references (D3D writes pushbuffer words as immediates, which split a function and lost its switch bounds). `-DRECOMP_ABI_CHECK` finds
+  this class of bug quickly (`[ABI] sub_X ...`).
+- **Race teardown node** (`0x11BC20`): once a model-binding node held the allocator's `0xAA` fill as its link and the unlink wrote through
+  it. The hook clears such a node and logs `[node]`.
+- Without the D3D wrappers the boot stalls in the vblank handler at `0x1D9C2D` (`in al, dx`).
+- Movies are EA `.mad` files; the lifted decoder plays them.
+
+## 3g. Removed dead code (2026-12-14)
+
+The Mac build is `-DNFSU2_METAL=ON` only. Deleted, 25,961 lines in all (`git diff --shortstat 47ec253..`):
+
+| What | Lines | Proof it was dead |
+|---|---:|---|
+| `engine/xboxrecomp/src/nv2a_vk/` (Vulkan) | 4,745 | `XBOXRECOMP_VULKAN` was OFF, the `add_subdirectory` never ran |
+| `src/nv2a_gl/` except `gl_vsh.c/.h`, `gl_psh.c/.h` | 2,938 | not built with Metal; the kept four are compiled into `libxbox_nv2a_metal.a` (MSL wrapper) |
+| `src/d3d/` except `d3d8_null.c`, `d3d8_xbox.h`, `d3d8_swizzle.h`; `tests/d3d8_smoke/` | 10,788 + 1,112 | Windows D3D11 / POSIX GL paths; `XBOXRECOMP_D3D8_NULL` was ON, only `d3d8_null.c` was built |
+| `src/nv2a/` except `qemu_shim.h` | 4,812 | `libxbox_nv2a.a` was built but the linker pulled no member of it |
+| `src/video/` (Media Foundation player, GDI window) | 1,325 | replaced by `video_stub.c` (13 lines), see below |
+| `engine/cmake/apple_ffmpeg.cmake`, the `NFSU2_FFMPEG_DIR` block | 35 + 16 | the build never set `NFSU2_FFMPEG_DIR`; `src/movie_vp6.c` is not in the tree |
+| `NFSU2_VULKAN`, `XBOXRECOMP_VULKAN`, `XBOXRECOMP_USE_GL`, `XBOXRECOMP_D3D8_NULL` and `APPLE_HOST_GL` branches | n/a | in `engine/CMakeLists.txt`, `xboxrecomp/CMakeLists.txt`, `apple_main.c`, `nfsu1_main.c`, `nfsu1_game.h`, `nfsu1_options_game.c`; `nv2a_gl_install()` and `NFSU2_RENDERER=vulkan` went with them. Configuring without Metal is now an error |
+
+Proof, before deleting: a linker map of `nfsu2_recomp` (`-Wl,-map`) listed from the xboxrecomp archives only `kernel`, `usb`,
+`input`, `apu`, `devbus`, `platform`, `nv2a_metal` (with `gl_vsh.c.o`, `gl_psh.c.o`) and two members of `libxbox_video.a`
+(`video_pump.c.o`, `fb_present.c.o`): no member of `libxbox_nv2a.a`, `libxbox_d3d8.a`, or any GL or Vulkan library.
+`grep` for every file name and exported symbol outside the deleted folders found the uses below. After each group: a clean
+`tools/build_release.sh` and `ctest` (10 of 10).
+
+Kept, with the live use:
+- `src/video/`: its POSIX stubs `xbox_VideoPlayFile`, `xbox_VideoIsPlaying`, `xbox_FramebufferWindowSet/Start/Present/KeyDown`
+  are called by `kernel_bridge.c`, `nv2a_pb_exec.c`, `usb_gamepad.c` and `xinput_device.c`. Now `video_stub.c`.
+- `src/d3d/d3d8_swizzle.h`: `#include`d by `kernel/nv2a_pb_exec.c` (texture unswizzling). `d3d8_xbox.h`: the umbrella header
+  `xbox/xboxrecomp.h` (included by `nfsu1_host.c`, `nfsu1_main.c`). `d3d8_null.c`: the `xbox_d3d8` library.
+- `src/nv2a/qemu_shim.h`: included by `apu_shim.h`; the umbrella header drops `nv2a_state.h` and `nv2a_regs.h` (nothing used them).
+  `xbox_apu` now exports that include folder.
+- `nv2a_gl/gl_vsh.*`, `gl_psh.*`: the Metal library's shader generators. Their `nv2a_gl_*` names stay.
+- `nv2a_vk_*` variables: defined (weak) in `nv2a_metal.m`, set by `nfsu1_options_game.c`. Untouched.
+- `engine/docs/NFSU1_SW_AGENT_NOTES.md` was already gone.
+Notices: `LICENSES/NOTICE-xboxrecomp.txt` and `engine/xboxrecomp/NOTICE` drop `nv2a_regs.h` and `d3d8_combiners.h`, add `qemu_shim.h`;
+the xemu (LGPL) credit stays for the APU. `tools/kit.py` and `tests/dmg_scan.py` named none of the deleted files; the kit's
+link line loses `libxbox_nv2a.a` by itself. Untouched on purpose (another branch): `nv2a_metal.m`, `nv2a_post.m`,
+`nv2a_metal_msl.*`, `kernel_bridge.c`, `usb_gamepad.c`, `nv2a_pb_exec.c`.
+Verified 2026-12-14: clean release build, ctest 10/10, `tools/smoke.sh` OK (75 s, throwaway HOME), `tools/kit.py` runs on the new
+build. Not run: `tests/dmg_no_game_code.sh` (needs a DMG from `tools/make_dmg.sh`).
+
 ## 4. A self-contained repository and the installer
 
-As for NFSU2: the patched tree is `engine/` (`git archive`), the patches are kept in `docs/upstream-patches/` as the record
-(0007 without `third_party/`, which is Dear ImGui and Roboto unchanged), `tools/fetch.sh` is gone, `engine/gen/` is ignored.
+As for NFSU2: the patched tree is `engine/` (`git archive`), `tools/fetch.sh` is gone, `engine/gen/` is ignored. The patches
+were kept in `docs/upstream-patches/` as the record until 2026-12-14; that folder is removed (the code it described is
+rewritten), and this file is the record of how `engine/` was made.
 nfsu1-sw's `CLAUDE.md` is `engine/docs/NFSU1_SW_AGENT_NOTES.md`.
 
 The release kit is the NFSU2 port's, renamed (app `NFS Underground.app`, executable `nfsu1`, folder
@@ -244,7 +302,7 @@ baseline (noise floor 48-49 dB: the pause menu's highlight). Restart rows throug
 | Display | same host code as NFSU2 (`apple_main.c`, overlay byte-identical), proven there | Full Screen: `window over the whole panel` | works |
 | Resolution Scale | live 4x -> 2.5x -> 4x | `[options] resolution scale 250%`, back to 400% | works |
 | Picture | settings.ini `screen=fit` vs `crop`, 1440x900 window (16:10) | Fit: the top 60 rows black (mean 0.0); Fill: picture there (mean 19.5) | works |
-| Frame Rate | settings.ini `fps=30` vs 60 | 30: menus 51-55 fps, race 30.0; 60: race 59.7-60.0 | works |
+| Frame Rate | settings.ini `fps=30` vs 60 | 30: menus 51-55 fps, race 30.0; 60: race 59.7-60.0 | works (replaced on 2026-12-15 by the step lock and the 60 fps Tweak: "Game clock") |
 | Anti-Aliasing | live On -> Off -> On | FXAA frames (`_fxaa` dumps) only while On; plain frames identical (inf) | works |
 | Anisotropic Filtering | live 16x -> Off -> 16x | 37.0 dB | works |
 | Square Pixels | live | game frame 3413x1920 -> 2560x1920 -> 3413x1920 | works |
@@ -274,7 +332,8 @@ installed app: 60 s smoke (clean exit), the Graphics page without Motion Blur, m
 
 The old Dear ImGui widget menu (`overlay.mm`, `nfsu1_options.c`, `engine/third_party/`) is replaced by the kit's overlay
 in `overlay/` (Metal, SDL2; Dear ImGui 1.92.9 and Roboto, one copy) and this port's table
-`engine/src/overlay/nfsu1_options.cpp`. Sections: Graphics, Sound, Controls, Other (Tweaks is empty, so it is hidden).
+`engine/src/overlay/nfsu1_options.cpp`. Sections: Graphics, Sound, Controls, Other; since 2026-12-15 also Tweaks (60 fps,
+"Game clock" below).
 Test hooks are `NFSU1_OVERLAY_SCRIPT`, `NFSU1_OVERLAY_PAD`, `NFSU1_OVERLAY_SHOT`; the folder variable is `NFSU1_PLAYER_DIR`.
 `settings.ini` keys are now the environment names (old key -> new key):
 
@@ -282,7 +341,7 @@ Test hooks are `NFSU1_OVERLAY_SCRIPT`, `NFSU1_OVERLAY_PAD`, `NFSU1_OVERLAY_SHOT`
 |---|---|---|
 | `fullscreen` | `NFSU2_FULLSCREEN` | 0, 1 (same) |
 | `screen` | `NFSU2_SCREEN` | fit, crop (same) |
-| `fps` | `NFSU2_FPS_CAP` | 60, 30 (same) |
+| `fps` | `NFSU2_FPS_CAP` | 60, 30 (same); since 2026-12-15 both are dropped on update ("Game clock") |
 | `gamma` | `NFSU2_GAMMA` | original, modern, warm (same) |
 | `effects` | `NFSU2_EFFECTS` | bloom, ssao, off (same) |
 | `volume` | `NFSU2_VOLUME` | 0 to 100 in tens (same) |
@@ -291,10 +350,283 @@ Test hooks are `NFSU1_OVERLAY_SCRIPT`, `NFSU1_OVERLAY_PAD`, `NFSU1_OVERLAY_SHOT`
 
 The old file lived in the working directory (`player/`); the overlay reads `<player folder>/player/settings.ini`, which is
 the same place for the installed app. Exit Game, the window's close button and the smoke timer all end in one function
-(`quit_app` in `apple_main.c`): log `[apple] quit`, `xa2_pause(1)`, wait up to 500 ms for the committed Metal frames
+(`host_quit` in `mac_main.c` since the own Mac host; `quit_app` in the old `apple_main.c` before): log `[apple] quit`, save
+`settings.ini`, `xa2_pause(1)`, wait for the game's file writes, wait up to 500 ms for the committed Metal frames
 (`nv2a_mtl_wait_gpu`), `_exit(0)`. No row posts a game job, so `overlay_drain_game_jobs()` is not wired.
 Game-owned rows (`nfsu1_option_set`) still run on the render thread, as before.
 Verified in the running game (throwaway HOME, 2026-12-14): every row changed by script (log line per change: `[overlay] <row> = <value>`,
 `[MTL] rendering at 1x`, `[post] gamma modern`, `[post] ... ambient occlusion on`, window resize for Display mode, FPS counter in the
 shot), Exit Game -> confirm -> `[apple] quit (Exit Game)` with exit 0, `tools/smoke.sh` OK, ctest (overlay tests and
 `nfsu1_table_test`) and `overlay/tests/compile_check.sh` pass. The controls list wording is not yet checked against the game's own controls screen.
+
+## Own picture effects (2026-12-14)
+
+The Metal picture effects and renderer parts that came with patch 0007 from NFSU2Deadware (MIT) were removed and written
+again from a behaviour description (formulas, constants, value ranges, env names, log formats, order of passes) and the public
+FXAA 3.11 description. The first writer saw the marked borrowed blocks while compiling the tree, and an independent review
+(2026-12-14) found borrowed code still in the result. Those blocks are now excised (stubs, see below) and are being rewritten from
+fact sheets by a writer who has not seen them. Code (MIT, ours) so far:
+
+- `engine/xboxrecomp/src/nv2a_metal/nv2a_post.m` (+ `nv2a_post.h`): gamma Original/Modern/Warm, FXAA 3.11 quality path,
+  bloom (bright pass, 4-pass 9-tap blur), ambient occlusion (12-sample spiral, depth-aware 4x4 blur) with the scene detection
+  (150/60-draw hysteresis) and the 20-frame fade-in, composite, render scale (Options/env/native), square pixels, per-surface
+  scale (offscreen scale, 320x240 blur ring), the 16:10 crop decision, the present modes and the vblank phase lock, and the
+  "effects off on a shader failure" path.
+- `nv2a_frametime.c`: the `[ftime]` / `[present]` histograms (0.1 ms bins).
+- `nv2a_metal.m`: polygon offset (`RECOMP_MTL_ZBIAS`, `RECOMP_MTL_ZSLOPE`), invariant positions (`RECOMP_MTL_INVARIANT`).
+- `nv2a_metal_msl.c`: the per-axis vertex grid snap (1/16 pixel, pull to a stored pixel edge only for vertices on the 1/32 grid).
+- `kernel_bridge.c`: vblank period (16667 us; 16683 with `NFSU2_PRESENT=free`; halved by `RECOMP_VBLANK_HZ=120`;
+  `RECOMP_VBLANK_US` 4000..40000) and the exact final sleep (1500 us margin).
+
+Off until rewritten (stubs, `TODO(rewrite)` in the code, facts in the fact sheet's section 15): the early cube-face refresh
+(`RECOMP_MTL_CUBE_EARLY`; the bind-time copy still keeps the reflections right), mip chains (textures have one level, DXT only
+level 0) and anisotropic filtering, the Fill crop copy (Fill shows the letterboxed picture), the FPS counter, the `_fxaa` dump,
+`RECOMP_GL_DUMP_AT`, `RECOMP_SURF_LOG`, the phase-error figures of the `[present]` line (0.00) and the y offset of the vertex grid
+snap (it uses the x offset).
+
+Switches: every effect is off on its own (`NFSU2_GAMMA=original`, `nv2a_vk_fxaa` 0 or `RECOMP_VK_FXAA=0`, Effects Off =
+`NFSU2_BLOOM=0 NFSU2_AO=0`). With all three off the present is the plain copy, and no effect pass, copy or work texture is
+made. All effect pipelines are built at renderer start.
+
+Changes on purpose: a post shader or pipeline that fails to compile turns the effects off (`[MTL] post shaders: ...`,
+`[MTL] post pipeline <name>: ...`) instead of stopping the renderer. (Mip chains and anisotropy are off until rewritten.)
+
+Evidence (2026-12-14, M1 Pro, 3456x2234 window, 400 %, baseline binary `baseline2`). Moving frames differ between any two runs
+(the game paces on real time), so only static frames, logs and the offline harness are compared.
+
+| Part | Method | Result |
+|---|---|---|
+| Gamma Modern/Warm, FXAA (+gamma Original/Modern/Warm) | `tests/post/run.sh` on dumps f00300 and f00900 (2048 x 1024 window), real Metal passes against plain C | 0 pixels over 1 LSB, max difference 0 |
+| Bloom, AO, AO + bloom, AO debug, bloom 1.0 | same harness, synthetic depth (ramp, box, sky) | 0 pixels over 1 LSB (max 1 LSB in AO debug) |
+| Old shaders against the new ones | `tests/post/run.sh` writes the removed shader source (commit `ab5cb17`) to a scratch file and runs both on the same dump, depth and settings | present: Modern/Warm identical, FXAA max 1 LSB; scene (AO, bloom, both, debug): max 1 LSB, 0 pixels over 1 LSB (2026-12-14, after the excision) |
+| Shader failure | harness: a library that does not compile | effects off, forced FXAA still leaves the plain copy, a flip with nothing built is safe |
+| Static in-game frames | route (scripted Quick Race, 95 s), new vs baseline run 1 (baseline r1 = r2 for these frames) | f00900 and f00900_fxaa identical in 2 of 2 runs; f01200 identical and f01200_fxaa max 1 LSB (2 channels) in run 2; run 1 reached the title prompt earlier (boot timing), as baseline r2 does at f00300/f00600 |
+| Scene detection | `[post] scene effects ran in N of the last 600 frames` | new 0/0/440/216/420/600/600/600, baseline 0/0/434/224/403/600/600/600 (run-to-run spread of the same size) |
+| Render scale, square pixels, offscreen scale, blur ring | `RECOMP_SURF_LOG=1` lists, 50 s route, new vs baseline: default (4x, square on), `NFSU2_SQUARE=0`, `RECOMP_GL_SCALE=2`, `NFSU2_OFFSCREEN_SCALE=0.5`, `NFSU2_BLUR_SCALE=1.5` | identical lists (13 surfaces each, e.g. 640x480 -> 3413x1920 / 2560x1920 / 1707x960, 320x240 -> 853x480 / 640x360, 128x128 -> 171x128 / 85x64); harness size table passes |
+| 16:10 crop, FPS counter | `NFSU2_SCREEN=crop NFSU2_FPS_COUNTER=1`, overlay drawable shots in a race | measured before the excision, both worked; both are off until rewritten |
+| Log lines | smoke and route logs | `[post] gamma ...`, `rendering at 4x (Options -> Video), surfaces up to 16384`, `invariant positions on`, `[metal] drawable 3456x2234 (1.547)` as in the baseline |
+| Gates | `tools/build_release.sh`, CTest (8/8), `tools/smoke.sh` | pass |
+| Pacing, `[ftime]` p99, flip rate, dumps in 95 s | deferred: timing runs on a quiet machine, per ladder stage | **not yet measured** |
+
+Not proven: the polygon offset (the route logs no `polygon offset in use`; NFSU1's route does not use it), DXT mip chains on
+distance textures in a moving frame, `RECOMP_VBLANK_HZ=120`, the phase lock's effect, AO on a real depth buffer against the
+baseline (harness uses synthetic depth).
+
+Update (own Metal renderer, below): the stubs above are written; the diagnostics are rewritten, `NFSU2_TEXFLIP` and the
+motion-blur skip are gone, and the after-vblank DPC hook (no definition in NFSU1) is removed. None of NFSU2Deadware's code is
+left in the engine (see below); its credit row and license file are removed.
+
+## Own Metal renderer (2026-12-14)
+
+### What happened, honestly
+
+1. The Metal renderer core, its NV2A shader generators and the present helpers (`nv2a_metal.m`, `nv2a_metal_msl.*`,
+   `nv2a_gl/gl_vsh.*`, `gl_psh.*`, `apple_present.h`; from nfsu2-ios and NFSU2Deadware) were removed (`1c0b317`) and a first
+   writer built a new renderer (`nv2a_metal/mtl_*`) from two fact sheets. That writer's tree still held the old code as
+   patches (`docs/upstream-patches/`), and a review found two problems: its shader translator (`mtl_shadergen.c`) was in effect
+   a translation of the old generators, and identifiers of the old code had leaked into the rest (about 25 in the first
+   review, 60 distinct names in the gate's baseline).
+2. The translator was deleted and written again (`mtl_translate.c/.h`) by a second writer from the fact sheet's shader
+   semantics only, tests first. The same writer renamed every flagged identifier and rewrote the blocks around them in its own
+   structure (surface lookup, texture cache, staging memory, passes and blits, stage binding, blend and stencil mapping, the
+   feedback copy, vertex upload), and rewrote the program/pipeline module and the cache file. The second writer never saw the
+   old code: not the patches, not git history before the review, not the other repositories.
+3. A gate script compares the identifiers in `engine/xboxrecomp/src/nv2a_metal` with a list taken from the old code (kept
+   outside the repository); it now reports 0 hits.
+4. `docs/upstream-patches/` is removed. With the effects (written earlier) and this renderer, none of NFSU2Deadware's code is
+   left, so their license file and credit row are gone (they are still thanked in the README for starting the Mac work).
+   nfsu2-ios stayed credited for the Apple host (`apple_main.c`, `apple_perf.m`) until it was replaced too ("Own Mac host").
+
+What this does not prove: a gate over identifiers cannot show that no structure was carried over by the first writer outside
+the rewritten blocks; the second writer read the first writer's tree (as instructed), so its layout influenced the result.
+The behaviour is meant to be the same as before (same fact sheets), so similar behaviour is expected, not a sign of copying.
+
+### Files (all MIT, ours)
+
+| File | What |
+|---|---|
+| `nv2a_metal/mtl_translate.c/.h` | NV2A vertex programs (MAC/ILU, `a0`, constant writes), the fixed-function and pre-transformed paths, the per-axis vertex snap, texture stage modes, register combiners and the final combiner, alpha test, clip-range cull, to MSL |
+| `nv2a_metal/mtl_pipes.m/.h` | programs and pipelines: hash lookups, Metal's asynchronous compile, a bounded wait on a miss, parallel prewarm at start, records written from a serial writer queue |
+| `nv2a_metal/mtl_cachefile.c/.h` | the record file (`NFSU1MTL` v3, checksummed records), `O_APPEND`, `flock` against a second process, a damaged tail cut off |
+| `nv2a_metal/mtl_render.m`, `mtl_renderer.h` | the back end: targets and depth, passes, texture cache, samplers, state mapping, vertex staging, instancing, clears, flip, present, dumps, statistics |
+| `nv2a_metal/mtl_util.c/.h` | plain C helpers: primitives, texture layout, unswizzle, hashes, rectangles, BMP |
+| `nv2a_post.m` | the picture effects (written earlier); the FPS counter switch fix below |
+| `kernel_file_activity.c/.h`, `kernel_file.c`, `apple_main.c` (now `mac_main.c`) | quit waits for the game's file writes |
+
+### Review findings fixed
+
+- **No missing geometry on a cold cache.** A draw whose shader is new starts the compile and waits for it, within one budget
+  of 200 ms per frame shared by all its draws (given back at the flip); after that, misses are skipped until the next frame.
+  `RECOMP_MTL_COMPILE_WAIT=<ms>` sets the budget, `0` skips while compiling (the old behaviour). The start-up prewarm stays.
+- **Quit keeps a save.** Guest files opened for writing are counted (create/open for write +1, close -1); create, truncate,
+  set-information, write and the close of a writer stamp the activity time. Quit waits until 0.5 s were quiet, at most 5 s
+  (`[apple] quit: waited N ms ...` / `TIMEOUT ...`); a writer handle left open without writes (a profile kept open
+  read-write) does not hold it up. Test: `quit_wait` (a truncating create, then the wait; an idle open writer is quiet).
+- **Instancing** is back, on by default (`  [MTL] instancing on`; `RECOMP_VK_INSTANCE=0` off, `2` every other frame): a
+  vertex-program draw with every attribute fetched as stored is held; the next draw is added as an instance when no register
+  outside the ignored set changed and the batch is identical; constants are contiguous, 192 per instance. A draw that
+  samples its own render target is never held or appended.
+- **Cache writer:** pending records are under a lock; only the writer queue touches the file after start; quit does a
+  `dispatch_sync` on that queue.
+- **Staging overflow:** spare buffers are made at start and refilled on a background queue, never on the render thread; a
+  texture whose upload ran out of room keeps no hash and is uploaded again at its next use. See the staging rules below.
+- **Cache file:** `O_APPEND`, exclusive `flock` (a second process reads, never writes); tests for a cut file, a bad checksum,
+  an unknown record, another version and a foreign file (`mtl_cachefile`).
+- **Depth-stencil states:** the table doubles when half full (no 512 limit).
+- **Vertex program key:** recomputed when the start slot changes, not only on a new program generation.
+- **Lost features:** `NFSU2_FPS_COUNTER=1` now turns the counter's switch on once, so Cmd+Option+F turns it off again; the
+  `[hitch]` line shows program and pipeline time and the shader waits. Texture uploads and new-target clears always go into a
+  separate upload command buffer committed before the frame's (documented in `mtl_render.m`; uploads happen at a texture's
+  first use in a frame, so the picture is the same as uploading in place).
+
+### Changes on purpose / risks
+
+- **Staging.** Each frame stages vertices, indices, constants and texture data into a 32 MB arena. When it is full the frame
+  continues in a spare buffer (made ahead of time off the render thread). When no spare is ready, the frame's work so far is
+  committed, the CPU waits for the GPU, and the arena starts over: a hitch instead of a missing picture. Before a draw opens its
+  pass it reserves an upper bound of its staging, so this flush never happens in the middle of a draw (the draw would lose
+  memory it already uses). A held instanced draw reserves one constant set; an appended instance extends it in place only while
+  those constants are still the last thing staged, otherwise the held draw is released and the new one starts its own.
+  Counters: `[mtl] frame N: staging ring (32 MB) full: S spare buffers, F GPU flushes, D dropped` (first 20 frames that hit it)
+  and the totals in the `RECOMP_DRAW_STATS=1` line. "Dropped" is left only for a request larger than a spare buffer. Risk: a
+  flush is a stall on the render thread; a frame that needs it is slower, not wrong.
+- **Shader waits.** The wait for a new shader is a per-frame budget (200 ms total), not per draw, so N new shaders cannot stall a
+  frame for N x 200 ms. Risk: in a frame with many new shaders the later ones are skipped for that frame (counted as skipped in
+  `[hitch]` and the stats line), as before this change for every new shader.
+- **Quit.** A writer handle left open without writes no longer delays quit; a save that pauses more than 0.5 s between writes
+  with its handle open could be cut (not seen; the game writes its save in one go).
+- **Combiner state words** are stored in our own order; the record file went to version 3, so an older cache is rebuilt once.
+
+### Evidence (2026-12-14, M1 Pro, shared machine: no timing claims)
+
+Route: `scratch/nfsu-migrate/bin/route.sh` (scripted Quick Race, 95 s, throwaway HOME, so an empty shader cache), baselines
+`b2_r1`/`b2_r2` (old build), old binary `new2_nfsu2_recomp` for the logs.
+
+| Check | Result |
+|---|---|
+| Gate | `clean-room-gate.sh engine/xboxrecomp/src/nv2a_metal`: 0 hits, exit 0 |
+| Build, CTest | `tools/build_release.sh` clean; CTest 15/15, incl. `mtl_translate` (189 GPU checks), `mtl_cachefile` (62), `mtl_util`, `quit_wait` |
+| Smoke | `tools/smoke.sh` OK (75 s, last frame mean 17) |
+| Static frames | f00900, f01200 bit-identical to both baselines; f02100, f02400 bit-identical to `b2_r1` (the baselines differ there by 44-53 dB); f01200_fxaa max 1 LSB on a handful of bytes; f00300/f00600 show the intro movie at another frame (boot timing; the two baselines also differ there) |
+| Race frames | f02700 and later: same scene, the car stopped at another place (race clock 12.14 vs 10.81 s at f03600): the real-time pad script meets a different frame timing, because draws now wait for their shaders instead of being skipped. Picture checked by eye |
+| `RECOMP_SURF_LOG` | 13 surfaces, list identical to the old binary's |
+| Instancing (`RECOMP_DRAW_STATS=1`, in race) | new: 2507-2630 draws -> 1379-1498 calls, 1127-1132 instances appended per frame; old binary: 2576-2800 draws -> 1429-1650 calls, 1141-1150 appended |
+| Cold cache | 95 s route with an empty cache: 0 draws skipped, 71 shader waits, the longest frame wait 152 ms |
+| Cold vs warm dumps | first 600 frames at 1x, every frame: cold vs warm 432 differ, warm vs warm 408 differ, cold vs the second warm run 161: the boot movie's timing dominates, so no difference caused by the cache is visible |
+| Prewarm | warm run: `prewarm: 25 programs (13 libraries compiled), 52 pipelines` |
+| Second review round (staging, per-frame budget, quit, instancing condition) | CTest 15/15 (`quit_wait` with the idle open writer case), smoke OK, gate 0 hits. Two 95 s routes, empty cache, `RECOMP_DRAW_STATS=1`: 0 spare buffers, 0 GPU flushes, 0 dropped, no "staging ring full" line (the first round's run had one "full" line near frame 1375); 0 draws skipped; worst shader wait in a frame 100 ms (first run) and 1 ms (second); per frame in race 2478-2532 draws -> 1307-1363 calls, 1169-1170 instances appended. f01200 bit-identical to both baselines in both runs, f01200_fxaa 2 bytes off by 1. f00900 shows the intro movie in both runs (the baselines are on the fade after it) and the later menu frames are one menu step behind the baselines: the frame count meets the real-time movie and pad script at another point. Not explained; the pictures checked by eye are correct |
+
+Not proven: the FPS counter toggle on screen (no key press in the scripted run), a save written at the moment of Exit Game in
+the real game (only the unit test and a quit with no open writer), instancing's picture against non-instanced in a moving frame
+(frames move between runs), the 16:10 crop and the counter on the drawable, the polygon offset (not on the route), and any
+timing claim. Intermediate commits of this rewrite do not build on their own (the renderer commit completes them).
+
+## Game clock: Xbox step lock (2026-12-15)
+
+**Cause.** The main loop `sub_0004DF80` measures each iteration's wall time and passes it to `sub_001410D0(dt)`, which
+makes the game step (`t = dt x 1.0167 + carry`, clamped to 1/60-3/60 s, whole 1/3600 s ticks at `[0x2CA428]`, the
+rounding carry at `[0x2CA430]`). So the physics step followed the Mac: 60-180 ticks in one race, different from run to
+run and with every hitch, and 61 instead of the Xbox's 121-123 ticks at 60 fps. On the Xbox the title flips every 2
+NTSC vblanks in a race, so its steps were 122 ticks on average (121/122/123 by the carry), 29.97 a second.
+
+**Fix** (`engine/src/nfsu1_steplock.c`, `nfsu1_logic.c` `nfsu1_lock_*`, hooks in `nfsu1_hooks.c`):
+- Default (the original game): every step gets the Xbox's frame time, the title's own flip interval in NTSC vblanks
+  (`2 x 1001/60000` s in a race, `1001/60000` in the front end), and the title's arithmetic makes the ticks. Flips are
+  paced to the vblanks the steps owe: on time the title's interval (2 in a race), late ones 1 vblank until caught up,
+  more than 4 steps behind given up (a pause, never a burst). The rounding remainders `[0x2CA430]`, `[0x2CA42C]` are
+  zeroed before a race's first step so every race starts in the same phase.
+- Tweak **60 fps** (`NFSU2_FPS60=1`, off, "changes game"): a constant `dt` of 0.01672076 s (float `0x3C88F9FC`) every
+  step, flipped every vblank. `dt x 1.0167` is 68/4000 s, so the carry stays 0 and every step is 61 ticks (1.0167 x
+  wall). Physics differ by about 1-3 % from the Xbox's 122-tick steps. From the NFSU1 60 Hz study.
+- Step clock: in a race, on the step thread, the 11 counter reads that feed game state (an effect-element seed, frame
+  deltas and timer stamps) read a counter driven by the steps; every other read (profiling, streaming, the loop's own
+  frame time, the replay wait, other threads, menus) keeps the real counter. Reader list: `docs/research/step-lock-30.md`
+  section 9. Without it the shared random state drifted in 2 of 4 full races (an extra draw when an effect element
+  outlived its wall-clock seed), though no car changed.
+- Settings: no Frame Rate row; `fps` / `NFSU2_FPS_CAP` lines are dropped on update (`installer/install_steps.sh`), so an
+  old 60 does not turn the tweak on. Test switches: `NFSU1_STEP_LOCK=0` (the old wall-clock step), `NFSU1_STEP_CLOCK=0`;
+  proof tools `NFSU1_SEED`, `NFSU1_STEP_LOG`, `NFSU1_PAD_STEPS`, `NFSU1_PROBE`, `NFSU1_STALL`, `NFSU1_FLIP_STATS`, all off.
+
+**Evidence** (M1 Pro, shared machine; Quick Race Olympic Square, 4 racers; `NFSU1_SEED=1234ABCD`; a 240 s run with a
+step-indexed pad script from the green light; logs compared word by word for every racer's position and velocity,
+the player's angular velocity and orientation, the race clock, the step and the random state):
+
+| Runs | Mode | Host | Green steps compared | Result |
+|---|---|---|---|---|
+| A1 vs A2 | default (30) | - | 5365 | identical (all 8 racers, random state) |
+| B1 vs B2 | 60 fps tweak | - | 10362 | identical |
+| A1 vs S1, S2, S3 | default | stalls of 250 ms at step 1500, 150 ms at 400, 300 ms at 3000 | 5361, 5297, 5355 | identical |
+| A1 vs F30 | default vs the study's build without the step clock | - | 5362 | identical |
+
+Flip pacing (`NFSU1_FLIP_STATS=1`, every race window of 600 Presents): default 600 of 600 two vblanks apart, wall ms
+p50 33.3-33.5, p95 34.0-34.1, max 34.5-34.9; 60 fps tweak 600 of 600 one vblank apart, p50 16.7, p95 17.2-17.6, max
+18.4. Speed (A1): 4900 race steps in 163.4 s of wall time, 29.99 a second (on a 60.00 Hz display the simulation runs at
+1.0167 x wall, the Xbox 1.0157); 60 fps tweak (B1): 4900 steps in 81.7 s, 60.0 a second, 61 ticks each (1.0167 x). Earlier study runs (`docs/research/step-lock-30.md` 4): a 300 ms host sleep changes
+nothing; the S30/S60 split once seen was the proof tool's own pad timing (fixed: the script now writes
+`XInputGetState`'s result on the game's thread). `ctest` 15/15, `tools/smoke.sh` OK, `tools/publish_check.sh` PASS.
+
+**Not done / risks.**
+- Display side at 30 fps on a 120 Hz ProMotion panel (`RECOMP_FPS_LOG=1`): about 0.9 % of shown frames were a
+  panel refresh early or late (51-57 of ~6000 shown 14-25 ms instead of 33.3; max 41.7 ms outside hitches) and the
+  present phase lock stayed 4.6-6.4 ms off, where at 60 fps it locks to 0.01 ms. The game's flips are exact; the
+  presenter (`nv2a_post_pace_shown`, `presentDrawable:afterMinimumDuration:`) needs a 30 fps rule. Not fixed here.
+- Loading screens and the race intro now flip at the title's own interval (2), as on the Xbox; before they were forced
+  to 1. Menus stay at 1 vblank.
+- The readers of the stamps at +0x294, +0x238, +0x7C were not found (section 9); not seen to matter in any run.
+- Career, replays and split screen were not run with the lock.
+
+## Own Mac host (2026-12-15)
+
+The Mac host that came from nfsu2-ios (`apple_main.c`, `apple_perf.m`, and `apple_qos.c` in the platform library; no license
+upstream) was removed unread (`19ef9f4`) and written again as this project's own MIT code. The writer worked clean room: only
+the fact sheet's "Mac host" section (boot order, threads and QoS, game files check, window, full screen and menu, overlay
+hooks, event loop, quit, env switches, log lines) and the declarations of the rest of this tree; never the removed files, the
+git history before the removal, the other repositories or the upstream copies. The dead NFSU2 mobile file `apple_game_state.*`
+was deleted, not rewritten. `apple_window.m`, `apple_menu.m`, `apple_player.c` and `paths_ini.c` were already ours.
+
+| File | What |
+|---|---|
+| `engine/src/apple/mac_main.c` | `main()`: boot order, game thread (16 MB stack, "game", user-interactive -1), event loop, full screen, Metal layer, the one quit |
+| `engine/src/apple/mac_perf.m` | `RECOMP_FPS_LOG=1` `[perf]` lines (threads, thermal, APU, audio, frames) and `RECOMP_FRAME_CSV` |
+| `engine/src/apple/host_calc.c/.h` | pure parts: env values, percentiles, stutters, busiest threads (test `host_calc`) |
+| `engine/xboxrecomp/src/platform/darwin_qos.c/.h` | Win32 priority -> Darwin QoS class (test `darwin_qos`) |
+
+Changes on purpose (against the fact sheet's description of the old host):
+
+- **Layer made at boot.** The Metal view and its layer are made on the main thread right after the window, before the game
+  thread starts; the renderer's `nv2a_mtl_host_layer()` only returns it. The old host made it on the renderer's first call with
+  a synchronous dispatch to the main thread (a stall on the render thread at the first frame).
+- **Quit** (`host_quit`): `[apple] quit (<reason>)`, `settings.ini` written once more, `xa2_pause(1)`, wait for the game's file
+  writes (`xbox_file_wait_quiet(500, 5000)`, `[apple] quit: waited N ms ...` / `TIMEOUT ...`), `nv2a_mtl_wait_gpu(500)` (GPU and
+  shader cache file), the frame CSV drained, `_exit(0)`. Cmd+Q and the close button arrive as `SDL_QUIT` (`window closed`).
+- **Windowed again** goes back to the `NFSU2_WINDOW` size (1280x720 when unset) and resets the window level and shadow that
+  the full-panel window set (it floated above other apps otherwise).
+- **QoS:** priorities between LOWEST (-2) and IDLE (-15), which the table did not name, map to utility. `RECOMP_QOS=0` only
+  when exactly `0`.
+- **Frame times** (new, for `tools/bench.sh`): with `RECOMP_FPS_LOG=1` the perf thread prints every 10 s
+  `[perf] frames: N flips in S s (F fps), frame ms p50 A p95 B p99 C max D, stutters K (> L ms)`; a stutter is an interval over
+  twice the target (the step lock's 33.4 ms, 16.7 ms with the 60 fps tweak; with the lock off 16.7 ms, 33.3 ms with `NFSU2_FPS_CAP=30`, a lower `NFSU2_FPS_LIMIT` wins). `RECOMP_FRAME_CSV=<path>` writes
+  `flip,host_us,interval_us` per flip (host time: `CLOCK_UPTIME_RAW` microseconds). The time is taken in the renderer's overlay
+  hook (once per presented frame, after the drawable was acquired; the renderer offers no presented time to the host); the
+  render thread only stores the stamp in a ring, the perf thread writes and counts every 250 ms. Off: the hook is the overlay's
+  own function, no cost. Frames written as dumps (`RECOMP_GL_DUMP`) count as stutters here (the renderer's `[ftime]` skips them).
+
+### Evidence (2026-12-15, M1 Pro, shared machine: no timing claims)
+
+| Check | Result |
+|---|---|
+| Build, CTest | `tools/build_release.sh` OK; CTest 17/17 (new: `host_calc`, `darwin_qos`) |
+| Smoke | `tools/smoke.sh` OK (75 s, 7 frames, last mean 17), exit by the smoke timer through the quit path |
+| Static frames | route (`scratch/nfsu-migrate/bin/route.sh`, 95 s): f01200 pixel data bit-identical to `b2_r1` and `b2_r2` (the BMP header's image-size field differs: the renderer's dump writer fills it now); f01200_fxaa 2 bytes off by 1, as in the renderer's evidence |
+| `[perf]` | `RECOMP_FPS_LOG=1` route: CPU, APU, pacing, audio, ring and frames lines every 10 s; in race e.g. `596 flips in 10.0 s (59.6 fps), frame ms p50 16.69 p95 16.99 p99 17.20 max 79.69, stutters 2 (> 33.3 ms)` (the 2 are the dump frames); the game thread and guest threads at p47 (user-interactive) |
+| CSV | `RECOMP_FRAME_CSV`: 4,955 lines for 95 s, header and intervals as above |
+| Exit Game | overlay script (open, rows down to the bar, Exit Game, confirm): `[apple] quit (Exit Game)`, `waited 0 ms`, exit 0 |
+| Cmd+Q | System Events keystroke: `[apple] window closed`, `[apple] quit (window closed)`, exit 0 |
+| Full screen | overlay Display row Window / Full Screen twice: `full screen off`, `window over the whole panel`, `full screen on` |
+| Cmd+Option+F | `[fps] counter on` |
+| Crash reports | none in `~/Library/Logs/DiagnosticReports` (real and throwaway HOMEs) for these runs |
+| Gate | `clean-room-gate.sh engine/src/apple`: 0 hits. On `engine/xboxrecomp/src/platform` the gate (its list updated during this work) reports 92 hits, all in `win32_compat.c` code older than this rewrite (xboxrecomp's Win32 shim; only the QoS include line is new); the new `darwin_qos.c/.h` alone: 0 hits |
+
+Not proven: F11 (a synthetic F11 did not reach the game; macOS may take it for Show Desktop; the same function is proven
+through the overlay), the window level after leaving full screen (logged, not looked at), the virtual pad hotplug test, the error box without game files, headless mode, a save written at the
+moment of quit, and any timing claim.

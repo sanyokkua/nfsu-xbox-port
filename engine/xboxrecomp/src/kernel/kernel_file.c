@@ -16,6 +16,7 @@
 
 #define _GNU_SOURCE   /* FNM_CASEFOLD */
 #include "kernel.h"
+#include "kernel_file_activity.h"
 #include <string.h>
 #include <stdio.h>
 
@@ -27,6 +28,7 @@
 #include <sys/statvfs.h>
 #include <dirent.h>
 #include <fnmatch.h>
+#include <time.h>
 #endif
 
 /* Get the ANSI path from OBJECT_ATTRIBUTES (platform-independent). */
@@ -862,6 +864,9 @@ NTSTATUS __stdcall xbox_NtCreateFile(
     if (CreateOptions & 0x00001000)              /* FILE_DELETE_ON_CLOSE */
         w32_handle_delete_on_close(*FileHandle, 1);
     InterlockedIncrement(&xbox_open_files);
+    /* A writer: the open flags allow writing (write access, or a create/truncate disposition). */
+    xbox_file_note_open(*FileHandle, !(CreateOptions & XBOX_FILE_DIRECTORY_FILE) &&
+                        (posix_open_flags(DesiredAccess, CreateDisposition) & O_ACCMODE) != O_RDONLY);
     if (IoStatusBlock) {
         IoStatusBlock->Status = STATUS_SUCCESS;
         IoStatusBlock->Information = (CreateDisposition == XBOX_FILE_CREATE) ? 2 : 1;
@@ -956,6 +961,7 @@ NTSTATUS __stdcall xbox_NtWriteFile(
         return STATUS_UNSUCCESSFUL;
     }
 
+    xbox_file_note_activity();
     IoStatusBlock->Status = STATUS_SUCCESS;
     IoStatusBlock->Information = (ULONG_PTR)n;
     if (Event) SetEvent(Event);
@@ -969,6 +975,7 @@ NTSTATUS __stdcall xbox_NtClose(HANDLE Handle)
     XBOX_TRACE(XBOX_LOG_FILE, "NtClose(handle=%p)", Handle);
     if (Handle && Handle != INVALID_HANDLE_VALUE) {
         xbox_dir_forget(Handle);
+        xbox_file_note_close(Handle);
         CloseHandle(Handle);
         return STATUS_SUCCESS;
     }
@@ -1068,6 +1075,8 @@ NTSTATUS __stdcall xbox_NtSetInformationFile(
     int fd = w32_handle_fd(FileHandle);
     if (fd < 0)
         return STATUS_INVALID_HANDLE;
+
+    xbox_file_note_activity();   /* any set-information call: a save in progress */
 
     switch (FileInformationClass) {
         case XboxFilePositionInformation: {

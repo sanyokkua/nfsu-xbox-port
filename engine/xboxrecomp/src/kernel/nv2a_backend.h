@@ -177,8 +177,6 @@ typedef struct {
  * back end gets it and may change it. attrs is rb->attrs, writable; an
  * attribute moved from attr_direct to attrs[] must have its bit cleared. */
 extern void (*nv2a_raw_batch_hook)(Nv2aRawBatch *rb, float *attrs);
-/* Inside the hook: the batch's screen x range in real pixels (0: none). */
-int nv2a_pb_batch_screen_box(float *box, uint32_t *flips);
 
 /* Register (or, with NULL, remove) the back end. Call before the title starts
  * submitting work; the executor must also be enabled (RECOMP_PB_EXEC). */
@@ -188,22 +186,6 @@ void nv2a_backend_register(const Nv2aBackend *backend);
  * Handles every format the executor can sample (swizzled, linear, DXT).
  * Returns 0 if the format is not supported. */
 int nv2a_backend_decode_texture(const Nv2aTexture *tex, uint32_t *argb_out);
-
-/* Texture replacement (title hook; Metal back end). Called when a swizzled
- * or DXT 2D texture is uploaded. `hash` is a 64-bit FNV-1a of all its guest
- * bytes (palette included), `argb` its decoded w x h pixels (A8R8G8B8).
- * Return w*k x h*k A8R8G8B8 pixels (k >= 1, set *k) to draw instead, or
- * NULL to keep the original. The pixels must stay valid until the next
- * call. Bump nv2a_tex_replace_gen to have every texture asked again (e.g.
- * when the pad family changes). */
-typedef struct {
-    uint32_t color, w, h, bytes;
-    uint32_t flat;              /* first used by a draw with the depth test off (2D) */
-    uint64_t hash;
-    const uint32_t *argb;
-} Nv2aTexInfo;
-extern const uint32_t *(*nv2a_tex_replace_hook)(const Nv2aTexInfo *ti, uint32_t *k);
-extern volatile uint32_t nv2a_tex_replace_gen;
 
 /* Where BACK_END_WRITE_SEMAPHORE_RELEASE (0x1D70) values land: the guest VA
  * of the semaphore the title reads GPU progress from (for XDK D3D, the

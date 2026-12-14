@@ -1000,7 +1000,7 @@ void xbox_guest_pin(int interrupt)
 
 static void host_priority_apply(w32_object *o);
 #if defined(__APPLE__)
-void xbox_apple_thread_qos(int priority);
+#include "darwin_qos.h"
 #endif
 
 static void *thread_trampoline(void *arg)
@@ -1017,7 +1017,7 @@ static void *thread_trampoline(void *arg)
     }
     host_priority_apply(o);              /* a priority set before it ran */
 #if defined(__APPLE__)
-    xbox_apple_thread_qos(o->priority);  /* apple_qos.c */
+    xbox_apple_thread_qos(o->priority);  /* darwin_qos.c */
 #endif
 
     /* CREATE_SUSPENDED gate */

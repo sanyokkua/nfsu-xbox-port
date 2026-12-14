@@ -10,7 +10,7 @@
 /* NFS Underground > Settings... (Cmd+,) in the menu bar SDL made. */
 void apple_menu_install(SDL_Window *win);
 
-/* apple_main.c: full screen on/off (its borderless full-panel window). */
+/* mac_main.c: full screen on/off (its borderless full-panel window). */
 void apple_set_fullscreen(int on);
 int apple_is_fullscreen(void);
 

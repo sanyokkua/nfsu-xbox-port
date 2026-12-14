@@ -3,7 +3,7 @@ cmake_minimum_required(VERSION 3.20)
 # ============================================================================
 # Need for Speed: Underground 2 (Xbox, NTSC-U) - Static Recompilation
 #
-# Hosts: Windows (MSVC, D3D11), Linux (GCC, SDL2 + OpenGL) and macOS (Metal).
+# Host: macOS (Metal).
 # ============================================================================
 
 project(nfsu2_recomp C)
@@ -29,17 +29,16 @@ if(NOT EXISTS "${NFSU2_GEN_DIR}/recomp_funcs.h")
                         "with --gen-dir, or pass -DNFSU2_GEN_DIR=<dir>.")
 endif()
 
-# The Vulkan renderer (xboxrecomp nv2a_vk) instead of OpenGL.
-option(NFSU2_VULKAN "Render with Vulkan instead of OpenGL" OFF)
-set(XBOXRECOMP_VULKAN ${NFSU2_VULKAN} CACHE BOOL "" FORCE)
-# Apple: the native Metal renderer (nv2a_metal, from nfsu2-ios), the default at
-# run time; with NFSU2_VULKAN too, NFSU2_RENDERER=vulkan picks MoltenVK.
+# Apple: the native Metal renderer (nv2a_metal, written for this port).
 if(APPLE)
     option(NFSU2_METAL "Build the Metal renderer" ON)
 else()
     set(NFSU2_METAL OFF)
 endif()
 set(XBOXRECOMP_METAL ${NFSU2_METAL} CACHE BOOL "" FORCE)
+if(NOT NFSU2_METAL)
+    message(FATAL_ERROR "The Metal renderer is the only one: build on macOS with -DNFSU2_METAL=ON.")
+endif()
 
 # macOS: the pads and the keyboard go through the porting kit's input map (overlay/), not through xinput_device.c's SDL code.
 if(APPLE AND NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")
@@ -50,9 +49,12 @@ add_subdirectory(${XBOXRECOMP_DIR} ${CMAKE_BINARY_DIR}/xboxrecomp)
 file(GLOB RECOMP_GEN_SOURCES CONFIGURE_DEPENDS "${NFSU2_GEN_DIR}/*.c")
 
 set(GAME_SOURCES
-    src/main.c
-    src/nfsu1_extras.c
-    src/recomp_manual.c
+    src/nfsu1_main.c
+    src/nfsu1_host.c
+    src/nfsu1_logic.c
+    src/nfsu1_options_game.c
+    src/nfsu1_hooks.c
+    src/nfsu1_steplock.c
 )
 
 if(WIN32)
@@ -64,18 +66,18 @@ endif()
 target_link_libraries(${PROJECT_NAME} PRIVATE xboxrecomp)
 
 # AppKit owns the main thread: window and events there, the title on its own
-# thread (src/apple/apple_main.c).
+# thread (src/apple/mac_main.c, our own Mac host).
 if(APPLE)
     enable_language(OBJC)
     enable_language(CXX)
     enable_language(OBJCXX)
-    target_sources(${PROJECT_NAME} PRIVATE src/apple/apple_main.c src/apple/apple_game_state.c src/apple/apple_perf.m
+    target_sources(${PROJECT_NAME} PRIVATE src/apple/mac_main.c src/apple/mac_perf.m src/apple/host_calc.c
                                            src/overlay/nfsu1_pad.cpp src/apple/apple_window.m
                                            src/apple/apple_menu.m src/apple/apple_player.c src/apple/paths_ini.c)
-    set_source_files_properties(src/apple/apple_window.m src/apple/apple_menu.m
+    set_source_files_properties(src/apple/apple_window.m src/apple/apple_menu.m src/apple/mac_perf.m
                                 PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
-    set_source_files_properties(src/apple/apple_perf.m PROPERTIES COMPILE_OPTIONS "-fobjc-arc"
-                                INCLUDE_DIRECTORIES "${XBOXRECOMP_DIR}/src/apu")
+    set_source_files_properties(src/apple/mac_main.c src/apple/mac_perf.m
+                                PROPERTIES INCLUDE_DIRECTORIES "${XBOXRECOMP_DIR}/src/apu;${XBOXRECOMP_DIR}/src")
     target_link_libraries(${PROJECT_NAME} PRIVATE "-framework Foundation" "-framework CoreGraphics"
                           "-framework CoreText" "-framework AppKit")
 
@@ -122,27 +124,17 @@ if(APPLE)
     find_package(SDL2 REQUIRED)
     target_link_libraries(nfsu1_key_test PRIVATE SDL2::SDL2)
     add_test(NAME nfsu1_key COMMAND nfsu1_key_test)
+    # The game files' own logic: save scan, timer watchdog, HUD rule, and the options rows' file and steps.
+    add_executable(nfsu1_logic_test tests/nfsu1_logic_test.c src/nfsu1_logic.c)
+    target_include_directories(nfsu1_logic_test PRIVATE src)
+    target_link_libraries(nfsu1_logic_test PRIVATE m)
+    add_test(NAME nfsu1_logic COMMAND nfsu1_logic_test)
+    add_executable(nfsu1_options_test tests/nfsu1_options_test.c)
+    target_include_directories(nfsu1_options_test PRIVATE src)
+    target_link_libraries(nfsu1_options_test PRIVATE m)
+    add_test(NAME nfsu1_options COMMAND nfsu1_options_test)
 endif()
 
-# Movies: VP6 decoded by FFmpeg instead of the lifted On2 decoder
-# (src/movie_vp6.c). NFSU2_FFMPEG_DIR is an install of the minimal LGPL
-# build from tools/build_ffmpeg_vp6.sh (libavcodec with only the vp6
-# decoder); without it the lifted decoder plays the movies.
-set(NFSU2_FFMPEG_DIR "" CACHE PATH "FFmpeg (vp6 decoder) install prefix")
-if(NFSU2_FFMPEG_DIR)
-    if(NOT EXISTS "${NFSU2_FFMPEG_DIR}/lib/libavcodec.a")
-        message(FATAL_ERROR "no libavcodec.a in ${NFSU2_FFMPEG_DIR}/lib (tools/build_ffmpeg_vp6.sh)")
-    endif()
-    target_sources(${PROJECT_NAME} PRIVATE src/movie_vp6.c)
-    target_compile_definitions(${PROJECT_NAME} PRIVATE NFSU2_NATIVE_VP6=1)
-    target_include_directories(${PROJECT_NAME} PRIVATE "${NFSU2_FFMPEG_DIR}/include")
-    target_link_libraries(${PROJECT_NAME} PRIVATE
-        "${NFSU2_FFMPEG_DIR}/lib/libavcodec.a" "${NFSU2_FFMPEG_DIR}/lib/libavutil.a")
-endif()
-
-if(NFSU2_VULKAN)
-    target_compile_definitions(${PROJECT_NAME} PRIVATE NFSU2_VULKAN=1)
-endif()
 if(NFSU2_METAL)
     target_compile_definitions(${PROJECT_NAME} PRIVATE NFSU2_METAL=1)
 endif()
@@ -181,7 +173,7 @@ else()
     set(NFSU2_GEN_FLAGS "${NFSU2_GEN_OPT};-w;-fno-strict-aliasing;-fwrapv;-ffp-contract=off")
     if(NFSU2_LTO)
         list(APPEND NFSU2_GEN_FLAGS "-flto=auto")
-        set_property(SOURCE src/recomp_manual.c APPEND PROPERTY
+        set_property(SOURCE src/nfsu1_hooks.c APPEND PROPERTY
             COMPILE_OPTIONS "-flto=auto;-fno-strict-aliasing;-fwrapv;-ffp-contract=off")
         target_link_options(${PROJECT_NAME} PRIVATE
             "-flto=${NFSU2_LTO_JOBS}" "-flto-partition=balanced" ${NFSU2_GEN_OPT})
@@ -199,6 +191,31 @@ if(APPLE)
     target_link_libraries(test_kernel_path PRIVATE platform)
     add_executable(test_paths_ini tests/test_paths_ini.c src/apple/paths_ini.c)
     target_include_directories(test_paths_ini PRIVATE src)
+    add_executable(test_vblank_sched tests/test_vblank_sched.c)
+    target_include_directories(test_vblank_sched PRIVATE ${XBOXRECOMP_DIR}/src)
+    add_executable(test_quit_wait tests/test_quit_wait.c ${XBOXRECOMP_DIR}/src/kernel/kernel_file_activity.c)
+    target_include_directories(test_quit_wait PRIVATE ${XBOXRECOMP_DIR}/src/kernel)
+    add_test(NAME quit_wait COMMAND test_quit_wait)
+    # The Mac host's pure parts and the thread QoS map.
+    add_executable(test_host_calc tests/test_host_calc.c src/apple/host_calc.c)
+    target_include_directories(test_host_calc PRIVATE src)
+    add_test(NAME host_calc COMMAND test_host_calc)
+    add_executable(test_darwin_qos tests/test_darwin_qos.c)
+    target_link_libraries(test_darwin_qos PRIVATE platform)
+    add_test(NAME darwin_qos COMMAND test_darwin_qos)
+    add_test(NAME vblank_sched COMMAND test_vblank_sched)
     add_test(NAME kernel_path COMMAND test_kernel_path)
     add_test(NAME paths_ini COMMAND test_paths_ini)
+    # The NV2A -> MSL translator, run on the GPU (skips itself without a Metal device).
+    add_executable(test_mtl_translate tests/test_mtl_translate.m ${XBOXRECOMP_DIR}/src/nv2a_metal/mtl_translate.c)
+    target_include_directories(test_mtl_translate PRIVATE ${XBOXRECOMP_DIR}/src)
+    set_source_files_properties(tests/test_mtl_translate.m PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+    target_link_libraries(test_mtl_translate PRIVATE "-framework Metal" "-framework Foundation")
+    add_test(NAME mtl_translate COMMAND test_mtl_translate)
+    add_executable(test_mtl_cachefile tests/test_mtl_cachefile.c ${XBOXRECOMP_DIR}/src/nv2a_metal/mtl_cachefile.c)
+    target_include_directories(test_mtl_cachefile PRIVATE ${XBOXRECOMP_DIR}/src)
+    add_test(NAME mtl_cachefile COMMAND test_mtl_cachefile)
+    add_executable(test_mtl_util tests/test_mtl_util.c ${XBOXRECOMP_DIR}/src/nv2a_metal/mtl_util.c)
+    target_include_directories(test_mtl_util PRIVATE ${XBOXRECOMP_DIR}/src)
+    add_test(NAME mtl_util COMMAND test_mtl_util)
 endif()

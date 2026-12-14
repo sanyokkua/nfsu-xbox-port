@@ -1,5 +1,39 @@
 # Changelog
 
+## Unreleased
+
+- Game speed: races now run exactly like the Xbox, at any Mac speed. Every game step gets the Xbox's frame time (two
+  NTSC vblanks, 1001/30000 s) and the picture changes every two display refreshes, so the step sequence, the game's
+  speed against the clock and the race timer match a console that never misses a frame. Before, each step took the
+  Mac's measured frame time, so the physics changed with the frame rate and with every hitch. A late frame is caught up
+  with whole steps; a stall of more than four steps pauses the game instead of speeding up afterwards. With a fixed
+  seed, two races are bit-identical in every car, also with the Mac stalling (`docs/PORTING.md`, "Game clock").
+- Game speed: the game's clock reads during a race follow the steps too, so wall time cannot change a race through
+  effect seeds or timers.
+- Settings: the Frame Rate row is gone (races always run at the Xbox's 30 fps). New Tweak **60 fps** (off): races at 60 fps
+  with a constant shorter step (61/3600 s); this changes the game (cars handle about 1-3 % differently), experimental.
+  An old `fps=60` / `NFSU2_FPS_CAP=60` line in `settings.ini` is dropped on update: the old 60 was not the original game.
+
+- Mac host: the app's main loop, window, quit and performance report are now this project's own code. Quitting saves the
+  settings, stops the sound, waits for a save in progress and for the GPU, as before. With `RECOMP_FPS_LOG=1` a new
+  `[perf] frames:` line gives frame-time percentiles and stutters every 10 s; `RECOMP_FRAME_CSV=<path>` writes every frame's time.
+- Going back from full screen to a window no longer leaves the window floating above other apps.
+- Graphics: the Metal renderer, its shader translator and the picture effects are now this project's own code, written from
+  behaviour descriptions. The picture should look the same.
+- Graphics: on the first start (no shader cache yet) draws now wait for their new shaders instead of being left out, within a
+  budget of 200 ms per frame, so nothing goes missing while shaders are built. `RECOMP_MTL_COMPILE_WAIT=<ms>` changes the
+  budget; `0` brings back skipping.
+- Graphics: when the per-frame staging memory and its spare buffers are full, the renderer now waits for the GPU and continues
+  instead of leaving work out (a short hitch instead of a missing picture).
+- Graphics: repeated draws that differ only in their constants are batched again (instancing, `RECOMP_VK_INSTANCE=0` turns it off).
+- Quitting waits until the game has finished writing its files (a save in progress), at most 5 s.
+- Performance overlay: with `NFSU2_FPS_COUNTER=1` the counter can again be turned off with Cmd+Option+F.
+- Shader cache file: new format (`NFSU1MTL` version 3), opened for appending and locked against a second copy of the game; a
+  damaged end is cut off. The first start after the update builds the shaders again.
+- Credits: none of NFSU2Deadware's code is left (its Metal patches were replaced by our own renderer and effects), so its license
+  file and credit row are removed; the README still thanks LeoDeadware for starting the Mac work and for the idea of building the
+  game on the player's Mac. The old patch folder `docs/upstream-patches/` is gone; `docs/PORTING.md` tells how `engine/` was made.
+
 ## 0.1.4 (2026-11-28)
 
 - Settings menu: removed the Motion Blur setting. It had no effect in this game.

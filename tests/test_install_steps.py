@@ -11,7 +11,7 @@ import tempfile
 import unittest
 
 SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "installer", "install_steps.sh")
-OLD_KEYS = ["fullscreen", "screen", "fps", "gamma", "effects", "volume", "keyboard", "fps_counter"]
+OLD_KEYS = ["fullscreen", "screen", "gamma", "effects", "volume", "keyboard", "fps_counter"]
 
 
 def bash(code, env):
@@ -79,11 +79,18 @@ class MigrateSettings(Base):
         ini, _ = self.run_migration("gamma=old\npicture_gamma=new\n", ["gamma picture_gamma"])
         self.assertEqual(read(ini), "picture_gamma=new\n")
 
-    def test_the_real_table_renames_all_eight_keys_and_keeps_values(self):
+    def test_the_old_frame_rate_is_dropped_so_the_game_starts_at_30(self):
+        ini = os.path.join(self.t, "settings.ini")
+        write(ini, "fps=60\ngamma=modern\nNFSU2_FPS_CAP=60\n")
+        rc, out = bash('migrate_settings "%s"; migrate_settings "%s"' % (ini, ini), self.env)
+        self.assertEqual((rc, read(ini)), (0, "NFSU2_GAMMA=modern\n"))
+        self.assertEqual(len([l for l in out if l.startswith("LOG Settings: dropped")]), 2)
+
+    def test_the_real_table_renames_all_seven_keys_and_keeps_values(self):
         ini = os.path.join(self.t, "settings.ini")
         write(ini, "".join("%s=v_%s\n" % (k, k) for k in OLD_KEYS) + "blur=1\n")
         rc, _ = bash('migrate_settings "%s"; migrate_settings "%s"' % (ini, ini), self.env)
-        want = ["NFSU2_FULLSCREEN", "NFSU2_SCREEN", "NFSU2_FPS_CAP", "NFSU2_GAMMA", "NFSU2_EFFECTS", "NFSU2_VOLUME",
+        want = ["NFSU2_FULLSCREEN", "NFSU2_SCREEN", "NFSU2_GAMMA", "NFSU2_EFFECTS", "NFSU2_VOLUME",
                 "NFSU2_KEYBOARD", "NFSU2_FPS_COUNTER"]
         text = "".join("%s=v_%s\n" % (n, k) for n, k in zip(want, OLD_KEYS)) + "blur=1\n"
         self.assertEqual((rc, read(ini)), (0, text))

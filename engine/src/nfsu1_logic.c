@@ -1,0 +1,166 @@
+/* Copyright (c) 2026 sanyokkua and contributors. MIT License (see LICENSES/MIT.txt).
+ *
+ * Decisions that need no runtime and no guest: the save scan, the timer watchdog's pass, the HUD edge rule, the
+ * step lock's pacing. The
+ * hooks and the host helpers call them; tests/nfsu1_logic_test.c calls them with fake memory. */
+#include "nfsu1_game.h"
+
+#include <dirent.h>
+#include <stdio.h>
+#include <string.h>
+#include <strings.h>
+#include <sys/stat.h>
+
+/* ---- save scan ------------------------------------------------------------------------------------------------ */
+
+/* <title dir>/<folder>/<stem>.nfs. Folders starting with '.' are skipped. A file counts when its name is at least
+ * 5 characters, ends in .nfs in any case, has a stem of at most 31 characters, and can be stat'ed. The newest
+ * modification time wins; on a tie the later one in directory order. */
+int nfsu1_scan_saves(const char *title_dir, char *stem, size_t cap)
+{
+    int count = 0;
+    time_t newest = 0;
+    DIR *top = opendir(title_dir);
+    struct dirent *f;
+
+    if (cap)
+        stem[0] = 0;
+    if (!top)
+        return 0;
+    while ((f = readdir(top))) {
+        char folder[1536];
+        DIR *fd;
+        struct dirent *g;
+        if (f->d_name[0] == '.')
+            continue;
+        snprintf(folder, sizeof folder, "%s/%s", title_dir, f->d_name);
+        if (!(fd = opendir(folder)))
+            continue;
+        while ((g = readdir(fd))) {
+            char path[2048];
+            struct stat st;
+            size_t len = strlen(g->d_name);
+            if (len < 5 || strcasecmp(g->d_name + len - 4, ".nfs") || len - 4 > 31)
+                continue;
+            snprintf(path, sizeof path, "%s/%s", folder, g->d_name);
+            if (stat(path, &st))
+                continue;
+            count++;
+            if (st.st_mtime >= newest && cap > len - 4) {
+                newest = st.st_mtime;
+                memcpy(stem, g->d_name, len - 4);
+                stem[len - 4] = 0;
+            }
+        }
+        closedir(fd);
+    }
+    closedir(top);
+    return count;
+}
+
+/* ---- timer watchdog ------------------------------------------------------------------------------------------- */
+/* The title's timeSetEvent service keeps 63 entries of 0x44 bytes: KTIMER +0, callback +0x28, active +0x30,
+ * id +0x32, due time +0x34 (100 ns units); the table's wake word is at +0x10C0. A firing the host lost stops the
+ * autosave delay and the music. An entry overdue by more than 2 s, not armed and not signalled, and seen so on two
+ * passes in a row with the same id, is fired by hand. */
+
+enum { LATE_100NS = 20000000, LOG_LIMIT = 32 };
+
+int nfsu1_watch_pass(const Nfsu1WatchEnv *env, uint32_t table, uint32_t seen[NFSU1_TIMER_ENTRIES], unsigned *logged)
+{
+    unsigned long long now = env->now(env->ctx);
+    int fired = 0;
+
+    for (int k = 0; k < NFSU1_TIMER_ENTRIES; k++) {
+        uint32_t va = table + (uint32_t)k * NFSU1_TIMER_SIZE;
+        uint32_t id = env->rd16(env->ctx, va + 0x32);
+        unsigned long long due = ((unsigned long long)env->rd32(env->ctx, va + 0x38) << 32) |
+                                 env->rd32(env->ctx, va + 0x34);
+        long long ms = 0;
+        int signaled = 0;
+
+        if (!env->rd8(env->ctx, va + 0x30) || due > now || now - due <= LATE_100NS ||
+            env->timer_state(env->ctx, va, &ms, &signaled) != 0 || signaled) {
+            seen[k] = 0;
+            continue;
+        }
+        if (seen[k] != id + 1) {
+            seen[k] = id + 1;
+            continue;
+        }
+        seen[k] = 0;
+        env->timer_fire(env->ctx, va);
+        env->wr32(env->ctx, table + 0x10C0, 1);
+        fired++;
+        if ((*logged)++ < LOG_LIMIT)
+            fprintf(stderr, "[timer] timeSetEvent timer %u (id %04X, callback %08X) lost its firing %llu ms ago; "
+                            "fired it\n", (unsigned)k, id, env->rd32(env->ctx, va + 0x28), (now - due) / 10000);
+    }
+    return fired;
+}
+
+/* ---- race HUD ------------------------------------------------------------------------------------------------- */
+
+/* An object whose horizontal centre is left of 280 or right of 360 (on the 640-wide 4:3 screen) moves outward by
+ * a sixth of the width, to the 16:9 edge; anything near the middle stays. */
+float nfsu1_hud_shift(float centre)
+{
+    if (centre < 280.0f)
+        return -(640.0f / 6.0f);
+    if (centre > 360.0f)
+        return 640.0f / 6.0f;
+    return 0.0f;
+}
+
+/* ---- step lock ------------------------------------------------------------------------------------------------ */
+
+/* The title computes a step from the frame time it measures (sub_001410D0). The lock hands it a fixed frame time
+ * instead, and paces the flips so that one step of N vblanks is shown for N vblanks on average: a flip that is due
+ * (or late) goes out at the next vblank, which catches up a late frame with shorter ones and keeps every step the
+ * same size. More than 4 steps behind (a load, a long stall) is given up instead: game time pauses there, as a
+ * paused game would, rather than running fast for seconds afterwards. */
+#define NFSU1_LOCK_MAX_STEPS_BEHIND 4
+
+int nfsu1_interval_vblanks(int field)
+{
+    return field == 2 ? 2 : field == 3 ? 4 : 1;
+}
+
+int nfsu1_interval_field(int vblanks)
+{
+    return vblanks >= 4 ? 3 : vblanks == 2 ? 2 : 1;
+}
+
+float nfsu1_lock_dt(int xbox_vblanks)
+{
+    return (float)(xbox_vblanks * 1001.0 / 60000.0);
+}
+
+void nfsu1_lock_reset(Nfsu1Lock *s)
+{
+    s->due = -1;
+    s->dropped = 0;
+    s->late = 0;
+}
+
+void nfsu1_lock_step(Nfsu1Lock *s, long long now, int vblanks)
+{
+    s->due = (s->due < 0 ? now : s->due) + vblanks;
+}
+
+int nfsu1_lock_flip(Nfsu1Lock *s, long long now, int title_vblanks)
+{
+    long long behind = now + 1 - s->due;       /* the earliest this flip can show is the next vblank */
+
+    if (behind > (long long)NFSU1_LOCK_MAX_STEPS_BEHIND * title_vblanks) {
+        s->dropped += behind;
+        s->due = now + 1;
+        return 1;
+    }
+    if (behind >= 0) {
+        if (title_vblanks > 1)
+            s->late++;
+        return 1;
+    }
+    return title_vblanks;
+}

@@ -27,11 +27,14 @@
 
 #ifndef _WIN32
 #include <unistd.h>
+#include <time.h>
 #endif
 #include "kernel.h"
+#include "kernel_file_activity.h"
 #include "xbox_memory_layout.h"
 #include "guest_vmem.h"
 #include "recomp_icall_feedback.h"
+#include "vblank_sched.h"
 #include <stdio.h>
 /* stdlib.h is load-bearing, not tidiness. Without it C89 implicit declaration
  * makes malloc return `int`, so bridge_spawn_thread truncated its heap pointer
@@ -1154,6 +1157,7 @@ static void bridge_NtClose(void)
             stream_note(h, 1);
             if (w32_handle_fd(h) >= 0)
                 InterlockedDecrement(&xbox_open_files);
+            xbox_file_note_close(h);     /* a writer's count, for the quit wait */
             CloseHandle(h);
         }
     }
@@ -2683,10 +2687,6 @@ static void bridge_HalReadSMCTrayState(void)
 /* The DPC D3D's ISR queued for the GPU interrupt, as seen during a vblank
  * raise (see kernel_vblank_tick). */
 static uint32_t g_vblank_dpc;
-/* Title hook run under the GIL right after the vblank DPC (optional). */
-/* A title's hook after its vblank DPC (NFSU2's 120 fps clock); a weak no-op
- * for the others (Mach-O links no undefined weak reference). */
-__attribute__((weak)) void xbox_after_vblank_dpc(void) {}
 static RECOMP_TLS int t_in_vblank_isr;
 
 static int kernel_run_dpc(uint32_t dpc_va, uint32_t arg1, uint32_t arg2)
@@ -2725,8 +2725,6 @@ static int kernel_run_dpc(uint32_t dpc_va, uint32_t arg1, uint32_t arg2)
     if (dpc_va == g_vblank_dpc)
         xbox_Nv2aVblankRelease();
     fn();
-    if (dpc_va == g_vblank_dpc && xbox_after_vblank_dpc)
-        xbox_after_vblank_dpc();
     t_gil_nopreempt--;
     xbox_gil_leave();
     return 1;
@@ -2952,7 +2950,7 @@ static int kernel_raise_interrupt(uint32_t vector)
 
 /* Vblank schedule.
  *
- * The tick is 59.94 Hz on a microsecond clock, drift-free (next += period),
+ * The tick runs on a microsecond clock (period: vblank_period_us), drift-free (next += period),
  * and the timer thread sleeps only until it is due (kernel_vblank_wait_ms).
  * It used to be "now + 16 ms" checked on a 10 ms wait: late and drifting,
  * ~46 Hz in a Linux race, and NFSU2 flips every second vblank -- so races
@@ -2961,29 +2959,14 @@ static int kernel_raise_interrupt(uint32_t vector)
  * Late frames need nothing more: NFSU2's D3D flips a frame that missed its
  * vblank as soon as it is queued (sub_002F2080, the immediate-when-late
  * flag), so frame times are not quantised to whole vblanks. */
-#define VBLANK_PERIOD_60_US 16683                 /* 59.94 Hz */
-/* RECOMP_VBLANK_HZ=120: a 119.88 Hz vblank (Mac 120 fps option; the title's
- * flip intervals are doubled where its pacing must stay, recomp_manual.c). */
+/* The emulated vblank period in microseconds, decided once (rules in vblank_sched.h). Environment:
+ * NFSU2_PRESENT=free, RECOMP_VBLANK_HZ=120, RECOMP_VBLANK_US. */
 static long long vblank_period_us(void)
 {
-    static long long p;
-    if (!p) {
-        const char *e = getenv("RECOMP_VBLANK_HZ");
-        p = e && atoi(e) == 120 ? VBLANK_PERIOD_60_US / 2 : VBLANK_PERIOD_60_US;
-        /* Presenting with display sync (NFSU2_PRESENT, default): the vblank
-         * runs at the display's 60.00 Hz and is phase-locked to it
-         * (xbox_vblank_nudge); a 59.94 Hz one repeats a frame on screen
-         * every 16.7 s. */
-        {
-            const char *m = getenv("NFSU2_PRESENT");
-            if (!m || strcmp(m, "free"))
-                p = p == VBLANK_PERIOD_60_US ? 16667 : 8333;
-        }
-        e = getenv("RECOMP_VBLANK_US");           /* display-pacing experiments */
-        if (e && atoi(e) >= 4000 && atoi(e) <= 40000)
-            p = atoi(e);
-    }
-    return p;
+    static long long period;
+    if (!period)
+        period = vblank_pick_period_us(getenv("NFSU2_PRESENT"), getenv("RECOMP_VBLANK_HZ"), getenv("RECOMP_VBLANK_US"));
+    return period;
 }
 #define VBLANK_PERIOD_US vblank_period_us()
 
@@ -2997,16 +2980,14 @@ static long long vb_now_us(void)
     return (long long)((double)c.QuadPart * 1e6 / (double)f.QuadPart);
 }
 
-static long long     s_vb_next_us;                /* when the next vblank is due */
-/* Display phase lock (nv2a_metal.m present pacing): moves the next vblank by
- * us (positive = later) so the game's frames land at a fixed phase of the
- * display's refresh; small steps, called once per presented frame. */
+static long long     s_vblank_due_us;                /* when the next vblank is due */
+/* Presenter hooks (nv2a_post.m): shift the next due vblank by us (positive = later). */
 void xbox_vblank_nudge(long long us)
 {
-    __atomic_fetch_add(&s_vb_next_us, us, __ATOMIC_RELAXED);
+    __atomic_fetch_add(&s_vblank_due_us, us, __ATOMIC_RELAXED);
 }
 long long xbox_vblank_period_us(void) { return VBLANK_PERIOD_US; }
-long long xbox_vblank_next_us(void) { return __atomic_load_n(&s_vb_next_us, __ATOMIC_RELAXED); }
+long long xbox_vblank_next_us(void) { return __atomic_load_n(&s_vblank_due_us, __ATOMIC_RELAXED); }
 static volatile LONG s_vb_count;                  /* vblanks delivered */
 
 /* Display vsync (RECOMP_VBLANK_VSYNC, Switch glue): the host's display
@@ -3034,37 +3015,48 @@ void xbox_vblank_report(double dt, char *buf, size_t n)
     last = c;
 }
 
-/* How long the timer thread may sleep before the next vblank is due.
- * A millisecond wait rounded up woke up to ~1.2 ms late (flip interval p99
- * 17.9 ms at 59.94 Hz: the Mac's 60 fps budget, owner 2026-11-07), so the
- * wait ends VB_FINE_US early and kernel_vblank_tick sleeps the rest to the
- * microsecond (POSIX; Windows keeps the millisecond wait). */
-#ifndef _WIN32
-#define VB_FINE_US 1500
-#endif
+/* RECOMP_VBLANK: the timer's vblanks are on unless it is "0". */
+static int vblank_enabled(void)
+{
+    static int enabled = -1;
+    if (enabled < 0)
+        enabled = getenv("RECOMP_VBLANK") && strcmp(getenv("RECOMP_VBLANK"), "0");
+    return enabled;
+}
+
+/* Timeout of the timer thread's wait (rules in vblank_sched.h). */
 static DWORD kernel_vblank_wait_ms(void)
 {
-    long long d = s_vb_next_us - vb_now_us();
-#ifdef VB_FINE_US
-    if (d <= VB_FINE_US)
-        return 0;
-    d = (d - VB_FINE_US + 999) / 1000;
+    long long due = __atomic_load_n(&s_vblank_due_us, __ATOMIC_RELAXED);
+#ifdef _WIN32
+    return (DWORD)vblank_wait_ms(due, vb_now_us(), 0);
 #else
-    if (d <= 0)
-        return 1;
-    d = (d + 999) / 1000;
+    return (DWORD)vblank_wait_ms(due, vb_now_us(), 1);
 #endif
-    return d > 10 ? 10 : (DWORD)d;
+}
+
+/* The last stretch before the next timer vblank, slept to the microsecond. Runs before the timer thread raises
+ * its IRQL, so no lock is held while it sleeps. */
+static void kernel_vblank_exact_sleep(void)
+{
+#ifndef _WIN32
+    long long due = __atomic_load_n(&s_vblank_due_us, __ATOMIC_RELAXED), now;
+    if (!vblank_enabled() || !due || (s_vsync_last_us && vb_now_us() - s_vsync_last_us < 100000))
+        return;
+    now = vb_now_us();
+    if (now < due && due - now <= VBLANK_EXACT_SLEEP_US) {
+        long long gap = due - now;
+        struct timespec ts = { (time_t)(gap / 1000000), (long)(gap % 1000000) * 1000 };
+        nanosleep(&ts, NULL);
+    }
+#endif
 }
 
 static void kernel_vblank_tick(void)
 {
-    static int enabled = -1;
     long long now;
 
-    if (enabled < 0)
-        enabled = getenv("RECOMP_VBLANK") && strcmp(getenv("RECOMP_VBLANK"), "0");
-    if (!enabled)
+    if (!vblank_enabled())
         return;
 
     now = vb_now_us();
@@ -3072,24 +3064,21 @@ static void kernel_vblank_tick(void)
         static int locked;
         if (!InterlockedExchange(&s_vsync_pending, 0))
             return;                               /* no vsync since the last one */
-        s_vb_next_us = now + VBLANK_PERIOD_US;    /* the timer's fallback */
+        __atomic_store_n(&s_vblank_due_us, now + VBLANK_PERIOD_US, __ATOMIC_RELAXED);    /* the timer's fallback */
         if (!locked++)
             fprintf(stderr, "  [NV2A] vblank locked to the display's vsync\n");
     } else {
-        if (!s_vb_next_us)
-            s_vb_next_us = now;
-#ifdef VB_FINE_US
-        if (now < s_vb_next_us && s_vb_next_us - now <= VB_FINE_US) {
-            usleep((useconds_t)(s_vb_next_us - now));
-            now = vb_now_us();
+        long long due = __atomic_load_n(&s_vblank_due_us, __ATOMIC_RELAXED);
+        if (!due) {
+            due = now;
+            __atomic_store_n(&s_vblank_due_us, due, __ATOMIC_RELAXED);
         }
-#endif
-        if (now < s_vb_next_us)
+        if (now < due)
             return;
-        if (now - s_vb_next_us > VBLANK_PERIOD_US / 2)
-            s_vb_next_us = now + VBLANK_PERIOD_US;    /* far behind: restart here */
+        if (now - due > VBLANK_PERIOD_US / 2)
+            __atomic_store_n(&s_vblank_due_us, now + VBLANK_PERIOD_US, __ATOMIC_RELAXED);   /* far behind: restart here */
         else
-            s_vb_next_us += VBLANK_PERIOD_US;         /* on time: no drift */
+            __atomic_add_fetch(&s_vblank_due_us, VBLANK_PERIOD_US, __ATOMIC_RELAXED);       /* on time: no drift */
     }
     InterlockedIncrement(&s_vb_count);
 
@@ -3508,6 +3497,7 @@ static DWORD WINAPI kernel_timer_thread(LPVOID unused)
          * lock (kernel_hal.c), so none of them runs while a game thread is in
          * a raised section. */
         pending_start_flush(0); /* threads whose creator made no further call */
+        kernel_vblank_exact_sleep();   /* before raising: sleeping must not hold the dispatch lock */
         xbox_KfRaiseIrql(DISPATCH_LEVEL);
         kernel_vblank_tick();  /* the GPU's frame clock */
         kernel_service_irqs(); /* device interrupts; their DPCs drain below */
