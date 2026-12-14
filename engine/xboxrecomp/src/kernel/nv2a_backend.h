@@ -14,10 +14,12 @@
  * end may create its window and device lazily on the first call and pump its
  * window messages from flip().
  *
- * Fixed-function, pre-transformed and vertex-program batches all arrive the
- * clean-room: P35 (see facts-rt-exec.md)
- *
- * clean-room: P35 (see facts-rt-exec.md)
+ * Two ways to receive geometry. A back end with only draw() gets triangle
+ * lists: fixed-function, pre-transformed and vertex-program batches are all
+ * transformed on the CPU first and arrive as surface pixels. A back end that
+ * also sets draw_raw() gets every batch there instead, untouched by any CPU
+ * transform, clipping or screen-space test: the gathered vertices, the
+ * register file, the vertex program and its constants, and it does the rest.
  */
 #ifndef NV2A_BACKEND_H
 #define NV2A_BACKEND_H
@@ -27,14 +29,13 @@
 /* The colour surface being drawn into, in real (anti-aliased) pixels.
  * aa_sx/aa_sy give the anti-aliasing factor, so width/aa_sx is the logical
  * size the title thinks it renders at (e.g. 640x480). */
-/* clean-room: P35 (see facts-rt-exec.md) */
 typedef struct {
     uint32_t color_va;          /* guest address of pixel (0,0) */
     uint32_t width, height;     /* clip rectangle size, real pixels */
     uint32_t pitch;             /* bytes per row */
     uint32_t bytes_per_pixel;   /* 2 or 4 */
     uint32_t aa_sx, aa_sy;      /* 1 or 2 each */
-    /* clean-room: P35 (see facts-rt-exec.md) */
+    uint32_t clip_x, clip_y;    /* origin of the clip rectangle, real pixels */
 } Nv2aSurface;
 
 /* A texture as the title programmed it. uv in Nv2aVertex are in texels. */
@@ -74,7 +75,58 @@ typedef struct {
     const Nv2aRenderState *state;
 } Nv2aBatch;
 
-/* clean-room: P35 (see facts-rt-exec.md) */
+/* Number of vertex attributes (NV097 has 16 slots). */
+#define NV2A_RAW_ATTRS 16
+
+/* One batch as the title submitted it (draw_raw). Pointers stay valid only for
+ * the call; copy what must outlive it. The executor zero-fills the whole struct
+ * before filling it, so it may be compared and copied as bytes. */
+typedef struct {
+    uint32_t prim;              /* SET_BEGIN_END: 1 points .. 10 polygon */
+    uint32_t vertex_count;      /* gathered vertices: max index - min index + 1 */
+    uint16_t attr_present;      /* bit a: attribute a has an array */
+    /* vertex_count x 16 x float4, [vertex][attribute][component]. An absent
+     * attribute holds its current value (SET_VERTEX_DATA*), except when
+     * attr_direct is non-zero: then only present, not-direct ones are filled. */
+    const float *attrs;
+    const uint32_t *indices;    /* rebased: 0 = the lowest index of the batch */
+    uint32_t index_count;
+    const uint32_t *regs;       /* 0x2000 bytes: regs[m / 4] = last value of 3D method m */
+    const uint32_t (*vp_program)[4];   /* transform program slots */
+    uint32_t vp_slots;                 /* 136 */
+    const float (*vp_consts)[4];       /* transform constants, hardware index */
+    uint32_t vp_const_count;           /* 192 */
+    Nv2aSurface surface;
+    uint32_t color_va, zeta_va; /* resolved colour and depth addresses, 0: none */
+    /* 0: pre-transformed (attribute 0 = surface position in real pixels,
+     *    w = 1/rhw); 1: fixed function (composite, divide, viewport offset, in
+     *    logical pixels); 2: vertex program (the XDK tail leaves oPos in logical
+     *    screen space with w the clip w). */
+    uint32_t xform;
+    float composite[16];        /* clip[i] = sum_j composite[4i + j] * pos[j] */
+    float vp_offset[4];         /* SET_VIEWPORT_OFFSET */
+    float aa_sx, aa_sy;         /* logical -> real pixels */
+    uint32_t vp_start;          /* first program slot */
+    uint32_t vp_prog_gen, vp_const_gen;  /* content versions; equal = same; never 0 */
+    uint32_t tex_va[4], pal_va[4];       /* per stage image and palette, 0: none */
+    uint16_t attr_direct;       /* bit a: attribute a passed as stored (direct[a]) */
+    struct {
+        const uint8_t *ptr;     /* attribute a of gathered vertex 0; vertex i at ptr + i * stride */
+        uint32_t type;          /* NV097 code: 0 D3DCOLOR (B,G,R,A bytes), 1 S1, 2 float, 4 UB, 5 S32K */
+        uint32_t size, stride;
+    } direct[NV2A_RAW_ATTRS];
+    float attr_const[NV2A_RAW_ATTRS][4];  /* current values, by value */
+    uint32_t attr_const_gen;    /* changes when any current value does; never 0 */
+    /* Vertex-memory epoch: moves on every semaphore release, software-method
+     * trap and inline batch. Two batches with equal epochs and equal stored
+     * pointers read the same bytes. */
+    uint32_t vtx_epoch;
+} Nv2aRawBatch;
+
+/* Back-end flags. RAW_DIRECT: draw_raw takes attributes as stored (direct[]);
+ * RECOMP_GL_DIRECT=0 turns that off at run time. */
+#define NV2A_BACKEND_RAW_DIRECT 0x1u
+
 typedef struct {
     /* flags: CLEAR_SURFACE bits (Z 0x1, stencil 0x2, colour 0xF0).
      * zstencil: SET_ZSTENCIL_CLEAR_VALUE (depth in the top 24 bits for Z24S8). */
@@ -82,10 +134,19 @@ typedef struct {
                   uint32_t flags, uint32_t argb, uint32_t zstencil);
     void (*draw)(const Nv2aSurface *s, const Nv2aBatch *b);
     void (*flip)(void);
-    /* clean-room: P35 (see facts-rt-exec.md) */
+    /* Optional. When set, every batch goes here instead of draw(). */
+    void (*draw_raw)(const Nv2aRawBatch *b);
+    uint32_t flags;             /* NV2A_BACKEND_* */
 } Nv2aBackend;
 
-/* clean-room: P35 (see facts-rt-exec.md) */
+/* Non-zero when the title was told the TV is 16:9 (kernel_xbox.c). */
+int xbox_video_widescreen(void);
+
+/* One byte per 64-byte block of the register file (128 bytes). The executor
+ * sets a byte when a register in its block changes value; the back end reads
+ * and clears them. */
+uint8_t *nv2a_pb_reg_dirty(void);
+
 /* Register (or, with NULL, remove) the back end. Call before the title starts
  * submitting work; the executor must also be enabled (RECOMP_PB_EXEC). */
 void nv2a_backend_register(const Nv2aBackend *backend);

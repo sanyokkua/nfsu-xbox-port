@@ -43,9 +43,11 @@ static uint32_t s_tot_words, s_tot_unknown, s_tot_jumps, s_tot_segments;
  * the executor writes to guest memory. */
 extern void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param);
 extern void nv2a_pb_exec_report(void);
-/* clean-room: P36 (see facts-rt-exec.md) */
+extern uint32_t nv2a_pb_exec_run(uint32_t subch, uint32_t method, int noninc,
+                                 const uint32_t *words, uint32_t count);
+/* RECOMP_PB_EXEC and RECOMP_PB_SCAN, read on the first walk. */
 static int s_exec_enabled = -1;
-/* clean-room: P36 (see facts-rt-exec.md) */
+static int s_count_methods;
 
 /* Slot + 1 of each (subchannel, method) in s_seen. note() runs for every
  * pushbuffer word, so a linear search here was the executor's largest cost
@@ -233,7 +235,11 @@ void nv2a_pb_scan(uint32_t put_phys)
     uint32_t put = put_phys & PB_PHYS_MASK;
     uint32_t words = 0, jumps = 0, unknown = 0;
 
-    /* clean-room: P36 (see facts-rt-exec.md) */
+    if (s_exec_enabled < 0) {
+        s_exec_enabled = getenv("RECOMP_PB_EXEC") != NULL;
+        s_count_methods = getenv("RECOMP_PB_SCAN") != NULL;
+    }
+    if (!s_exec_enabled && !s_count_methods)
         return;
     if (s_get == 0xFFFFFFFFu) {               /* never resynced: start at PUT */
         s_get = put;
@@ -244,7 +250,12 @@ void nv2a_pb_scan(uint32_t put_phys)
         uint32_t at = s_get, target;
         uint32_t w;
 
-        /* clean-room: P36 (see facts-rt-exec.md) */
+        /* DMA_GET follows the walk (NV_USER + 0x44): everything before it has
+         * been executed. XDK D3D's fence wait reads GET to decide whether to
+         * patch a NOP into the ring; a GET that lagged behind made it patch
+         * commands that had already run. */
+        if (s_exec_enabled)
+            *(volatile uint32_t *)(mem + 0xFD800044u) = s_get;
 
         if (s_get >= PB_RAM_BYTES) {
             s_get = put;
@@ -300,12 +311,24 @@ void nv2a_pb_scan(uint32_t put_phys)
             uint32_t method =  w & 0x1FFCu;
             int noninc = (w & 0xE0000000u) == 0x40000000u;
 
-            /* clean-room: P36 (see facts-rt-exec.md) */
+            /* Whole runs the executor can take at once (index lists, constant
+             * uploads): the same effect as word by word, a call per run. */
+            if (s_exec_enabled && !s_count_methods && count > 1
+                && (uint64_t)s_get + 4ull * count <= PB_RAM_BYTES) {
+                uint32_t took = nv2a_pb_exec_run(subch, method, noninc,
+                                                 (const uint32_t *)(mem + (0x80000000u | s_get)), count);
+                if (took) {
+                    s_get = (s_get + 4 * took) & PB_PHYS_MASK;
+                    words += took;
+                    unknown = 0;
+                    continue;
+                }
+            }
             for (uint32_t i = 0; i < count && s_get < PB_RAM_BYTES; i++) {
                 uint32_t m = noninc ? method : method + i * 4;
                 uint32_t param = *(const uint32_t *)(mem + (0x80000000u | s_get));
-                /* clean-room: P36 (see facts-rt-exec.md) */
-                note(subch, m);
+                if (s_count_methods)
+                    note(subch, m);
                 /* Same walk, two consumers: the survey counts, the executor
                  * acts. Keeping them on one decode means they can never
                  * disagree about what the stream said. */
