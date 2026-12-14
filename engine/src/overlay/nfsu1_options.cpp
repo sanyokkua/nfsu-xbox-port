@@ -3,7 +3,7 @@
 //
 // nfsu1_options.cpp: NFS Underground's table for the settings overlay (overlay/overlay_options.h; spec:
 // porting-kit docs/settings-overlay.md, sections 7 and 8). Rows are the port's own: the Metal renderer's picture
-// options, NFSU2Deadware's picture effects, the game's Options > Camera rows (src/nfsu1_options_game.c), the host's sound
+// options and picture effects, the game's Options > Camera rows (src/nfsu1_options_game.c), the host's sound
 // volume and the keyboard.
 //
 // Not here, because they hook NFSU2's own code and have no NFSU1 version yet: 120 fps, Draw Distance, Vibration and
@@ -197,8 +197,8 @@ static const OverlayControl g_controls[] = {
 
 static const char *const g_about[] = {
   "NFS Underground for Mac v" NFSU2_PORT_VERSION " (" NFSU2_PORT_COMMIT "), macOS arm64, Metal.",
-  "Built on xboxrecomp (sp00nz, MIT), parts of xemu (LGPL-2.1), nfsu1-sw (antoxa2584x; the recompilation setup), nfsu2-ios (myUdav4iik)"
-  " and a few renderer parts of NFSU2Deadware (LeoDeadware, MIT).",
+  "Built on xboxrecomp (sp00nz, MIT), parts of xemu (LGPL-2.1), nfsu1-sw (antoxa2584x; the recompilation setup), nfsu2-ios"
+  " (myUdav4iik; the Mac host) and the Mac work of NFSU2Deadware (LeoDeadware, MIT).",
   "Not affiliated with Electronic Arts or Microsoft.",
   nullptr,
 };

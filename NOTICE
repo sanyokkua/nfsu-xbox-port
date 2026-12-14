@@ -7,8 +7,10 @@ published by the Free Software Foundation, either version 3 of the License, or (
 This project is built on nfsu1-sw by antoxa2584x (Anton Artemov, https://github.com/antoxa2584x/nfsu1-sw): the way the game
 is statically recompiled, and the lifter and runtime fixes in engine/xboxrecomp that came with it. The game's hand-written
 hooks (boot, overrides, Options rows, widescreen, autoload) and the seed notes were rewritten from facts about the game on
-2026-12-14 and are this project's own MIT code (Copyright (c) 2026 sanyokkua and contributors). The Apple host and Metal
-renderer come from nfsu2-ios by myUdav4iik (https://github.com/myUdav4iik/nfsu2-ios). Their files keep their authorship.
+2026-12-14 and are this project's own MIT code (Copyright (c) 2026 sanyokkua and contributors). The Apple host comes from
+nfsu2-ios by myUdav4iik (https://github.com/myUdav4iik/nfsu2-ios); its files keep their authorship. The Metal renderer and
+its NV2A shader translator (engine/xboxrecomp/src/nv2a_metal) were written again from a behaviour description on 2026-12-14
+and are this project's own MIT code.
 engine/ started as nfsu1-sw's tree with the patches in docs/upstream-patches/ applied, and this project's later changes are in
 its git history. Anyone reusing their files: keep this credit, and the links to their projects, with it.
 
@@ -19,10 +21,12 @@ interrupt-hold guard and PulseEvent waking its waiters (these three are runtime 
 racing HUD. Our hooks were written from facts about the game, not from their code; the runtime fixes in engine/xboxrecomp
 remain nfsu1-sw's files and keep this credit.
 
-Small parts of the renderer (diagnostics: pass statistics, pass trace, NFSU2_TEXFLIP; the motion-blur skip and the
-after-vblank DPC hook) come from NFSU2Deadware by LeoDeadware
-(https://github.com/LeoDeadware/NFSU2Deadware, MIT, LICENSES/MIT-NFSU2Deadware.txt), by way of the NFS Underground 2 port
-(https://github.com/sanyokkua/nfsu2-xbox-port). The installer, the kit builder and the build, copy and icon scripts are this project's own code (MIT).
+NFSU2Deadware by LeoDeadware (https://github.com/LeoDeadware/NFSU2Deadware, MIT, LICENSES/MIT-NFSU2Deadware.txt) started
+the Mac engine work; its Metal changes reached this project by way of the NFS Underground 2 port
+(https://github.com/sanyokkua/nfsu2-xbox-port) and are kept, as they were applied, in docs/upstream-patches/ (0003, 0004,
+0007). The engine no longer holds their code: the picture effects and the renderer were written again from behaviour
+descriptions in 2026-12, and the last small parts (diagnostics, motion-blur skip, after-vblank hook) were rewritten or
+removed. The installer, the kit builder and the build, copy and icon scripts are this project's own code (MIT).
 xboxrecomp by sp00nz is MIT (LICENSES/MIT-xboxrecomp.txt); its APU (and the type shim it compiles against) from xemu are LGPL-2.1-or-later
 (LICENSES/LGPL-2.1-xemu.txt, LICENSES/NOTICE-xboxrecomp.txt): the installer ships them as object files and links them on the
 player's Mac, so they can be relinked with modified versions. The disc check follows reUndr-ps5's by bystritskiy (MIT). The

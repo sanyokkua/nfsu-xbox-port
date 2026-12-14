@@ -409,5 +409,54 @@ Not proven: the polygon offset (the route logs no `polygon offset in use`; NFSU1
 distance textures in a moving frame, `RECOMP_VBLANK_HZ=120`, the phase lock's effect, AO on a real depth buffer against the
 baseline (harness uses synthetic depth).
 
-Still from NFSU2Deadware's patches (credit kept): the diagnostics (`RECOMP_DRAW_STATS`, `RECOMP_PASS_TRACE`, `NFSU2_TEXFLIP`),
-the motion-blur skip (dead in NFSU1) and the after-vblank DPC hook (weak no-op). The batch screen box (no caller) was deleted.
+Update (own Metal renderer, below): the stubs above are written; the diagnostics are rewritten, `NFSU2_TEXFLIP` and the
+motion-blur skip are gone, and the after-vblank DPC hook (no definition in NFSU1) is removed. NFSU2Deadware's code is left only
+in the patch history (`docs/upstream-patches/`); the credit says so.
+
+## Own Metal renderer (2026-12-14)
+
+The Metal renderer core, its NV2A shader generators and the present helpers (`nv2a_metal.m`, `nv2a_metal_msl.*`,
+`nv2a_gl/gl_vsh.*`, `gl_psh.*`, `apple_present.h`; from nfsu2-ios and NFSU2Deadware) were removed unread (`1c0b317`) and
+written again by a writer who never saw them, from two fact sheets (behaviour, register layouts, interfaces, log formats),
+public NV2A facts and Apple's Metal documentation. All MIT, ours:
+
+| File | What |
+|---|---|
+| `nv2a_metal/mtl_shadergen.c/.h` | NV2A vertex programs and register combiners to MSL, directly (no GL step); texture stage modes, border test, alpha test, clip-range cull, the per-axis vertex snap |
+| `nv2a_metal/mtl_pipes.m/.h` | programs and pipelines: lookups without allocation, misses compiled with Metal's asynchronous calls (the draw is skipped until ready), a versioned cache file of our own (`NFSU1MTL` v1, records with checksums) prewarmed in parallel at start, appended on a worker at the flip |
+| `nv2a_metal/mtl_render.m`, `mtl_renderer.h` | the back end: surfaces and depth (LRU, `[surf]` log), passes, textures (DXT/BC levels, GPU mips for decoded formats, P8, movies, cubes from memory and from render targets with the early face refresh), samplers (trilinear, title no-mip, anisotropy), state mapping, vertex upload (stored formats, merged ranges, constant attributes, dynamic strides), clears, flip and present (letterbox, Fill, the 16:10 crop copy, gamma/FXAA hook, FPS counter, overlay), dumps (`RECOMP_GL_DUMP` + `_fxaa`, `RECOMP_GL_DUMP_AT`, `RECOMP_GL_DUMP_SURF`), statistics and `[hitch]` |
+| `nv2a_metal/mtl_util.c/.h` | plain C: primitive rewrite, texture layout, unswizzle, hashes, rectangles, BMP |
+| `nv2a_post.m` | the FPS counter and the phase-error figures of the `[present]` line |
+| `kernel_file.c`, `apple_main.c` | quit waits until the game's file writes are quiet for 0.5 s (at most 5 s): a save in progress finishes; then the GPU |
+
+Design for no stutters: every program and pipeline a player has needed is built at start (in parallel); a new one compiles off
+the render thread while its draws are skipped; the cache file goes to `$XDG_CACHE_HOME` (the player's `cache/` folder; `RECOMP_PROG_CACHE`
+= path or `0`); textures are checked at most once a frame; uploads, mip generation and new-target clears go into a separate
+command buffer committed before the frame's, so they never split a render pass; the frame ring grows into extra buffers instead of
+waiting for the GPU; no logging or allocation per draw (first-time notes print at the flip); env vars read once at start;
+O(1) texture LRU. Instancing is not written (`  [MTL] instancing off`). Each effect still switches off on its own (nv2a_post).
+
+Open questions answered with `RECOMP_MTL_PROBE=1` on the 95 s route (front end, Quick Race, pause): texture modes used are
+0, 1 (2D), 3 (cube) and 4 (passthrough) only, so no bump, BRDF or dot-product modes; no partial-channel colour clear; no
+front-and-back culled draw; no guest write into memory under a render target (first 4 KB of each surface hashed every 60 frames).
+So no write-back is done; CPU reads of render targets are not probed.
+
+Evidence (2026-12-14, M1 Pro, 3456x2234 window, 400 %, route script `scratch/nfsu-migrate/bin/route.sh`, baselines `b2_r1`/`b2_r2`):
+
+| Check | Result |
+|---|---|
+| Build, CTest | `tools/build_release.sh` clean (no warnings in the new files); CTest 13/13, incl. `mtl_shadergen` (77 GPU checks) and `mtl_util` |
+| Smoke | `tools/smoke.sh` OK (75 s, last frame mean 17) |
+| Static frames | f00300 bit-identical to baseline r1 in 2 of 3 runs; f00900 bit-identical in the warm-cache run (other runs reached the intro movie at a different frame: boot timing, as between the two baselines) |
+| Paused race | f04800/f05100 40.4/41.6 dB against baseline r1 where the pause hit the same spot (baseline r1 vs r2: 40.9 dB); in the other runs the car stopped further on (real-time pad script), same picture otherwise |
+| `RECOMP_SURF_LOG` | 13 surfaces, identical list to the old build `new2_nfsu2_recomp` (cold and warm cache) |
+| Prewarm | second run: `prewarm: 47 programs (18 libraries compiled), 99 pipelines in 7 ms`, no program or pipeline built during play |
+| `[ftime]` (both builds, same machine) | flip p50 16.7 ms, p99 16.8-18.9 ms after the boot window, no hitch line except the dump frames and boot; same as the old build |
+| Post harness | `tests/post/post_harness.m` with the new `nv2a_post.m`: all pass |
+
+Not proven: the FPS counter and the 16:10 crop on screen (drawn on the drawable, not in dumps; no drawable shot taken), the
+phase-lock figures (`[present]` shows "never shown" for both old and new builds here: the window is not visible on this shared
+machine), the polygon offset (not used on the route), DXT mip chains in a moving frame against the old build, a save written at
+the moment of Exit Game, first-run draws skipped while a new shader compiles (one or two frames each, empty cache only), and
+any timing claim.
+

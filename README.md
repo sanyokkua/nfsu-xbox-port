@@ -15,8 +15,8 @@ Almost everything here is other people's work, and this is their port as much as
   [xboxrecomp](https://github.com/sp00nznet/xboxrecomp) by **sp00nz**, which translates Xbox games to C and stands in for the
   Xbox's hardware and system.
 - [nfsu2-ios](https://github.com/myUdav4iik/nfsu2-ios) by **myUdav4iik** brought the same engine to Apple devices, with a Metal
-  renderer; NFS Underground uses its Apple host and renderer.
-- [NFSU2Deadware](https://github.com/LeoDeadware/NFSU2Deadware) by **LeoDeadware** started the Mac engine work (a few small renderer parts are still theirs: diagnostics, the motion-blur skip and the after-vblank hook) and had the idea
+  renderer; NFS Underground uses its Apple host (the renderer is now this project's own).
+- [NFSU2Deadware](https://github.com/LeoDeadware/NFSU2Deadware) by **LeoDeadware** started the Mac engine work (its Metal patches are kept in the patch history) and had the idea
   of building the game on the player's own Mac.
 
 This project puts them together without changing the game's look (no HD texture packs, no translation), and shares the settings
@@ -144,7 +144,7 @@ graphics chip. A Mac has none of these, so:
 - **A runtime stands in for the Xbox.** What the game asked of the Xbox's kernel (threads, files, saves, timers) is done by
   xboxrecomp's runtime with macOS. The memory layout is the Xbox's own, so the game's pointers work unchanged.
 - **Graphics:** the game still talks to the Xbox's graphics chip (it writes the chip's command lists). The runtime reads those
-  commands and nfsu2-ios's Metal renderer draws them on your Mac's GPU, at a higher resolution. Our hooks widen the 3D view to
+  commands and this project's own Metal renderer draws them on your Mac's GPU, at a higher resolution. Our hooks widen the 3D view to
   16:9 (Hor+); this project's own post-effect code adds gamma, FXAA, bloom, ambient occlusion and the frame pacing.
 - **Sound:** the Xbox's audio chip is emulated (code from the xemu emulator) and played through SDL.
 - **Hand-written parts:** a few dozen functions are replaced or wrapped by hand (`engine/src/nfsu1_hooks.c`, this project's own code): the frame-rate limit, the widescreen view, the
@@ -186,7 +186,7 @@ flowchart TB
     EV -->|"Back+Start, F1"| MENU
     CODE --> KRN
     CODE --> APU --> OUT["SDL sound"]
-    CODE --> PB --> MTL["Metal renderer (nfsu2-ios)<br/>+ own picture effects"]
+    CODE --> PB --> MTL["own Metal renderer<br/>+ picture effects"]
     MENU -->|"drawn over the frame"| MTL
     MTL --> SCREEN["your screen"]
 ```
@@ -235,10 +235,10 @@ To everyone whose work this is built on:
 |---|---|---|---|
 | [nfsu1-sw](https://github.com/antoxa2584x/nfsu1-sw) | antoxa2584x (Anton Artemov) | how the game is translated, and the lifter and runtime fixes (the hooks and seed notes are rewritten and ours) | no license file; used here with credit, under this project's GPL-3.0-or-later |
 | [nfsu1-android](https://github.com/cherepavel/nfsu1-android) | cherepavel | ideas: the timer watchdog, R3 = next song, the flip-retire read under the interrupt locks, the KeSetTimer race fix, the 16:9 racing HUD (our hooks are our own code; some runtime fixes in `engine/xboxrecomp` came from it via nfsu1-sw) | GPL-3.0-or-later (their README) |
-| [nfsu2-ios](https://github.com/myUdav4iik/nfsu2-ios) | myUdav4iik | the Apple host and the Metal renderer | no license file; as above |
+| [nfsu2-ios](https://github.com/myUdav4iik/nfsu2-ios) | myUdav4iik | the Apple host | no license file; as above |
 | [xboxrecomp](https://github.com/sp00nznet/xboxrecomp) | sp00nz | the Xbox translator and runtime | MIT |
 | [xemu](https://github.com/xemu-project/xemu) | xemu team | the audio chip in xboxrecomp | LGPL-2.1-or-later |
-| [NFSU2Deadware](https://github.com/LeoDeadware/NFSU2Deadware) | LeoDeadware | small renderer parts (diagnostics, motion-blur skip, after-vblank hook) and the idea of building the game on the player's Mac | MIT |
+| [NFSU2Deadware](https://github.com/LeoDeadware/NFSU2Deadware) | LeoDeadware | the start of the Mac engine work (its patches are kept in the patch history) and the idea of building the game on the player's Mac | MIT |
 | [reUndr-ps5](https://github.com/bystritskiy/reUndr-ps5) | bystritskiy | the disc check by the executable's section digests | MIT |
 | [Dear ImGui](https://github.com/ocornut/imgui) | Omar Cornut | draws the settings overlay | MIT |
 | [Roboto](https://fonts.google.com/specimen/Roboto) | Google | the settings overlay's font | Apache-2.0 |
@@ -252,8 +252,8 @@ The license texts are in [LICENSES/](LICENSES/) and in the installer (`Contents/
 
 GPL-3.0-or-later ([LICENSE](LICENSE), [NOTICE](NOTICE)). The files of nfsu1-sw and nfsu2-ios that remain keep their authorship; how
 `engine/` was made from them is in [docs/upstream-patches/](docs/upstream-patches/), and later changes are in this repository's
-history. **If you reuse this code, keep the credit to those projects and their links**, as we do. NFSU2Deadware's code
-stays under the MIT License, xboxrecomp's xemu parts under the LGPL-2.1 (the installer links them on your Mac, so they can
+history. **If you reuse this code, keep the credit to those projects and their links**, as we do. NFSU2Deadware's patches
+in `docs/upstream-patches/` stay under the MIT License, xboxrecomp's xemu parts under the LGPL-2.1 (the installer links them on your Mac, so they can
 be relinked with your own versions).
 
 ## Legal notice
