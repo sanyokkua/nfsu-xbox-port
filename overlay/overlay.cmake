@@ -7,6 +7,7 @@
 #   set(OVERLAY_SDL 3)                                # 2 or 3 (default: 3)
 #   set(OVERLAY_TARGET my_game)                       # the executable that gets the overlay
 #   set(OVERLAY_OPTIONS_SRC src/my_game_options.cpp)  # the port's table (default: the sample table)
+#   set(OVERLAY_PORT_VERSION "1.2.3")                 # optional; default: the first line of <project root>/VERSION, else dev
 #   include(overlay/overlay.cmake)
 #
 # It sets OVERLAY_SOURCES, OVERLAY_INCLUDE_DIRS and OVERLAY_DEFINITIONS (one list that the installer's build list
@@ -38,12 +39,12 @@ string(REGEX REPLACE "([0-9a-f][0-9a-f])" "0x\\1," OVERLAY_FONT_BYTES "${OVERLAY
 file(WRITE ${OVERLAY_GENERATED}/overlay_font.inc "${OVERLAY_FONT_BYTES}\n")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${OVERLAY_DIR}/fonts/Roboto-Medium.ttf)
 
-# The port version About shows when paths.ini has none.
-# (Port change: a version the port set before include() is kept; the template always read ${CMAKE_CURRENT_SOURCE_DIR}/VERSION.)
+# The port version About shows when paths.ini has none. A value set before include() wins; else the project root's
+# VERSION (the engine may live in a subfolder); else "dev".
 if(NOT OVERLAY_PORT_VERSION)
   set(OVERLAY_PORT_VERSION "dev")
-  if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/VERSION)
-    file(STRINGS ${CMAKE_CURRENT_SOURCE_DIR}/VERSION OVERLAY_PORT_VERSION LIMIT_COUNT 1)
+  if(EXISTS ${PROJECT_SOURCE_DIR}/VERSION)
+    file(STRINGS ${PROJECT_SOURCE_DIR}/VERSION OVERLAY_PORT_VERSION LIMIT_COUNT 1)
   endif()
 endif()
 

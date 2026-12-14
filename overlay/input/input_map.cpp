@@ -166,6 +166,14 @@ void input_map_read(const InputMap &m, const InputPad &pad, ConsoleValue *out, b
   float sx[2], sy[2];
   stick(m, pad, 0, &sx[0], &sy[0]);
   stick(m, pad, 1, &sx[1], &sy[1]);
+  // a console without sticks: the left stick may also press the D-pad, only when the port asked for it
+  bool dpad[4] = {};                                           // up, down, left, right
+  bool has_sticks = false;
+  for (int i = 0; i < d.count; i++) has_sticks = has_sticks || d.controls[i].pos >= POS_LX;
+  if (m.stick_as_dpad && !has_sticks) {
+    dpad[0] = sy[0] < -kButtonDown; dpad[1] = sy[0] > kButtonDown;
+    dpad[2] = sx[0] < -kButtonDown; dpad[3] = sx[0] > kButtonDown;
+  }
   for (int i = 0; i < d.count; i++) {
     int pos = d.controls[i].pos;
     ConsoleValue r;
@@ -186,12 +194,16 @@ void input_map_read(const InputMap &m, const InputPad &pad, ConsoleValue *out, b
       r.down = c != 0.0f;
     } else {
       bool key = use_keys && any_down(m, m.key[i]);
-      if (pos >= POS_LT) {                                     // a trigger: its level, or full when its key is down
+      if (pos >= POS_LT && d.digital_triggers) {               // a trigger that is a button: 0 or 255
+        r.down = key || pad.v[pos] > kTriggerDown;
+        r.value = r.down ? 255 : 0;
+      } else if (pos >= POS_LT) {                              // a trigger: its level, or full when its key is down
         float t = std::min(1.0f, std::max(0.0f, pad.v[pos]));
         r.value = key ? 255 : d.exact ? (uint8_t)(std::lround((double)t * 32767.0) >> 7) : byte_of(t);
         r.down = key || t > kTriggerDown;
       } else {                                                 // a digital button; a pressure control reads full
         r.down = key || pad.v[pos] >= kButtonDown;
+        if (pos >= POS_DPAD_UP && pos <= POS_DPAD_RIGHT && dpad[pos - POS_DPAD_UP]) r.down = true;
         r.value = r.down ? 255 : 0;
       }
     }

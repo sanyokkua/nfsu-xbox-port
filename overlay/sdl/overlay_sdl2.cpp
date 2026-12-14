@@ -85,6 +85,20 @@ int layout_of(SDL_GameController *gc) {
   }
 }
 
+// The pad family for glyphs and host names, from SDL's controller type.
+int family_of(SDL_GameController *gc) {
+  switch (SDL_GameControllerGetType(gc)) {
+    case SDL_CONTROLLER_TYPE_XBOX360: return FAMILY_XBOX360;
+    case SDL_CONTROLLER_TYPE_XBOXONE: return FAMILY_XBOXONE;
+    case SDL_CONTROLLER_TYPE_PS3: return FAMILY_PS3;
+    case SDL_CONTROLLER_TYPE_PS4: return FAMILY_PS4;
+    case SDL_CONTROLLER_TYPE_PS5: return FAMILY_PS5;
+    case SDL_CONTROLLER_TYPE_NINTENDO_SWITCH_PRO: case SDL_CONTROLLER_TYPE_NINTENDO_SWITCH_JOYCON_LEFT:
+    case SDL_CONTROLLER_TYPE_NINTENDO_SWITCH_JOYCON_RIGHT: case SDL_CONTROLLER_TYPE_NINTENDO_SWITCH_JOYCON_PAIR: return FAMILY_SWITCH;
+    default: return FAMILY_UNKNOWN;
+  }
+}
+
 void fill(SDL_GameController *gc, InputPad &p) {
   static const struct { int pos; SDL_GameControllerButton button; } buttons[] = {
     {POS_SOUTH, SDL_CONTROLLER_BUTTON_A}, {POS_EAST, SDL_CONTROLLER_BUTTON_B}, {POS_WEST, SDL_CONTROLLER_BUTTON_X},
@@ -102,6 +116,7 @@ void fill(SDL_GameController *gc, InputPad &p) {
   p.v[POS_RT] = trigger(gc, SDL_CONTROLLER_AXIS_TRIGGERRIGHT);
   p.connected = true;
   p.layout = layout_of(gc);
+  p.family = family_of(gc);
   const char *name = SDL_GameControllerName(gc);
   std::snprintf(p.name, sizeof p.name, "%s", name ? name : "controller");
 }

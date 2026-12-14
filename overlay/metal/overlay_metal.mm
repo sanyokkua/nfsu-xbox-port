@@ -46,9 +46,7 @@ void draw_menu_on(id<MTLCommandBuffer> cb, id<MTLTexture> tex) {
 }
 
 // Copy the frame into a buffer and write it as a BMP when the GPU is done with it.
-// Port change (TEMPLATE BUG): `path` is taken by value. As a const reference the completion handler read the caller's
-// destroyed string and every shot failed with an empty path.
-void shot(id<MTLCommandBuffer> cb, id<MTLTexture> tex, std::string path) {
+void shot(id<MTLCommandBuffer> cb, id<MTLTexture> tex, const std::string &path) {
   if (tex.framebufferOnly) {
     std::fprintf(stderr, "[overlay] no shot: the drawable is framebufferOnly\n");
     return;
@@ -61,9 +59,11 @@ void shot(id<MTLCommandBuffer> cb, id<MTLTexture> tex, std::string path) {
  destinationBytesPerRow:row destinationBytesPerImage:row * h];
   [blit endEncoding];
   bool rgba = tex.pixelFormat == MTLPixelFormatRGBA8Unorm || tex.pixelFormat == MTLPixelFormatRGBA8Unorm_sRGB;
+  // by value: the handler runs after the caller's string is gone
+  std::string file = path;
   [cb addCompletedHandler:^(id<MTLCommandBuffer>) {
-    bool ok = ov::write_bmp(path.c_str(), (int)w, (int)h, (const uint8_t *)buffer.contents, rgba);
-    std::fprintf(stderr, "[overlay] shot %s %s\n", path.c_str(), ok ? "written" : "FAILED");
+    bool ok = ov::write_bmp(file.c_str(), (int)w, (int)h, (const uint8_t *)buffer.contents, rgba);
+    std::fprintf(stderr, "[overlay] shot %s %s\n", file.c_str(), ok ? "written" : "FAILED");
   }];
 }
 

@@ -127,15 +127,18 @@ void controller(Frame &f, int console, float ox, float oy, float k, int hi) {
   auto level = [&](int ctl) { return f.have_vals && ctl >= 0 ? f.vals[ctl].value / 255.0f : 0.0f; };
   auto ctl = [&](int pos) { return control_for_pos(console, pos); };
   auto name = [&](int c) { return c >= 0 ? def.controls[c].name : ""; };
-  bool ps = console == CONSOLE_PS;
+  // the pills name the player's own pad too: "Black (RB)", "Black (R1)"
+  std::string label[4];
+  auto host = [&](int pos, int slot) -> const char * { label[slot] = control_label(console, ctl(pos), f.pad.family); return label[slot].c_str(); };
+  bool ps = console == CONSOLE_PS || console == CONSOLE_PS1;
 
   d.round_rect(ox + 8 * k, oy + 52 * k, 344 * k, 160 * k, 64 * k, kBody);
   d.round_rect_outline(ox + 8 * k, oy + 52 * k, 344 * k, 160 * k, 64 * k, 1.5f, kBodyLine);
   int lt = ctl(POS_LT), rt = ctl(POS_RT), l1 = ctl(POS_L1), r1 = ctl(POS_R1);
-  pill(p, lt, 52, 4, 70, lit(lt), level(lt), name(lt));
-  pill(p, rt, 238, 4, 70, lit(rt), level(rt), name(rt));
-  pill(p, l1, 52, 28, 70, lit(l1), 0, name(l1));
-  pill(p, r1, 238, 28, 70, lit(r1), 0, name(r1));
+  pill(p, lt, 52, 4, 70, lit(lt), level(lt), host(POS_LT, 0));
+  pill(p, rt, 238, 4, 70, lit(rt), level(rt), host(POS_RT, 1));
+  pill(p, l1, 52, 28, 70, lit(l1), 0, host(POS_L1, 2));
+  pill(p, r1, 238, 28, 70, lit(r1), 0, host(POS_R1, 3));
   pill(p, ctl(POS_BACK), 140, 100, 40, lit(ctl(POS_BACK)), 0, name(ctl(POS_BACK)));
   pill(p, ctl(POS_START), 184, 100, 40, lit(ctl(POS_START)), 0, name(ctl(POS_START)));
 
@@ -166,6 +169,7 @@ void controller(Frame &f, int console, float ox, float oy, float k, int hi) {
   const struct { int click, ax, ay; float x, y; } sticks[] = {
     {POS_LSTICK, POS_LX, POS_LY, ps ? 130.0f : 80.0f, ps ? 165.0f : 110.0f}, {POS_RSTICK, POS_RX, POS_RY, 230.0f, 165.0f}};
   for (const auto &st : sticks) {
+    if (ctl(st.ax) < 0) continue;                          // a pad without sticks (PS1 digital) draws none
     float cx = ox + st.x * k, cy = oy + st.y * k;
     d.circle(cx, cy, 20 * k, lit_fill(lit(ctl(st.click))));
     d.circle_outline(cx, cy, 20 * k, 1.5f, kPartLine);
@@ -421,7 +425,7 @@ void pad_item(Frame &f, float x, float y, float w, float h, int idx, bool focuse
     if (foc) d.round_rect(tx - fs(f, 6), ry, tw + fs(f, 6), rowh, fs(f, 6), with_alpha(kAccent, 41));
     if (got) d.round_rect(tx - fs(f, 6), ry, tw + fs(f, 6), rowh, fs(f, 6), with_alpha(kGreen, 56));
     d.line(tx - fs(f, 6), ry + rowh, tx + tw, ry + rowh, 1, kLine);
-    text_c(f, c1, ry + rowh / 2, size, kInk, ctl >= 0 && ctl < def.count ? def.controls[ctl].name : "?");
+    text_c(f, c1, ry + rowh / 2, size, kInk, ctl >= 0 && ctl < def.count ? control_label(c.map.console, ctl, f.pad.family) : "?");
     std::string key = "";
     {
       std::lock_guard<std::mutex> g(c.lock);
@@ -543,7 +547,7 @@ void footer(Frame &f, float x, float y, float w, float h) {
   float size = fs(f, 15), cy = y + h / 2, hx = x + fs(f, 20), limit = exit_x - fs(f, 16);
   d.push_clip(x, y, limit - x, h);
   if (c.test) {
-    text_c(f, hx, cy, size, kDim, "Esc or Back + Start ends the test.");
+    text_c(f, hx, cy, size, kDim, std::string("Esc or ") + pad_glyph(f.pad.family, GLYPH_CHORD) + " ends the test.");
   } else {
     if (f.pad.connected && !c.wait_key) {                  // prompts in the player's own pad's letters or symbols
       pad_face(f, f.pad.layout, POS_SOUTH, hx + fs(f, 10), cy, fs(f, 10));
@@ -552,10 +556,21 @@ void footer(Frame &f, float x, float y, float w, float h) {
       pad_face(f, f.pad.layout, POS_EAST, ex, cy, fs(f, 10));
       text_c(f, ex + fs(f, 16), cy, size, kDim, "Close");
       hx = ex + fs(f, 16) + text_w(f, size, "Close") + fs(f, 16);
-      text_c(f, hx, cy, size, kDim, "LB / RB  Section");
-      hx += text_w(f, size, "LB / RB  Section") + fs(f, 24);
+      std::string sec = std::string(pad_glyph(f.pad.family, GLYPH_SECTION_PREV)) + " / " + pad_glyph(f.pad.family, GLYPH_SECTION_NEXT) + "  Section";
+      text_c(f, hx, cy, size, kDim, sec);
+      hx += text_w(f, size, sec) + fs(f, 24);
     }
-    text_c(f, hx, cy, size, kDim, c.wait_key ? "Press the new key. Esc cancels." : "Up/Down choose, Left/Right change, Enter accept, Esc close, Q/E section");
+    // the longest wording that fits in the room left; the shortest still names the keys
+    static const char *const kHints[] = {"Up/Down choose, Left/Right change, Enter accept, Esc close, Q/E section",
+                                         "Arrows choose, Enter accept, Esc close, Q/E section",
+                                         "Enter accept, Esc close, Q/E section", "Enter, Esc, Q/E"};
+    const char *hint = "Press the new key. Esc cancels.";
+    if (!c.wait_key) {
+      hint = kHints[3];
+      for (const char *h : kHints)
+        if (text_w(f, size, h) <= limit - hx) { hint = h; break; }
+    }
+    text_c(f, hx, cy, size, kDim, hint);
   }
   d.pop_clip();
 }
@@ -620,7 +635,7 @@ void draw_menu(Draw &d, float W, float H) {
   text_c(f, f.px + 22 * s, f.py + hh / 2, 25 * s, rgba(255, 255, 255), c.info->title);
   std::string sub = std::string(c.info->platform) + " port \xC2\xB7 v" + c.port_version;
   if (!c.installer_version.empty()) sub += " \xC2\xB7 installer " + c.installer_version;
-  const std::string keys = "F1 \xC2\xB7 Cmd+, \xC2\xB7 Back + Start";
+  const std::string keys = std::string("F1 \xC2\xB7 Cmd+, \xC2\xB7 ") + pad_glyph(f.pad.family, GLYPH_CHORD);
   float kx = f.px + f.pw - 22 * s - text_w(f, 15 * s, keys);
   text_c(f, kx, f.py + hh / 2, 15 * s, kDim, keys);
   d.push_clip(f.px, f.py, kx - f.px - 10 * s, hh);

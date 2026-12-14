@@ -172,6 +172,102 @@ static void test_keys() {
   CHECK(control_key_name(CONSOLE_PS, PS_LSTICK_X) == "left_stick_x" && control_key_name(CONSOLE_PS, PS_CROSS) == "cross");
 }
 
+// item 12: the PS1 digital pad has no sticks, no L3/R3 and no pressure
+static void test_ps1_digital() {
+  const ConsoleDef &d = console_def(CONSOLE_PS1);
+  CHECK(std::string(d.name) == "PlayStation (digital pad)");
+  CHECK(control_for_pos(CONSOLE_PS1, POS_LX) < 0 && control_for_pos(CONSOLE_PS1, POS_RY) < 0);
+  CHECK(control_for_pos(CONSOLE_PS1, POS_LSTICK) < 0 && control_for_pos(CONSOLE_PS1, POS_RSTICK) < 0);
+  for (int i = 0; i < d.count; i++) CHECK(!d.controls[i].pressure && !control_is_axis(CONSOLE_PS1, i));
+  CHECK(d.count == 14 && control_for_pos(CONSOLE_PS1, POS_SOUTH) >= 0 && control_for_pos(CONSOLE_PS1, POS_LT) >= 0);
+  CHECK(control_key_name(CONSOLE_PS1, control_for_pos(CONSOLE_PS1, POS_SOUTH)) == "cross");   // the same settings.ini names
+  // the existing PlayStation table keeps its sticks and pressure
+  CHECK(console_def(CONSOLE_PS).count == PS_COUNT && control_for_pos(CONSOLE_PS, POS_LX) == PS_LSTICK_X);
+
+  // a host stick never produces a value for it; the D-pad stays off unless the port asks for it
+  InputPad p = pad();
+  p.v[POS_LX] = 1.0f; p.v[POS_LY] = -1.0f; p.v[POS_RX] = -1.0f;
+  std::vector<ConsoleValue> out;
+  read(CONSOLE_PS1, p, out);
+  for (const ConsoleValue &v : out) CHECK(!v.down && v.value == 0);
+  InputMap m; input_map_init(m, CONSOLE_PS1);
+  CHECK(!m.stick_as_dpad);
+  // opt in: the left stick drives the D-pad only
+  m.stick_as_dpad = true;
+  out.assign(m.key.size(), ConsoleValue());
+  input_map_read(m, p, out.data());
+  int up = control_for_pos(CONSOLE_PS1, POS_DPAD_UP), right = control_for_pos(CONSOLE_PS1, POS_DPAD_RIGHT);
+  int down = control_for_pos(CONSOLE_PS1, POS_DPAD_DOWN), left = control_for_pos(CONSOLE_PS1, POS_DPAD_LEFT);
+  CHECK(out[up].down && out[right].down && !out[down].down && !out[left].down);
+  p = pad(); p.v[POS_RX] = 1.0f;                           // the right stick does nothing
+  out.assign(m.key.size(), ConsoleValue()); input_map_read(m, p, out.data());
+  for (const ConsoleValue &v : out) CHECK(!v.down);
+  p = pad(); p.v[POS_LX] = 0.2f;                           // inside the half-travel threshold: nothing
+  out.assign(m.key.size(), ConsoleValue()); input_map_read(m, p, out.data());
+  for (const ConsoleValue &v : out) CHECK(!v.down);
+  // the default switch is off for every console, and the other consoles ignore it
+  InputMap ps; input_map_init(ps, CONSOLE_PS);
+  CHECK(!ps.stick_as_dpad);
+  // a digital pad's L2/R2 read 0 or 255, never a level
+  p = pad(); p.v[POS_LT] = 0.6f;
+  read(CONSOLE_PS1, p, out);
+  CHECK(out[control_for_pos(CONSOLE_PS1, POS_LT)].value == 255);
+}
+
+// item 13: labels name the host button too
+static void test_control_labels() {
+  CHECK(control_label(CONSOLE_XBOX, XB_BLACK, FAMILY_XBOX360) == "Black (RB)");
+  CHECK(control_label(CONSOLE_XBOX, XB_WHITE, FAMILY_XBOXONE) == "White (LB)");
+  CHECK(control_label(CONSOLE_XBOX, XB_L, FAMILY_UNKNOWN) == "L (LT)");
+  CHECK(control_label(CONSOLE_XBOX, XB_R, FAMILY_XBOX360) == "R (RT)");
+  CHECK(control_label(CONSOLE_XBOX, XB_BLACK, FAMILY_PS4) == "Black (R1)");
+  CHECK(control_label(CONSOLE_XBOX, XB_L, FAMILY_PS5) == "L (L2)");
+  CHECK(control_label(CONSOLE_XBOX, XB_A, FAMILY_XBOXONE) == "A");          // the same name: one
+  CHECK(control_label(CONSOLE_XBOX, XB_A, FAMILY_PS4) == "A (Cross)");
+  CHECK(control_label(CONSOLE_X360, X3_LB, FAMILY_XBOX360) == "LB");
+  CHECK(control_label(CONSOLE_X360, X3_LB, FAMILY_PS4) == "LB (L1)");
+  CHECK(control_label(CONSOLE_PS, PS_L1, FAMILY_PS4) == "L1" && control_label(CONSOLE_PS, PS_L1, FAMILY_XBOX360) == "L1 (LB)");
+  CHECK(control_label(CONSOLE_PS, PS_SELECT, FAMILY_PS4) == "Select (Share)");
+  CHECK(control_label(CONSOLE_PS, PS_SELECT, FAMILY_XBOXONE) == "Select (View)");
+  CHECK(control_label(CONSOLE_PS, PS_UP, FAMILY_PS4) == "Up");
+  CHECK(control_label(CONSOLE_PS, PS_LSTICK_X, FAMILY_SWITCH) == "Left stick X");
+  CHECK(control_label(CONSOLE_PS1, 0, FAMILY_XBOX360) != "");
+  // every console x pad family x control: a name, containing the source name, and one name when the two agree
+  for (int c = 0; c < 5; c++) {
+    const ConsoleDef &d = console_def(c);
+    for (int fam = 0; fam < FAMILY_COUNT; fam++)
+      for (int i = 0; i < d.count; i++) {
+        std::string l = control_label(c, i, fam);
+        CHECK(l.compare(0, std::string(d.controls[i].name).size(), d.controls[i].name) == 0);
+        size_t open = l.find(" (");
+        if (open != std::string::npos) CHECK(l.substr(0, open) != l.substr(open + 2, l.size() - open - 3));
+      }
+  }
+}
+
+// item 14: glyphs follow the connected pad
+static void test_glyphs() {
+  struct Row { int fam; const char *accept, *close, *prev, *next, *chord; };
+  const Row rows[] = {
+    {FAMILY_UNKNOWN, "A", "B", "LB", "RB", "Back + Start"},
+    {FAMILY_XBOX360, "A", "B", "LB", "RB", "Back + Start"},
+    {FAMILY_XBOXONE, "A", "B", "LB", "RB", "View + Menu"},
+    {FAMILY_PS3, "Cross", "Circle", "L1", "R1", "Select + Start"},
+    {FAMILY_PS4, "Cross", "Circle", "L1", "R1", "Share + Options"},
+    {FAMILY_PS5, "Cross", "Circle", "L1", "R1", "Create + Options"},
+    {FAMILY_SWITCH, "B", "A", "L", "R", "- + +"},
+  };
+  CHECK(sizeof rows / sizeof rows[0] == (size_t)FAMILY_COUNT);
+  for (const Row &r : rows) {
+    CHECK(std::string(pad_glyph(r.fam, GLYPH_ACCEPT)) == r.accept);
+    CHECK(std::string(pad_glyph(r.fam, GLYPH_CLOSE)) == r.close);
+    CHECK(std::string(pad_glyph(r.fam, GLYPH_SECTION_PREV)) == r.prev);
+    CHECK(std::string(pad_glyph(r.fam, GLYPH_SECTION_NEXT)) == r.next);
+    CHECK(std::string(pad_glyph(r.fam, GLYPH_CHORD)) == r.chord);
+  }
+  CHECK(std::string(pad_glyph(99, GLYPH_ACCEPT)) == "A" && std::string(pad_glyph(FAMILY_PS4, 99)) == "");   // out of range: generic / empty
+}
+
 // ---- zone 0 and range off: the values pass through ----
 static unsigned g_seed = 12345;
 static float rnd() { g_seed = g_seed * 1664525u + 1013904223u; return (float)((g_seed >> 8) & 0xFFFF) / 32767.5f - 1.0f; }
@@ -408,6 +504,9 @@ static void test_press_latch() {
 }
 
 int main() {
+  test_ps1_digital();
+  test_control_labels();
+  test_glyphs();
   test_zone_zero_passes_through();
   test_xbox_exact();
   test_stick_range();

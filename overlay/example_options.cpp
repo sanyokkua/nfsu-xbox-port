@@ -136,7 +136,7 @@ static int frame_rate_visible(void) {
   return 1;
 }
 
-static const OverlayGameInfo g_info = {"Sample Racer (PS2)", "PlayStation 2", OV_PAD_PS};
+static const OverlayGameInfo g_info = {"Sample Racer (PS2)", "PlayStation 2", OV_PAD_PS, NULL, 0};   /* NULL: no paths hook; 0: no stick-as-D-pad */
 
 // What each button does in this game, and its default key (the mapping table in Controls).
 static const OverlayControl g_controls[] = {

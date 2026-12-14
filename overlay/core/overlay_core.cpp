@@ -71,7 +71,8 @@ int find_choice(const OverlayRow *r, const std::string &text) {
 }
 
 int console_of_pad(int pad) {
-  return pad == OV_PAD_XBOX ? CONSOLE_XBOX : pad == OV_PAD_X360 ? CONSOLE_X360 : pad == OV_PAD_KEYBOARD ? CONSOLE_PC : CONSOLE_PS;
+  return pad == OV_PAD_XBOX ? CONSOLE_XBOX : pad == OV_PAD_X360 ? CONSOLE_X360 : pad == OV_PAD_KEYBOARD ? CONSOLE_PC
+       : pad == OV_PAD_PS1 ? CONSOLE_PS1 : CONSOLE_PS;
 }
 
 // ---------- the rows the core adds ----------
@@ -161,10 +162,8 @@ void set_value(const OverlayRow *r, int choice, bool save) {
   } else if (r->set) {
     r->set(choice);
   }
-  if (save) {
-    std::fprintf(stderr, "[overlay] %s = %s\n", r->label, r->choices && r->choices[choice] ? r->choices[choice] : "?");   // port change: a log line per change
-    settings_save();
-  }
+  if (save) settings_save();
+  std::fprintf(stderr, "[overlay] %s = %s\n", r->label, r->choices ? r->choices[choice] : std::to_string(choice).c_str());   // setting audits read the logs
 }
 
 // ---------- the menu ----------
@@ -448,7 +447,7 @@ void core_load() {
   c.info = overlay_game_info();
   c.rows = overlay_game_rows(&c.nrows);
   c.controls = overlay_game_controls(&c.ncontrols);
-  { std::lock_guard<std::mutex> g(c.lock); input_map_init(c.map, console_of_pad(c.info->pad)); }
+  { std::lock_guard<std::mutex> g(c.lock); input_map_init(c.map, console_of_pad(c.info->pad)); c.map.stick_as_dpad = c.info->stick_as_dpad != 0; }
   for (int i = 0; i < c.ncontrols; i++)
     input_map_set_default(c.map, c.controls[i].console_control, c.controls[i].default_key, c.controls[i].default_key_neg);
 
@@ -464,6 +463,13 @@ void core_load() {
   c.game_dir = path("game", "game");
   c.saves_dir = path("saves", "saves");
   c.logs_dir = path("logs", "logs");
+  if (c.info->paths) {                          // the port's own folders (its game-dir variable) beat paths.ini
+    OverlayPaths p = {nullptr, nullptr, nullptr};
+    c.info->paths(&p);
+    if (p.game && *p.game) c.game_dir = p.game;
+    if (p.saves && *p.saves) c.saves_dir = p.saves;
+    if (p.logs && *p.logs) c.logs_dir = p.logs;
+  }
   c.port_version = paths.count("port_version") ? paths["port_version"] : OVERLAY_PORT_VERSION;
   c.installer_version = paths.count("installer_version") ? paths["installer_version"] : "";
   c.installed = paths.count("installed") ? paths["installed"] : "";

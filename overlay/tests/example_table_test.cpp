@@ -79,7 +79,7 @@ int main() {
   }
   act(ACT_TEST);                                           // and the live test
   d.clear(); draw_menu(d, 1280, 720);
-  CHECK(d.has_text("Cross") && d.has_text_containing("The game receives"));
+  CHECK(d.has_text("Cross (A)") && d.has_text_containing("The game receives"));
 
   // the dynamic row: its list shrinks with the scaling
   int scale_row = -1, rate_row = -1;

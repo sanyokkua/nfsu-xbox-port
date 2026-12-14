@@ -18,7 +18,16 @@ struct RecordingDraw : ov::Draw {
   float max_x = 0, max_y = 0;                       // the farthest a shape reaches inside its clip
   std::vector<std::array<float, 4>> clip;
 
-  void clear() { texts.clear(); clip.clear(); shapes = clips = 0; max_x = max_y = 0; }
+  float em = 0.55f;                                 // average glyph width per size; raise it to test a wide font
+  std::vector<bool> text_cut;                       // per text: did it reach past the right edge of its clip?
+  void clear() { texts.clear(); text_cut.clear(); clip.clear(); shapes = clips = 0; max_x = max_y = 0; }
+  // true when a text containing `s` was cut off by its clip (or when there is none)
+  bool text_clipped(const char *s) const {
+    bool found = false;
+    for (size_t i = 0; i < texts.size(); i++)
+      if (texts[i].find(s) != std::string::npos) { found = true; if (text_cut[i]) return true; }
+    return !found;
+  }
   bool has_text(const char *s) const {
     for (const std::string &t : texts)
       if (t == s) return true;
@@ -48,8 +57,11 @@ struct RecordingDraw : ov::Draw {
   void circle(float, float, float, ov::Color) override { shapes++; }
   void circle_outline(float, float, float, float, ov::Color) override { shapes++; }
   void triangle(float, float, float, float, float, float, ov::Color) override { shapes++; }
-  void text(float, float, float, ov::Color, const char *s) override { texts.push_back(s); }
-  float measure_text(float size, const char *s) override { return 0.55f * size * (float)std::strlen(s); }
+  void text(float x, float, float size, ov::Color, const char *s) override {
+    texts.push_back(s);
+    text_cut.push_back(!clip.empty() && x + measure_text(size, s) > clip.back()[2] + 0.5f);
+  }
+  float measure_text(float size, const char *s) override { return em * size * (float)std::strlen(s); }
   void push_clip(float x, float y, float w, float h) override { clips++; clip.push_back({x, y, x + w, y + h}); }
   void pop_clip() override { clips--; clip.pop_back(); }
 };

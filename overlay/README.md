@@ -61,6 +61,11 @@ The player folder is `~/Library/Application Support/<title>/`, or `<PREFIX>_PLAY
 ```sh
 tests/compile_check.sh                     # compiles everything with -Wall -Wextra -Werror, links each
                                            # backend with each SDL adapter, builds and runs the three tests
+                                           # SDL2, SDL3 and the Vulkan headers are optional: a missing one is skipped
+                                           # ("skipped: no X"); set SDL3_INCLUDE, SDL3_LIB, SDL2_INCLUDE, SDL2_LIB,
+                                           # VULKAN_INCLUDE to say where they are
+tests/cmake_version_check.sh               # OVERLAY_PORT_VERSION: a preset wins, else <project root>/VERSION, else dev
+tests/sdl2_key_test.cpp                    # keys are scancodes, through the SDL2 adapter (needs SDL2)
 cmake -DOVERLAY_BUILD_TESTS=ON ...         # the same tests through ctest (see overlay.cmake)
 ```
 
