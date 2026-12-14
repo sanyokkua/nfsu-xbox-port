@@ -166,7 +166,36 @@ static void irql_track(KIRQL old_level, KIRQL new_level, void *ra)
     }
 }
 
-/* clean-room: K2 (see facts-rt-kernel.md) */
+/* The thread's own IRQL. Crossing DISPATCH_LEVEL takes or gives back the
+ * dispatch lock (guest_sched.c): raised, no ISR or DPC runs beside it. */
+KIRQL xbox_CurrentIrql(void)
+{
+    return g_current_irql;
+}
+
+/* Bracket a host-delivered ISR or DPC at the level it expects; the caller's
+ * level comes back afterwards whatever the routine left behind. */
+int xbox_IrqlEnterInterrupt(int level)
+{
+    KIRQL old = g_current_irql;
+    if (old != (KIRQL)level) {
+        xbox_dispatch_transition(old, (KIRQL)level);
+        irql_track(old, (KIRQL)level, IRQL_CALLER());
+        g_current_irql = (KIRQL)level;
+    }
+    return old;
+}
+
+void xbox_IrqlLeaveInterrupt(int saved)
+{
+    KIRQL old = g_current_irql;
+    if (old != (KIRQL)saved) {
+        irql_track(old, (KIRQL)saved, IRQL_CALLER());
+        g_current_irql = (KIRQL)saved;
+        xbox_dispatch_transition(old, (KIRQL)saved);
+    }
+}
+
 /*
  * KfRaiseIrql - Raises IRQL to the specified level.
  * Returns the previous IRQL. Uses __fastcall (ECX = NewIrql).
@@ -175,6 +204,8 @@ KIRQL __fastcall xbox_KfRaiseIrql(KIRQL NewIrql)
 {
     KIRQL old = g_current_irql;
 
+    xbox_dispatch_transition(old, NewIrql);
+
     if (NewIrql < old) {
         xbox_log(XBOX_LOG_WARN, XBOX_LOG_HAL,
             "KfRaiseIrql: attempt to lower IRQL from %d to %d (use KfLowerIrql)",
@@ -182,7 +213,6 @@ KIRQL __fastcall xbox_KfRaiseIrql(KIRQL NewIrql)
     }
 
     irql_track(old, NewIrql, IRQL_CALLER());
-    /* clean-room: K2 (see facts-rt-kernel.md) */
     g_current_irql = NewIrql;
     return old;
 }
@@ -218,9 +248,12 @@ VOID __fastcall xbox_KfLowerIrql(KIRQL NewIrql)
             g_current_irql, NewIrql);
     }
 
-    irql_track(g_current_irql, NewIrql, IRQL_CALLER());
-    /* clean-room: K2 (see facts-rt-kernel.md) */
-    g_current_irql = NewIrql;
+    {
+        KIRQL old = g_current_irql;
+        irql_track(old, NewIrql, IRQL_CALLER());
+        g_current_irql = NewIrql;
+        xbox_dispatch_transition(old, NewIrql);
+    }
 }
 
 /*
@@ -230,8 +263,8 @@ KIRQL __stdcall xbox_KeRaiseIrqlToDpcLevel(void)
 {
     KIRQL old = g_current_irql;
 
+    xbox_dispatch_transition(old, DISPATCH_LEVEL);
     irql_track(old, DISPATCH_LEVEL, IRQL_CALLER());
-    /* clean-room: K2 (see facts-rt-kernel.md) */
     g_current_irql = DISPATCH_LEVEL;
     return old;
 }
@@ -659,11 +692,12 @@ VOID __stdcall xbox_AvSendTVEncoderOption(
          * HDTV pack keeps 480p/720p available to titles that offer them;
          * NTSC-M and 60Hz are the North American retail default, and match
          * the region reported by ExQueryNonVolatileSetting. */
-        /* clean-room: K20 (see facts-rt-kernel.md) */
+        /* Widescreen is a flag in the same word; D3D's CreateDevice fails a
+         * widescreen request without it. */
         *Result = AV_PACK_HDTV
                 | (AV_STANDARD_NTSC_M << AV_STANDARD_SHIFT)
-                /* clean-room: K20 (see facts-rt-kernel.md) */
-                | AV_REFRESH_60Hz;
+                | AV_REFRESH_60Hz
+                | (xbox_video_widescreen() ? XC_VIDEO_FLAGS_WIDESCREEN : 0);
         break;
 
     case AV_OPTION_QUERY_MODE:

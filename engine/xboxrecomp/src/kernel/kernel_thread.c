@@ -191,15 +191,15 @@ NTSTATUS __stdcall xbox_KeDelayExecutionThread(
         ms = (DWORD)(diff / 10000);
     }
 
-    /* clean-room: K3 (see facts-rt-kernel.md) */
+    xbox_kernel_depth_add(-1);          /* asleep: holds nothing */
     if (Alertable) {
         DWORD result = SleepEx(ms, TRUE);
-        /* clean-room: K3 (see facts-rt-kernel.md) */
+        xbox_kernel_depth_add(1);
         if (result == WAIT_IO_COMPLETION)
             return STATUS_ALERTED;
     } else {
         Sleep(ms);
-        /* clean-room: K3 (see facts-rt-kernel.md) */
+        xbox_kernel_depth_add(1);
     }
 
     return STATUS_SUCCESS;
@@ -348,12 +348,19 @@ NTSTATUS __stdcall xbox_NtDuplicateObject(
     return STATUS_SUCCESS;
 }
 
-/* clean-room: K3 (see facts-rt-kernel.md) */
+/*
+ * The target is stopped at a safe point: not inside a kernel call, where it
+ * may hold a bridge lock, the C library's stderr lock or the heap lock (CRI's
+ * movie scheduler suspends and resumes its threads constantly, and a thread
+ * frozen in one of those froze the game). While its kernel depth is above 0
+ * it is resumed, given a turn and suspended again, for at most 100 ms.
+ */
 NTSTATUS __stdcall xbox_NtSuspendThread(
     HANDLE ThreadHandle,
     PULONG PreviousSuspendCount)
 {
-    /* clean-room: K3 (see facts-rt-kernel.md) */
+    DWORD tid = GetThreadId(ThreadHandle);
+    ULONGLONG give_up = GetTickCount64() + 100;
     DWORD prev;
 
     /*
@@ -362,12 +369,18 @@ NTSTATUS __stdcall xbox_NtSuspendThread(
      * the two are not interchangeable: -1 must become an error status rather
      * than a suspend count of 0xFFFFFFFF.
      */
-    /* clean-room: K3 (see facts-rt-kernel.md) */
-    prev = SuspendThread(ThreadHandle);
-    if (prev == (DWORD)-1) {
-        xbox_log(XBOX_LOG_ERROR, XBOX_LOG_THREAD,
-            "NtSuspendThread: SuspendThread failed (error %u)", GetLastError());
-        return STATUS_UNSUCCESSFUL;
+    for (;;) {
+        prev = SuspendThread(ThreadHandle);
+        if (prev == (DWORD)-1) {
+            xbox_log(XBOX_LOG_ERROR, XBOX_LOG_THREAD,
+                "NtSuspendThread: SuspendThread failed (error %u)", GetLastError());
+            return STATUS_UNSUCCESSFUL;
+        }
+        if (!tid || tid == GetCurrentThreadId() || prev > 0
+                || xbox_kernel_depth_of(tid) <= 0 || GetTickCount64() >= give_up)
+            break;
+        ResumeThread(ThreadHandle);
+        SwitchToThread();
     }
 
     if (PreviousSuspendCount)
@@ -390,10 +403,8 @@ NTSTATUS __stdcall xbox_NtResumeThread(
     if (prev == (DWORD)-1) {
         xbox_log(XBOX_LOG_ERROR, XBOX_LOG_THREAD,
             "NtResumeThread: ResumeThread failed (error %u)", GetLastError());
-        /* clean-room: K18 (see facts-rt-kernel.md) */
         return STATUS_UNSUCCESSFUL;
     }
-    /* clean-room: K18 (see facts-rt-kernel.md) */
 
     if (PreviousSuspendCount)
         *PreviousSuspendCount = (ULONG)prev;

@@ -200,8 +200,10 @@ NTSTATUS __stdcall xbox_NtWaitForSingleObject(
     PLARGE_INTEGER Timeout)
 {
     DWORD ms = xbox_nt_timeout_to_ms(Timeout);
-    /* clean-room: K3 (see facts-rt-kernel.md) */
-    DWORD result = WaitForSingleObjectEx(Handle, ms, Alertable);
+    DWORD result;
+    xbox_kernel_depth_add(-1);          /* blocked: holds nothing */
+    result = WaitForSingleObjectEx(Handle, ms, Alertable);
+    xbox_kernel_depth_add(1);
     return xbox_wait_result_to_ntstatus(result, 1);
 }
 
@@ -221,9 +223,9 @@ NTSTATUS __stdcall xbox_NtWaitForSingleObjectEx(
      */
     (void)WaitMode;
 
-    /* clean-room: K3 (see facts-rt-kernel.md) */
+    xbox_kernel_depth_add(-1);
     result = WaitForSingleObjectEx(Handle, ms, Alertable);
-    /* clean-room: K3 (see facts-rt-kernel.md) */
+    xbox_kernel_depth_add(1);
     return xbox_wait_result_to_ntstatus(result, 1);
 }
 
@@ -241,9 +243,9 @@ NTSTATUS __stdcall xbox_NtWaitForMultipleObjectsEx(
     /* WaitType: 0 = WaitAll, 1 = WaitAny (matches NT definitions) */
     bWaitAll = (WaitType == 0) ? TRUE : FALSE;
 
-    /* clean-room: K3 (see facts-rt-kernel.md) */
+    xbox_kernel_depth_add(-1);
     result = WaitForMultipleObjectsEx(Count, Handles, bWaitAll, ms, Alertable);
-    /* clean-room: K3 (see facts-rt-kernel.md) */
+    xbox_kernel_depth_add(1);
     return xbox_wait_result_to_ntstatus(result, Count);
 }
 
@@ -264,8 +266,10 @@ NTSTATUS __stdcall xbox_KeWaitForSingleObject(
 
     HANDLE hObject = (HANDLE)Object;
     DWORD ms = xbox_nt_timeout_to_ms(Timeout);
-    /* clean-room: K3 (see facts-rt-kernel.md) */
-    DWORD result = WaitForSingleObjectEx(hObject, ms, Alertable);
+    DWORD result;
+    xbox_kernel_depth_add(-1);
+    result = WaitForSingleObjectEx(hObject, ms, Alertable);
+    xbox_kernel_depth_add(1);
     return xbox_wait_result_to_ntstatus(result, 1);
 }
 
@@ -287,10 +291,10 @@ NTSTATUS __stdcall xbox_KeWaitForMultipleObjects(
     DWORD ms = xbox_nt_timeout_to_ms(Timeout);
 
     /* Objects[] is an array of PVOID which we treat as HANDLE[] */
-    /* clean-room: K3 (see facts-rt-kernel.md) */
-    DWORD result = WaitForMultipleObjectsEx(Count, (HANDLE*)Objects,
-                                            bWaitAll, ms, Alertable);
-    /* clean-room: K3 (see facts-rt-kernel.md) */
+    DWORD result;
+    xbox_kernel_depth_add(-1);
+    result = WaitForMultipleObjectsEx(Count, (HANDLE*)Objects, bWaitAll, ms, Alertable);
+    xbox_kernel_depth_add(1);
     return xbox_wait_result_to_ntstatus(result, Count);
 }
 

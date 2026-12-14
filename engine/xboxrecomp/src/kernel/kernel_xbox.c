@@ -120,14 +120,23 @@ NTSTATUS __stdcall xbox_XeUnloadSection(PXBE_SECTION_HEADER Section)
  * settings. On real hardware these are stored in the 256-byte EEPROM on the
  * SMBus. For recompilation, we return sensible defaults:
  *   - Region: North America
- /* clean-room: K20 (see facts-rt-kernel.md) */
- *   - Video: NTSC, widescreen+HDTV enabled
+ *   - Video: NTSC, widescreen unless RECOMP_WIDESCREEN=0
  *   - Language: English
  *   - Audio: Stereo, Dolby Digital
  *   - DVD Region: Region 1 (North America)
  * ============================================================================ */
 
-/* clean-room: K20 (see facts-rt-kernel.md) */
+/* Widescreen output: on unless RECOMP_WIDESCREEN starts with '0'. Read once. */
+int xbox_video_widescreen(void)
+{
+    static int on = -1;
+    if (on < 0) {
+        const char *v = getenv("RECOMP_WIDESCREEN");
+        on = !(v && *v == '0');
+    }
+    return on;
+}
+
 NTSTATUS __stdcall xbox_ExQueryNonVolatileSetting(
     ULONG ValueIndex, PULONG Type, PVOID Value, ULONG ValueLength, PULONG ResultLength)
 {
@@ -148,11 +157,9 @@ NTSTATUS __stdcall xbox_ExQueryNonVolatileSetting(
         break;
 
     case XC_VIDEO:
-        /* clean-room: K20 (see facts-rt-kernel.md) */
-        /* NTSC with widescreen and HDTV support enabled */
+        /* The widescreen flag, or nothing (4:3) */
         if (ValueLength >= sizeof(ULONG)) {
-            /* clean-room: K20 (see facts-rt-kernel.md) */
-            *(PULONG)Value = XC_VIDEO_FLAGS_WIDESCREEN | XC_VIDEO_FLAGS_HDTV;
+            *(PULONG)Value = xbox_video_widescreen() ? XC_VIDEO_FLAGS_WIDESCREEN : 0;
             if (Type) *Type = 4; /* REG_DWORD */
             if (ResultLength) *ResultLength = sizeof(ULONG);
         }
