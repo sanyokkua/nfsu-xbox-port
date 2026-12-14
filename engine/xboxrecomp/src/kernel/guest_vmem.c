@@ -123,6 +123,13 @@ static int extvma_commit(uint32_t start, uint32_t end)
                 host, end - start, GetLastError());
         return 0;
     }
+    {   /* Once, so a run says whether the title used the space above RAM at all. */
+        static int said;
+        if (!said) {
+            said = 1;
+            fprintf(stderr, "  Extended VMA: first guest page above RAM mapped at 0x%08X\n", start);
+        }
+    }
     return 1;
 }
 
@@ -133,6 +140,13 @@ static int range_is_free(uint32_t start, uint32_t end)
     for (p = page_index(start); p < page_index(end); ++p) {
         if (s_pages[p].state != 0)
             return 0;
+    }
+    {   /* Once, so a run says whether the title used the space above RAM at all. */
+        static int said;
+        if (!said) {
+            said = 1;
+            fprintf(stderr, "  Extended VMA: first guest page above RAM mapped at 0x%08X\n", start);
+        }
     }
     return 1;
 }

@@ -154,6 +154,7 @@ int nfsu2_game_main(void)
 {
     static const char *const defaults[][2] = {
         { "RECOMP_VBLANK", "1" }, { "RECOMP_AC97_READY", "plain" }, { "RECOMP_USB", "1" }, { "RECOMP_PB_EXEC", "1" },
+        { "RECOMP_EXT_VMA", "1" },   /* guest address space above physical RAM, always on for this game */
     };
     const char *dir = nfsu1_game_dir();
     char path[1024];
