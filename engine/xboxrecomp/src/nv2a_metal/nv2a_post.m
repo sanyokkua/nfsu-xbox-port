@@ -743,14 +743,18 @@ static struct {
     double prev_t, window_t0, window_peak_ms;
     unsigned window_frames;
     unsigned rate_out, peak_out;        /* the last finished window, as drawn */
-    int forced;                         /* NFSU2_FPS_COUNTER=1; -1 not read yet */
-} s_fps = { .forced = -1 };
+    int env_read;                       /* NFSU2_FPS_COUNTER looked at */
+} s_fps;
 
 static void fps_measure(double now)
 {
-    if (s_fps.forced < 0) {
+    if (!s_fps.env_read) {
+        /* NFSU2_FPS_COUNTER=1 turns the counter on once; Cmd+Option+F and the overlay row
+         * can still turn it off (the switch is the shared global, not a separate force) */
         const char *e = getenv("NFSU2_FPS_COUNTER");
-        s_fps.forced = e && e[0] == '1';
+        s_fps.env_read = 1;
+        if (e && e[0] == '1')
+            nv2a_mtl_fps_overlay = 1;
         s_fps.window_t0 = now;
     }
     if (s_fps.prev_t > 0.0) {
@@ -779,7 +783,7 @@ void nv2a_post_fps_counter(id<MTLCommandBuffer> cb, id<MTLTexture> dst)
     unsigned rate;
 
     fps_measure(CACurrentMediaTime());
-    if (!(nv2a_mtl_fps_overlay || s_fps.forced) || !s_pipe.solid || !cb || !dst)
+    if (!nv2a_mtl_fps_overlay || !s_pipe.solid || !cb || !dst)
         return;
 
     height = (float)dst.height;
