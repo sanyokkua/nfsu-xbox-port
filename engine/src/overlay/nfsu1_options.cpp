@@ -183,7 +183,7 @@ static const OverlayControl g_controls[] = {
   {XB_Y, "Shift down; help in menus", "Left Shift", nullptr},
   {XB_BLACK, "Look back", "E", nullptr},
   {XB_WHITE, "Change camera", "Q", nullptr},
-  {XB_START, "Pause", "Return|Keypad Enter|P", nullptr},
+  {XB_START, "Pause", "P|Return|Keypad Enter", nullptr},
   {XB_BACK, "Reset car", "Tab", nullptr},
   {XB_UP, "Menus: highlight", "Up", nullptr},
   {XB_DOWN, "Menus: highlight", "Down", nullptr},

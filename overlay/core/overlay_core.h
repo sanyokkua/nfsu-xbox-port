@@ -10,6 +10,7 @@
 
 #include <atomic>
 #include <deque>
+#include <functional>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -153,6 +154,17 @@ bool write_bmp(const char *path, int w, int h, const uint8_t *pixels, bool rgba)
 
 // overlay_draw.cpp
 void draw_menu(Draw &d, float width, float height);
+
+// Text helpers of the layout (pure: the width of a text comes from `measure`, so the tests need no font).
+using Measure = std::function<float(const std::string &)>;
+// "Return, Keypad Enter": as many key names as fit in `width`, then " +N" for the rest. At least the first name is shown.
+std::string key_names(const std::vector<std::string> &keys, float width, const Measure &measure);
+// The keys of a control for the table: its names; an axis: "negative / positive", each half in half of the width.
+std::string key_text(const InputMap &m, int ctl, float width, const Measure &measure);
+// Lines of at most `width`: breaks at spaces; a word that is too long breaks after a '/', else at any character.
+std::vector<std::string> wrap_text(const std::string &s, float width, const Measure &measure);
+// The home folder written as "~" (`home` is the folder, no trailing slash).
+std::string home_to_tilde(const std::string &s, const std::string &home);
 
 }  // namespace ov
 

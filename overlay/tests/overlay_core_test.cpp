@@ -467,6 +467,50 @@ static void test_event_queue_cap() {
   CHECK(!input_map_key_is_down(core().map, "Left"));       // the last key-up arrived
 }
 
+// the key column shows the key names, as many as fit; long words in the help break at '/'
+static void test_text_helpers() {
+  Measure m = [](const std::string &s) { return (float)s.size(); };   // one unit per character
+  std::vector<std::string> ks = {"Return", "Keypad Enter", "Space"};
+  CHECK(key_names({}, 50, m) == "-");
+  CHECK(key_names({"P"}, 50, m) == "P");
+  CHECK(key_names(ks, 100, m) == "Return, Keypad Enter, Space");
+  CHECK(key_names(ks, 27, m) == "Return, Keypad Enter, Space");
+  CHECK(key_names(ks, 26, m) == "Return, Keypad Enter +1");
+  CHECK(key_names(ks, 22, m) == "Return +2");           // "Return, Keypad Enter +1" is 23 wide
+  CHECK(key_names(ks, 3, m) == "Return +2");            // never less than the first key
+  CHECK(key_names({"Return", "A"}, 9, m) == "Return, A");
+  CHECK(key_names({"Return", "A"}, 8, m) == "Return +1");
+  fresh();
+  InputMap &im = core().map;
+  int ctl = -1;
+  for (int i = 0; i < (int)im.key.size(); i++)
+    if (control_is_axis(im.console, i) && !im.key[i].empty()) { ctl = i; break; }
+  CHECK(ctl >= 0);
+  if (ctl >= 0) {
+    im.key[ctl] = {"D", "Right"}; im.key_neg[ctl] = {"A"};
+    CHECK(key_text(im, ctl, 100, m) == "A / D, Right");
+    CHECK(key_text(im, ctl, 11, m) == "A / D +1");
+  }
+  CHECK(key_text(im, -1, 100, m) == "");
+
+  auto lines = wrap_text("hello big world", 9, m);
+  CHECK(lines.size() == 2 && lines[0] == "hello big" && lines[1] == "world");
+  lines = wrap_text("see /a/bb/ccc/dd end", 8, m);        // breaks after '/'
+  CHECK(lines.size() == 4 && lines[0] == "see" && lines[1] == "/a/bb/" && lines[2] == "ccc/dd" && lines[3] == "end");
+  lines = wrap_text("aaaaaaaaaa", 4, m);                   // no '/': at any character
+  CHECK(lines.size() == 3 && lines[0] == "aaaa" && lines[1] == "aaaa" && lines[2] == "aa");
+  lines = wrap_text("/xxxxxxxxxx/y", 4, m);
+  for (const std::string &l : lines) CHECK(m(l) <= 4);
+  { std::string j; for (const std::string &l : lines) j += l; CHECK(j == "/xxxxxxxxxx/y"); }
+  CHECK(wrap_text("", 10, m).empty());
+
+  CHECK(home_to_tilde("A Finder window at /home/me/Library/x.", "/home/me") == "A Finder window at ~/Library/x.");
+  CHECK(home_to_tilde("at /home/me", "/home/me") == "at ~");
+  CHECK(home_to_tilde("at /home/meow/x", "/home/me") == "at /home/meow/x");
+  CHECK(home_to_tilde("at /home/me/a and /home/me/b", "/home/me") == "at ~/a and ~/b");
+  CHECK(home_to_tilde("at /x", "") == "at /x" && home_to_tilde("at /x", "/") == "at /x");
+}
+
 static void test_draw_and_mouse() {
   fresh();
   RecordingDraw d;
@@ -749,6 +793,7 @@ int main() {
   test_test_mode();
   test_jobs();
   test_event_queue_cap();
+  test_text_helpers();
   test_draw_and_mouse();
   test_game_read_ports();
   test_game_read_inject();

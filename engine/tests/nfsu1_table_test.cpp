@@ -80,7 +80,7 @@ int main() {
     CHECK((controls[i].default_key_neg != nullptr) == control_is_axis(CONSOLE_XBOX, controls[i].console_control));
   }
   CHECK(input_map_keys_text(core().map.key[XB_A]) == "Return|Keypad Enter");
-  CHECK(input_map_keys_text(core().map.key[XB_START]) == "Return|Keypad Enter|P");
+  CHECK(input_map_keys_text(core().map.key[XB_START]) == "P|Return|Keypad Enter");
   CHECK(std::string(overlay_game_info()->title) == "NFS Underground" && overlay_game_info()->pad == OV_PAD_XBOX);
 
   // rows do what they say

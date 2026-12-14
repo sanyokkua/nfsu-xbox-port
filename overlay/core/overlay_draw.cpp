@@ -5,7 +5,9 @@
 // Every shape and every hit rectangle is made here, so a click can be turned into an action by the core.
 #include <algorithm>
 #include <cmath>
+#include <cctype>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <string>
 #include <vector>
@@ -57,21 +59,7 @@ void text_mid(Frame &f, float cx, float cy, float size, Color c, const std::stri
 }
 
 std::vector<std::string> wrap(Frame &f, float size, float width, const std::string &s) {
-  std::vector<std::string> lines;
-  std::string line, word;
-  auto flush_word = [&]() {
-    if (word.empty()) return;
-    std::string t = line.empty() ? word : line + " " + word;
-    if (!line.empty() && text_w(f, size, t) > width) { lines.push_back(line); line = word; }
-    else line = t;
-    word.clear();
-  };
-  for (char ch : s) {
-    if (ch == ' ') flush_word(); else word += ch;
-  }
-  flush_word();
-  if (!line.empty()) lines.push_back(line);
-  return lines;
+  return wrap_text(s, width, [&](const std::string &t) { return text_w(f, size, t); });
 }
 
 // ---------- small shapes ----------
@@ -214,16 +202,6 @@ void keyboard(Frame &f, float ox, float oy, float k, int hi) {
     d.round_rect_outline(x, y, key.w * k, 30 * k, 5 * k, 1.2f, used ? kAccent : kBodyLine);
     text_mid(f, x + key.w * k / 2, y + 15 * k, 12 * k, down ? rgba(6, 18, 31) : kInk, key.label);
   }
-}
-
-// What the table shows for a control's keys: the first key and how many more ("Return +1"); an axis: "- key / + key".
-std::string key_text(const InputMap &m, int ctl) {
-  if (ctl < 0 || ctl >= (int)m.key.size()) return "";
-  auto one = [&](const std::vector<std::string> &l) {
-    return l.empty() ? std::string("-") : l[0] + (l.size() > 1 ? " +" + std::to_string(l.size() - 1) : "");
-  };
-  if (control_is_axis(m.console, ctl)) return one(m.key_neg[ctl]) + " / " + one(m.key[ctl]);
-  return m.key[ctl].empty() ? "" : one(m.key[ctl]);
 }
 
 // ---------- a flow of text and arrows, wrapped at a width ----------
@@ -411,7 +389,8 @@ void pad_item(Frame &f, float x, float y, float w, float h, int idx, bool focuse
 
   // the mapping table
   float tx = x + dw + fs(f, 20), tw = w - dw - fs(f, 20), rowh = fs(f, 28), size = fs(f, 16);
-  float c1 = tx, c2 = tx + tw * 0.34f, c3 = tx + tw * 0.56f;
+  float c1 = tx, c2 = tx + tw * 0.25f, c3 = tx + tw * 0.60f;
+  float key_w = c3 - c2 - fs(f, 12) - fs(f, 8);          // the room for the key names: the chip's padding and a gap
   const ConsoleDef &def = console_def(c.map.console);
   text_c(f, c1, y + rowh / 2, fs(f, 13.5f), kDim, c.info->pad == OV_PAD_KEYBOARD ? "Pad button" : "Button");
   text_c(f, c2, y + rowh / 2, fs(f, 13.5f), kDim, "Key");
@@ -429,7 +408,7 @@ void pad_item(Frame &f, float x, float y, float w, float h, int idx, bool focuse
     std::string key = "";
     {
       std::lock_guard<std::mutex> g(c.lock);
-      key = key_text(c.map, ctl);
+      key = key_text(c.map, ctl, key_w, [&](const std::string &t) { return text_w(f, size * 0.9f, t); });
     }
     if (wait) key = control_is_axis(c.map.console, ctl) ? (c.wait_half ? "press the + key..." : "press the - key...") : "press a key...";
     float kw = text_w(f, size * 0.9f, key) + fs(f, 12);
@@ -510,13 +489,15 @@ void help_strip(Frame &f, const std::vector<Item> &it, float x, float y, float w
   const std::string *texts[3] = {&hp.what, &hp.see, &hp.risk};
   const char *titles[3] = {hp.t1, hp.t2, hp.t3};
   float cw = (w - fs(f, 52)) / 3.0f, size = fs(f, 16.5f), lh = fs(f, 21);
+  const char *home_env = std::getenv("HOME");
+  std::string home = home_env ? home_env : "";
   for (int i = 0; i < 3; i++) {
     float cx = x + fs(f, 26) + i * (cw + fs(f, 0));
     float colw = cw - fs(f, 18);
     d.push_clip(cx, y, colw + fs(f, 6), h);
     text_c(f, cx, y + fs(f, 20), fs(f, 14), i == 2 ? kWarn : kInk, titles[i]);
     float ty = y + fs(f, 36);
-    for (const std::string &l : wrap(f, size, colw, *texts[i])) {
+    for (const std::string &l : wrap(f, size, colw, home_to_tilde(*texts[i], home))) {
       if (ty + lh > y + h) break;
       text_c(f, cx, ty + lh / 2, size, rgba(201, 208, 215), l);
       ty += lh;
@@ -649,6 +630,78 @@ void draw_menu(Draw &d, float W, float H) {
   help_strip(f, it, f.rx, f.ry + f.rh, f.rw, hs);
   footer(f, f.px, f.py + f.ph - fh, f.pw, fh);
   if (c.modal) exit_box(f);
+}
+
+// ---------- text helpers (pure) ----------
+std::string key_names(const std::vector<std::string> &keys, float width, const Measure &measure) {
+  if (keys.empty()) return "-";
+  for (size_t k = keys.size(); k >= 1; k--) {
+    std::string t;
+    for (size_t i = 0; i < k; i++) t += (i ? ", " : "") + keys[i];
+    if (k < keys.size()) t += " +" + std::to_string(keys.size() - k);
+    if (k == 1 || measure(t) <= width) return t;
+  }
+  return keys[0];
+}
+
+std::string key_text(const InputMap &m, int ctl, float width, const Measure &measure) {
+  if (ctl < 0 || ctl >= (int)m.key.size()) return "";
+  if (control_is_axis(m.console, ctl)) {
+    float half = (width - measure(" / ")) / 2;
+    return key_names(m.key_neg[ctl], half, measure) + " / " + key_names(m.key[ctl], half, measure);
+  }
+  return m.key[ctl].empty() ? "" : key_names(m.key[ctl], width, measure);
+}
+
+std::vector<std::string> wrap_text(const std::string &s, float width, const Measure &measure) {
+  std::vector<std::string> lines;
+  std::string line;
+  auto add_word = [&](const std::string &word) {
+    std::string t = line.empty() ? word : line + " " + word;
+    if (line.empty() || measure(t) <= width) { line = t; return; }
+    lines.push_back(line);
+    line = word;
+  };
+  // a word wider than the width: pieces that end at '/', and any piece still too wide, character by character
+  auto add_long = [&](const std::string &word) {
+    if (!line.empty()) { lines.push_back(line); line.clear(); }
+    std::vector<std::string> tokens;
+    std::string tok;
+    for (char ch : word) { tok += ch; if (ch == '/') { tokens.push_back(tok); tok.clear(); } }
+    if (!tok.empty()) tokens.push_back(tok);
+    for (const std::string &t : tokens) {
+      if (!line.empty() && measure(line + t) <= width) { line += t; continue; }
+      if (!line.empty()) { lines.push_back(line); line.clear(); }
+      for (char ch : t) {
+        if (!line.empty() && measure(line + ch) > width) { lines.push_back(line); line.clear(); }
+        line += ch;
+      }
+    }
+  };
+  std::string word;
+  auto flush_word = [&]() {
+    if (word.empty()) return;
+    if (measure(word) > width) add_long(word); else add_word(word);
+    word.clear();
+  };
+  for (char ch : s) {
+    if (ch == ' ') flush_word(); else word += ch;
+  }
+  flush_word();
+  if (!line.empty()) lines.push_back(line);
+  return lines;
+}
+
+std::string home_to_tilde(const std::string &s, const std::string &home) {
+  if (home.size() < 2) return s;
+  std::string out;
+  for (size_t i = 0; i < s.size();) {
+    size_t e = i + home.size();
+    bool at = s.compare(i, home.size(), home) == 0 && (i == 0 || s[i - 1] != '/' ) &&
+              (e >= s.size() || s[e] == '/' || !std::isalnum((unsigned char)s[e]));
+    if (at) { out += '~'; i = e; } else out += s[i++];
+  }
+  return out;
 }
 
 }  // namespace ov
