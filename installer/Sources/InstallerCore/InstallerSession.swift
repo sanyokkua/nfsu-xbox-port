@@ -1,0 +1,273 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 The porting kit authors
+
+import Foundation
+import CryptoKit
+
+public enum SessionEvent {
+    case line(ProtocolLine)
+    case ended(RunOutcome)
+    case rollbackFinished
+}
+
+public struct InstallRequest {
+    public var mode: InstallerModel.Mode
+    public var source: String?
+    public var probe: ProbeResult?
+    public var targets: ResolvedTargets
+    public init(mode: InstallerModel.Mode, source: String?, probe: ProbeResult?, targets: ResolvedTargets) {
+        self.mode = mode; self.source = source; self.probe = probe; self.targets = targets
+    }
+}
+
+/// The file and process side of the installer: probe, run the install script, keep the manifest,
+/// roll back, remove. Blocking calls; the app runs them on a background queue.
+public final class InstallerSession {
+    public let config: PortConfig
+    public let resources: URL
+    public let home: URL
+    /// Extra variables for the probe and the install script (tests only; the player's run adds none).
+    public let extraEnvironment: [String: String]
+
+    private let lock = NSLock()
+    private var runner: ProcessRunner?
+    private var stopRequested = false
+
+    public init(config: PortConfig, resources: URL, home: URL, extraEnvironment: [String: String] = [:]) {
+        self.config = config; self.resources = resources; self.home = home; self.extraEnvironment = extraEnvironment
+    }
+
+    public var playerFolder: URL { config.playerFolder(home: home) }
+    public var manifestURL: URL { playerFolder.appendingPathComponent("install.json") }
+    public var pathsIniURL: URL { playerFolder.appendingPathComponent("paths.ini") }
+    public var kitURL: URL { resources.appendingPathComponent("kit") }
+
+    public func defaultTargets() -> ResolvedTargets {
+        config.resolvedTargets(home: home, applicationsWritable: FileManager.default.isWritableFile(atPath: "/Applications"))
+    }
+
+    public func existingInstall() -> ExistingInstall {
+        guard FileManager.default.fileExists(atPath: manifestURL.path) else {
+            return legacyInstalled() ? .legacy(legacyManifest(defaultTargets())) : .none
+        }
+        do { return .manifest(try Manifest.read(from: manifestURL)) }
+        catch ManifestError.newerSchema { return .unusable("\(config.title) was installed by a newer installer. Open that installer to change it.") }
+        catch { return .unusable("The record of the earlier install could not be read. Nothing was changed.") }
+    }
+
+    // MARK: old installer
+
+    private func legacyInstalled() -> Bool {
+        guard let l = config.legacyInstall else { return false }
+        let path = config.expand(l.marker, home: home)
+        var st = stat()
+        guard lstat(path, &st) == 0, (st.st_mode & S_IFMT) == S_IFREG else { return false }
+        guard let want = l.sha1?.lowercased(), !want.isEmpty else { return true }
+        guard let h = try? FileHandle(forReadingFrom: URL(fileURLWithPath: path)) else { return false }
+        defer { try? h.close() }
+        var sha = Insecure.SHA1()
+        while let chunk = try? h.read(upToCount: 1 << 20), !chunk.isEmpty { sha.update(data: chunk) }
+        return sha.finalize().map { String(format: "%02x", $0) }.joined() == want
+    }
+
+    /// There is no record of what the old installer made, so only the app and the game data are listed.
+    private func legacyManifest(_ t: ResolvedTargets) -> Manifest {
+        Manifest(title: config.title, portVersion: "earlier installer", installerVersion: "earlier installer", installedAt: "",
+                 source: .init(path: "", hash: "", region: ""), targets: t, created: [t.app, t.data])
+    }
+
+    // MARK: probe
+
+    public func probe(source: String) -> ProbeResult {
+        let exe = resolve(config.probe)
+        var out: [String] = []
+        let code: Int32
+        do {
+            code = try ProcessRunner().run(executable: exe, arguments: [source], environment: baseEnvironment(),
+                                           onStdout: { out.append($0) })
+        } catch { return .unreadable("The disc check could not start.") }
+        guard code == 0, let r = try? ProbeResult.decode(Data(out.joined(separator: "\n").utf8)) else {
+            return .unreadable("The disc check did not give an answer. The file may be damaged or of a type this port cannot read.")
+        }
+        return r
+    }
+
+    // MARK: install
+
+    /// Runs the install script and, on stop or failure, rolls back. `sink` is called from this thread,
+    /// in order; for `CREATED` lines the manifest is already written when the sink sees the line.
+    public func install(_ request: InstallRequest, sink: (SessionEvent) -> Void) -> RunOutcome {
+        let fm = FileManager.default
+        let t = request.targets
+        if let why = t.overlap() { sink(.ended(.failed(why))); sink(.rollbackFinished); return .failed(why) }
+        // the folders the targets sit in belong to the player's Mac: made here, never recorded, never removed
+        for p in [t.app, t.data, t.saves, t.logs] {
+            try? fm.createDirectory(at: URL(fileURLWithPath: p).deletingLastPathComponent(), withIntermediateDirectories: true)
+        }
+        var previous: Manifest? = request.mode == .install ? nil : (try? Manifest.read(from: manifestURL))
+        // a rebuild of a game the old installer made: start from its two known paths; a failure must not leave an install.json
+        let legacy = request.mode != .install && previous == nil
+        if legacy { previous = legacyManifest(request.targets) }
+        let source = request.source ?? previous?.source.path ?? ""
+        var manifest = previous ?? Manifest(
+            title: config.title, portVersion: config.version, installerVersion: config.version, installedAt: Self.now(),
+            source: .init(path: source, hash: request.probe?.hash?.value ?? "", region: request.probe?.region ?? ""),
+            targets: t, created: [])
+        manifest.targets = t
+        let before = manifest.created.count
+        // paths this run announced inside PORT_WORK, also when an earlier run had announced them (see `undo`)
+        var workAnnounced: [String] = []
+        let guardian = PathGuard(roots: t.roots)
+
+        lock.lock(); stopRequested = false; let runner = ProcessRunner(); self.runner = runner; lock.unlock()
+
+        do { try Manifest.atomicWrite(try encode(manifest), to: manifestURL) }
+        catch { return fail("The record of this install could not be written in \(playerFolder.path).", t, manifest, before, workAnnounced, previous, legacy, sink) }
+
+        // the install log: written to, never rolled back, so "Show log" works after a failure
+        let logsExisted = fm.fileExists(atPath: t.logs)
+        try? fm.createDirectory(atPath: t.logs, withIntermediateDirectories: true)
+        let logPath = t.logs + "/install-" + Self.stamp() + ".log"
+        fm.createFile(atPath: logPath, contents: nil)
+        let logFile = FileHandle(forWritingAtPath: logPath)
+        let logLock = NSLock()
+        func writeLog(_ s: String) { logLock.lock(); logFile?.write(Data((s + "\n").utf8)); logLock.unlock() }
+        writeLog("installer \(config.version), \(config.title), mode \(request.mode.rawValue)")
+        self.logPath = logPath
+
+        var env = baseEnvironment()
+        env["PORT_SOURCE"] = source
+        env["PORT_APP"] = t.app; env["PORT_DATA"] = t.data; env["PORT_SAVES"] = t.saves; env["PORT_LOGS"] = t.logs
+        env["PORT_KIT"] = kitURL.path; env["PORT_WORK"] = t.work
+        env["PORT_MODE"] = request.mode.rawValue; env["PORT_JOBS"] = String(DiskInfo.jobs())
+
+        var lastError: String?
+        var aborted = false
+        var exit: Int32 = -1
+        do {
+            exit = try runner.run(executable: resolve(config.install), environment: env, onStdout: { raw in
+                writeLog(raw)
+                let line = ProtocolLine.parse(raw)
+                switch line {
+                case .created(let path):
+                    guard guardian.isAllowed(path) else {
+                        let msg = "The install script tried to write outside the folders it may use: \(path)"
+                        writeLog("ERROR " + msg)
+                        lastError = msg; aborted = true
+                        sink(.line(.error(msg)))
+                        runner.stop()
+                        return
+                    }
+                    manifest.addCreated(path)
+                    if PathGuard.normalize(path).hasPrefix(PathGuard.normalize(t.work) + "/") { workAnnounced.append(path) }
+                    try? Manifest.atomicWrite(try encode(manifest), to: manifestURL)
+                case .error(let msg):
+                    lastError = msg
+                default: break
+                }
+                if !aborted { sink(.line(line)) }
+            }, onStderr: { writeLog("stderr: " + $0) })
+        } catch {
+            lastError = "The install script could not start. This installer may be damaged."
+        }
+        try? logFile?.close()
+
+        lock.lock(); let stopped = stopRequested; lock.unlock()
+        if stopped {
+            sink(.ended(.stopped))
+            undo(t, manifest, before, workAnnounced, previous, legacy, sink)
+            return .stopped
+        }
+        if exit == 0, lastError == nil, !aborted {
+            if !logsExisted { manifest.addCreated(t.logs) }
+            manifest.addCreated(logPath)
+            manifest.portVersion = config.version; manifest.installerVersion = config.version
+            manifest.installedAt = Self.now()
+            do {
+                try Manifest.atomicWrite(try encode(manifest), to: manifestURL)
+                try Manifest.atomicWrite(Data(manifest.pathsIni().utf8), to: pathsIniURL)
+            } catch {
+                return fail("The record of this install could not be written in \(playerFolder.path).", t, manifest, before, workAnnounced, previous, legacy, sink)
+            }
+            sink(.ended(.success))
+            return .success
+        }
+        return fail(lastError ?? "The install script stopped with an error (code \(exit)). The install log has the details.",
+                    t, manifest, before, workAnnounced, previous, legacy, sink)
+    }
+
+    /// Path of the newest install log (for Show log).
+    public private(set) var logPath: String?
+
+    /// Safe from any thread. The running install ends as stopped and is rolled back.
+    public func requestStop() {
+        lock.lock(); stopRequested = true; let r = runner; lock.unlock()
+        r?.stop()
+    }
+
+    private func fail(_ message: String, _ t: ResolvedTargets, _ m: Manifest, _ before: Int, _ workAnnounced: [String], _ previous: Manifest?, _ legacy: Bool,
+                      _ sink: (SessionEvent) -> Void) -> RunOutcome {
+        sink(.ended(.failed(message)))
+        undo(t, m, before, workAnnounced, previous, legacy, sink)
+        return .failed(message)
+    }
+
+    /// Deletes what this run created. A first install loses install.json and paths.ini too; a rebuild gets
+    /// its earlier manifest back.
+    ///
+    /// Which paths: the manifest entries added by this run, plus every path this run announced inside PORT_WORK.
+    /// A rebuild's `CREATED` for a path that an earlier run already listed (the app folder, or a leftover in PORT_WORK)
+    /// adds nothing new to the manifest, so it must not delete what the player already had: the earlier app stays.
+    /// Work files are only build leftovers, so those go even when an earlier run listed them.
+    private func undo(_ t: ResolvedTargets, _ m: Manifest, _ before: Int, _ workAnnounced: [String], _ previous: Manifest?, _ legacy: Bool, _ sink: (SessionEvent) -> Void) {
+        let again = workAnnounced.filter { !m.created.dropFirst(before).contains($0) }
+        _ = Rollback.perform(created: again + Array(m.created.dropFirst(before)), targets: t, work: t.work, saves: .rollback,
+                                 keep: config.keepPaths(data: t.data))
+        if let previous, !legacy { try? Manifest.atomicWrite(try encode(previous), to: manifestURL) }
+        else {
+            try? FileManager.default.removeItem(at: manifestURL)
+            try? FileManager.default.removeItem(at: pathsIniURL)
+        }
+        sink(.rollbackFinished)
+    }
+
+    // MARK: remove
+
+    /// Removes everything in the manifest. Saves go only when asked. install.json goes last.
+    /// Returns what was left (for example a saves folder that is not empty).
+    public func remove(_ m: Manifest, deleteSaves: Bool) -> [String] {
+        let legacy = !FileManager.default.fileExists(atPath: manifestURL.path)
+        // a game of the old installer: its app and data, and the saves only when asked; logs and the rest stay
+        let list = legacy ? m.created + (deleteSaves ? [m.targets.saves] : []) : m.created
+        let r = Rollback.perform(created: list, targets: m.targets, work: m.targets.work,
+                                 saves: deleteSaves ? .delete : .keep, keep: config.keepPaths(data: m.targets.data))
+        try? FileManager.default.removeItem(at: pathsIniURL)
+        try? FileManager.default.removeItem(at: manifestURL)
+        return r.kept + r.refused
+    }
+
+    // MARK: helpers
+
+    private func resolve(_ rel: String) -> String { resources.appendingPathComponent(rel).standardizedFileURL.path }
+
+    private func baseEnvironment() -> [String: String] {
+        var e = ["PATH": "/usr/bin:/bin:/usr/sbin:/sbin:/usr/local/bin", "HOME": home.path, "LANG": "en_US.UTF-8"]
+        let process = ProcessInfo.processInfo.environment
+        for k in ["USER", "TMPDIR"] { if let v = process[k] { e[k] = v } }
+        return e.merging(extraEnvironment) { _, new in new }
+    }
+
+    private func encode(_ m: Manifest) throws -> Data {
+        let enc = JSONEncoder()
+        enc.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+        return try enc.encode(m)
+    }
+
+    private static func now() -> String { ISO8601DateFormatter().string(from: Date()) }
+
+    private static func stamp() -> String {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX"); f.dateFormat = "yyyyMMdd-HHmmss"
+        return f.string(from: Date())
+    }
+}

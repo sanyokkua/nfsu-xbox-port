@@ -1,0 +1,225 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 The porting kit authors
+
+import Foundation
+import Testing
+@testable import InstallerCore
+
+struct ModelTests {
+    let t0 = Date(timeIntervalSince1970: 1_000)
+
+    func model() throws -> InstallerModel {
+        let c = try Fixtures.config()
+        return InstallerModel(config: c, targets: c.resolvedTargets(home: URL(fileURLWithPath: "/h"), applicationsWritable: true))
+    }
+    func probe(_ v: Verdict) -> ProbeResult { ProbeResult(verdict: v) }
+    func manifest(version: String = "0.3.0") -> Manifest {
+        Manifest(title: "Sample Racer (PS2)", portVersion: version, installerVersion: version, installedAt: "2026-11-02T10:00:00Z",
+                 source: .init(path: "/d/x.iso", hash: "abc", region: "USA"),
+                 targets: ResolvedTargets(app: "/a/G.app", data: "/p/game", saves: "/p/saves", logs: "/p/logs"), created: [])
+    }
+    func installing() throws -> InstallerModel {
+        var m = try model()
+        m.start(existing: .none)
+        m.chose(source: "/d/x.iso", probe: probe(.ok))
+        let r1 = m.proceed()
+        #expect(r1)
+        let r2 = m.beginInstall(now: t0)
+        #expect(r2)
+        return m
+    }
+
+    @Test func happyPath() throws {
+        var m = try model()
+        #expect(m.screen == .starting)
+        m.start(existing: .none)
+        #expect(m.screen == .choose)
+        m.chose(source: "/d/x.iso", probe: probe(.ok))
+        #expect(m.screen == .found)
+        let r3 = m.proceed()
+        #expect(r3)
+        #expect(m.screen == .paths)
+        let r4 = m.beginInstall(now: t0)
+        #expect(r4)
+        #expect(m.screen == .installing)
+        #expect(m.steps.map(\.state) == Array(repeating: .waiting, count: 7))
+        m.apply(.step("clt"), now: t0)
+        #expect(m.steps[0].state == .running)
+        m.apply(.done("clt"), now: t0.addingTimeInterval(2))
+        #expect(m.steps[0].state == .done)
+        #expect(m.steps[0].seconds == 2)
+        for s in m.steps.dropFirst() { m.apply(.step(s.id), now: t0.addingTimeInterval(3)); m.apply(.done(s.id), now: t0.addingTimeInterval(100)) }
+        #expect(m.overall == 1)
+        m.runEnded(.success, now: t0.addingTimeInterval(100))
+        #expect(m.screen == .done)
+        #expect(m.doneSeconds == 100)
+    }
+
+    @Test func notOkCannotContinue() throws {
+        for v in Verdict.allCases where v != .ok {
+            var m = try model()
+            m.start(existing: .none)
+            m.chose(source: "/d/x.iso", probe: probe(v))
+            #expect(m.screen == .found)
+            let r5 = m.proceed()
+            #expect(!r5)
+            #expect(m.screen == .found)
+            let r6 = m.beginInstall(now: t0)
+            #expect(!r6)
+        }
+    }
+
+    @Test func backAndChooseAnother() throws {
+        var m = try model()
+        m.start(existing: .none)
+        m.chose(source: "/d/x.iso", probe: probe(.ok)); _ = m.proceed()
+        m.back(); #expect(m.screen == .found)
+        m.back(); #expect(m.screen == .choose)
+        m.chose(source: "/d/y.iso", probe: probe(.wrongEdition))
+        #expect(m.screen == .found && m.source == "/d/y.iso")
+    }
+
+    @Test func stopThenRollbackEndsStopped() throws {
+        var m = try installing()
+        m.apply(.step("clt"), now: t0)
+        m.askStop()
+        #expect(m.askingStop && m.screen == .installing)
+        m.cancelStop()
+        #expect(!m.askingStop)
+        m.askStop()
+        let r7 = m.confirmStop()
+        #expect(r7)
+        #expect(m.screen == .stopping)
+        m.runEnded(.stopped, now: t0)
+        #expect(m.screen == .stopping)          // still undoing
+        m.rollbackFinished()
+        #expect(m.screen == .stopped)
+    }
+
+    @Test func linesAfterStopDoNotChangeSteps() throws {
+        var m = try installing()
+        m.askStop(); _ = m.confirmStop()
+        m.apply(.step("disc"), now: t0)
+        #expect(m.steps[1].state == .waiting)
+    }
+
+    @Test func failureIsRolledBackThenShown() throws {
+        var m = try installing()
+        m.apply(.step("compile"), now: t0)
+        m.apply(.error("The code could not be compiled."), now: t0)
+        m.runEnded(.failed("The code could not be compiled."), now: t0)
+        #expect(m.screen == .stopping)
+        m.rollbackFinished()
+        #expect(m.screen == .failed)
+        #expect(m.failure?.stepID == "compile")
+        #expect(m.failure?.stepTitle == "Compile")
+        #expect(m.failure?.message == "The code could not be compiled.")
+        #expect(m.steps[4].state == .failed)
+        #expect(m.detailsText().contains("The code could not be compiled."))
+        // Try again
+        let r8 = m.beginInstall(now: t0)
+        #expect(r8)
+        #expect(m.screen == .installing)
+        #expect(m.steps.allSatisfy { $0.state == .waiting })
+        #expect(m.failure == nil)
+    }
+
+    @Test func existingManifestShowsAlreadyInstalled() throws {
+        var m = try model()
+        m.start(existing: .manifest(manifest()))
+        #expect(m.screen == .alreadyInstalled)
+        #expect(m.installerIsNewer)
+        #expect(m.rebuildLabel == "Rebuild with 0.4.0 (recommended)")
+        let r9 = m.beginInstall(now: t0)
+        #expect(r9)
+        #expect(m.mode == .rebuild)
+        #expect(m.targets.app == "/a/G.app")   // the installed targets are used
+    }
+
+    @Test func sameVersionOffersReinstall() throws {
+        var m = try model()
+        m.start(existing: .manifest(manifest(version: "0.4.0")))
+        #expect(!m.installerIsNewer)
+        #expect(m.rebuildLabel == "Reinstall")
+        _ = m.beginInstall(now: t0)
+        #expect(m.mode == .reinstall)
+    }
+
+    @Test func newerSchemaOffersOnlyClose() throws {
+        var m = try model()
+        m.start(existing: .unusable("The game was installed by a newer installer."))
+        #expect(m.screen == .cannotManage)
+        let r10 = m.beginInstall(now: t0)
+        #expect(!r10)
+        let r11 = m.closeRequested()
+        #expect(r11 == .quit)
+    }
+
+    @Test func removeFlow() throws {
+        var m = try model()
+        m.start(existing: .manifest(manifest()))
+        m.askRemove()
+        #expect(m.askingRemove && !m.removeSaves)
+        m.removeSaves = true
+        m.confirmRemove()
+        #expect(m.screen == .removing)
+        m.removeFinished(leftovers: [])
+        #expect(m.screen == .removed)
+        #expect(m.removedSaves)
+    }
+
+    @Test func removeKeepsSavesByDefault() throws {
+        var m = try model()
+        m.start(existing: .manifest(manifest()))
+        m.askRemove(); m.confirmRemove(); m.removeFinished(leftovers: ["/p/saves"])
+        #expect(m.screen == .removed && !m.removedSaves)
+        #expect(m.leftovers == ["/p/saves"])
+    }
+
+    @Test func closeDuringInstallAsksTheStopQuestion() throws {
+        var m = try installing()
+        let r12 = m.closeRequested()
+        #expect(r12 == .askStop)
+        #expect(m.askingStop)
+        _ = m.confirmStop()
+        #expect(m.closeRequested() == .wait)   // cannot quit while undoing
+        m.rollbackFinished()
+        let r13 = m.closeRequested()
+        #expect(r13 == .quit)
+    }
+
+    @Test func closeBeforeInstallJustQuits() throws {
+        var m = try model()
+        m.start(existing: .none)
+        let r14 = m.closeRequested()
+        #expect(r14 == .quit)
+        m.chose(source: "/d/x.iso", probe: probe(.ok)); _ = m.proceed()
+        let r15 = m.closeRequested()
+        #expect(r15 == .quit)
+    }
+
+    @Test func cancelButtonAsksBeforeLeavingFoundOrPaths() throws {
+        var m = try model()
+        m.start(existing: .none)
+        m.chose(source: "/d/x.iso", probe: probe(.ok))
+        m.askCancel()
+        #expect(m.askingCancel)
+        m.dismissAsk()
+        #expect(!m.askingCancel)
+    }
+
+    @Test func overallProgressUsesWeightsAndPercent() throws {
+        var m = try installing()
+        m.apply(.step("clt"), now: t0); m.apply(.done("clt"), now: t0)     // 2 of 100
+        m.apply(.step("disc"), now: t0); m.apply(.progress(50, "half"), now: t0)  // + 2
+        #expect(abs(m.overall - 0.04) < 0.0001)
+        #expect(m.stepText == "half")
+    }
+
+    @Test func unknownStepIdIsLoggedNotFatal() throws {
+        var m = try installing()
+        m.apply(.step("nope"), now: t0)
+        #expect(m.steps.allSatisfy { $0.state == .waiting })
+        #expect(m.log.last?.contains("nope") == true)
+    }
+}

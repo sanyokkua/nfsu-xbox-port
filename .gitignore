@@ -7,3 +7,4 @@
 /mirror/
 .DS_Store
 __pycache__/
+/installer/.build/
