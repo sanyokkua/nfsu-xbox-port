@@ -237,7 +237,7 @@ To everyone whose work this is built on:
 | [nfsu1-android](https://github.com/cherepavel/nfsu1-android) | cherepavel | ideas: the timer watchdog, R3 = next song, the flip-retire read under the interrupt locks, the KeSetTimer race fix, the 16:9 racing HUD (our hooks are our own code; some runtime fixes in `engine/xboxrecomp` came from it via nfsu1-sw) | GPL-3.0-or-later (their README) |
 | [nfsu2-ios](https://github.com/myUdav4iik/nfsu2-ios) | myUdav4iik | the Apple host and the Metal renderer | no license file; as above |
 | [xboxrecomp](https://github.com/sp00nznet/xboxrecomp) | sp00nz | the Xbox translator and runtime | MIT |
-| [xemu](https://github.com/xemu-project/xemu) | xemu team | the audio chip and graphics parts in xboxrecomp | LGPL-2.1-or-later |
+| [xemu](https://github.com/xemu-project/xemu) | xemu team | the audio chip in xboxrecomp | LGPL-2.1-or-later |
 | [NFSU2Deadware](https://github.com/LeoDeadware/NFSU2Deadware) | LeoDeadware | the Mac engine patches (resolution, effects, pacing, mip chains) and the idea of building the game on the player's Mac | MIT |
 | [reUndr-ps5](https://github.com/bystritskiy/reUndr-ps5) | bystritskiy | the disc check by the executable's section digests | MIT |
 | [Dear ImGui](https://github.com/ocornut/imgui) | Omar Cornut | draws the settings overlay | MIT |

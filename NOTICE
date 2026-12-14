@@ -22,7 +22,7 @@ remain nfsu1-sw's files and keep this credit.
 The Metal renderer's effects, pacing and resolution changes come from NFSU2Deadware by LeoDeadware
 (https://github.com/LeoDeadware/NFSU2Deadware, MIT, LICENSES/MIT-NFSU2Deadware.txt), by way of the NFS Underground 2 port
 (https://github.com/sanyokkua/nfsu2-xbox-port). The installer, the kit builder and the build, copy and icon scripts are this project's own code (MIT).
-xboxrecomp by sp00nz is MIT (LICENSES/MIT-xboxrecomp.txt); its APU and NV2A parts from xemu are LGPL-2.1-or-later
+xboxrecomp by sp00nz is MIT (LICENSES/MIT-xboxrecomp.txt); its APU (and the type shim it compiles against) from xemu are LGPL-2.1-or-later
 (LICENSES/LGPL-2.1-xemu.txt, LICENSES/NOTICE-xboxrecomp.txt): the installer ships them as object files and links them on the
 player's Mac, so they can be relinked with modified versions. The disc check follows reUndr-ps5's by bystritskiy (MIT). The
 settings overlay is the porting kit's own code (MIT) and draws with Dear ImGui (MIT,

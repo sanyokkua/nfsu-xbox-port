@@ -219,6 +219,43 @@ from them, as facts:
 - Without the D3D wrappers the boot stalls in the vblank handler at `0x1D9C2D` (`in al, dx`).
 - Movies are EA `.mad` files; the lifted decoder plays them.
 
+## 3g. Removed dead code (2026-12-14)
+
+The Mac build is `-DNFSU2_METAL=ON` only. Deleted, 25,961 lines in all (`git diff --shortstat 47ec253..`):
+
+| What | Lines | Proof it was dead |
+|---|---:|---|
+| `engine/xboxrecomp/src/nv2a_vk/` (Vulkan) | 4,745 | `XBOXRECOMP_VULKAN` was OFF, the `add_subdirectory` never ran |
+| `src/nv2a_gl/` except `gl_vsh.c/.h`, `gl_psh.c/.h` | 2,938 | not built with Metal; the kept four are compiled into `libxbox_nv2a_metal.a` (MSL wrapper) |
+| `src/d3d/` except `d3d8_null.c`, `d3d8_xbox.h`, `d3d8_swizzle.h`; `tests/d3d8_smoke/` | 10,788 + 1,112 | Windows D3D11 / POSIX GL paths; `XBOXRECOMP_D3D8_NULL` was ON, only `d3d8_null.c` was built |
+| `src/nv2a/` except `qemu_shim.h` | 4,812 | `libxbox_nv2a.a` was built but the linker pulled no member of it |
+| `src/video/` (Media Foundation player, GDI window) | 1,325 | replaced by `video_stub.c` (13 lines), see below |
+| `engine/cmake/apple_ffmpeg.cmake`, the `NFSU2_FFMPEG_DIR` block | 35 + 16 | the build never set `NFSU2_FFMPEG_DIR`; `src/movie_vp6.c` is not in the tree |
+| `NFSU2_VULKAN`, `XBOXRECOMP_VULKAN`, `XBOXRECOMP_USE_GL`, `XBOXRECOMP_D3D8_NULL` and `APPLE_HOST_GL` branches | n/a | in `engine/CMakeLists.txt`, `xboxrecomp/CMakeLists.txt`, `apple_main.c`, `nfsu1_main.c`, `nfsu1_game.h`, `nfsu1_options_game.c`; `nv2a_gl_install()` and `NFSU2_RENDERER=vulkan` went with them. Configuring without Metal is now an error |
+
+Proof, before deleting: a linker map of `nfsu2_recomp` (`-Wl,-map`) listed from the xboxrecomp archives only `kernel`, `usb`,
+`input`, `apu`, `devbus`, `platform`, `nv2a_metal` (with `gl_vsh.c.o`, `gl_psh.c.o`) and two members of `libxbox_video.a`
+(`video_pump.c.o`, `fb_present.c.o`): no member of `libxbox_nv2a.a`, `libxbox_d3d8.a`, or any GL or Vulkan library.
+`grep` for every file name and exported symbol outside the deleted folders found the uses below. After each group: a clean
+`tools/build_release.sh` and `ctest` (10 of 10).
+
+Kept, with the live use:
+- `src/video/`: its POSIX stubs `xbox_VideoPlayFile`, `xbox_VideoIsPlaying`, `xbox_FramebufferWindowSet/Start/Present/KeyDown`
+  are called by `kernel_bridge.c`, `nv2a_pb_exec.c`, `usb_gamepad.c` and `xinput_device.c`. Now `video_stub.c`.
+- `src/d3d/d3d8_swizzle.h`: `#include`d by `kernel/nv2a_pb_exec.c` (texture unswizzling). `d3d8_xbox.h`: the umbrella header
+  `xbox/xboxrecomp.h` (included by `nfsu1_host.c`, `nfsu1_main.c`). `d3d8_null.c`: the `xbox_d3d8` library.
+- `src/nv2a/qemu_shim.h`: included by `apu_shim.h`; the umbrella header drops `nv2a_state.h` and `nv2a_regs.h` (nothing used them).
+  `xbox_apu` now exports that include folder.
+- `nv2a_gl/gl_vsh.*`, `gl_psh.*`: the Metal library's shader generators. Their `nv2a_gl_*` names stay.
+- `nv2a_vk_*` variables: defined (weak) in `nv2a_metal.m`, set by `nfsu1_options_game.c`. Untouched.
+- `engine/docs/NFSU1_SW_AGENT_NOTES.md` was already gone.
+Notices: `LICENSES/NOTICE-xboxrecomp.txt` and `engine/xboxrecomp/NOTICE` drop `nv2a_regs.h` and `d3d8_combiners.h`, add `qemu_shim.h`;
+the xemu (LGPL) credit stays for the APU. `tools/kit.py` and `tests/dmg_scan.py` named none of the deleted files; the kit's
+link line loses `libxbox_nv2a.a` by itself. Untouched on purpose (another branch): `nv2a_metal.m`, `nv2a_post.m`,
+`nv2a_metal_msl.*`, `kernel_bridge.c`, `usb_gamepad.c`, `nv2a_pb_exec.c`.
+Verified 2026-12-14: clean release build, ctest 10/10, `tools/smoke.sh` OK (75 s, throwaway HOME), `tools/kit.py` runs on the new
+build. Not run: `tests/dmg_no_game_code.sh` (needs a DMG from `tools/make_dmg.sh`).
+
 ## 4. A self-contained repository and the installer
 
 As for NFSU2: the patched tree is `engine/` (`git archive`), the patches are kept in `docs/upstream-patches/` as the record
