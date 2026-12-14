@@ -41,8 +41,10 @@ cp -R build/deps/share/licenses/. "$KIT/licenses/"
 cp LICENSE NOTICE THIRD_PARTY_NOTICES.md "$KIT/"
 echo "$NAME for Mac $VERSION ($(git rev-parse --short HEAD)): the source of everything in this kit is https://github.com/sanyokkua/nfsu-xbox-port/tree/v$VERSION plus the upstream projects listed in NOTICE." > "$KIT/SOURCE.txt"
 
-# the installer app: built here with the Command Line Tools' Swift, signed ad hoc
-installer/build_installer.sh "$STAGE" --config installer/installer.json --changelog CHANGELOG.md --kit "$KIT"
+# the installer app: built here with the Command Line Tools' Swift, signed ad hoc. The script changes into installer/,
+# so every path is given absolute.
+installer/build_installer.sh "$ROOT/$STAGE" --config "$ROOT/installer/installer.json" --changelog "$ROOT/CHANGELOG.md" \
+  --kit "$ROOT/$KIT"
 [ -d "$APP" ] || { echo "the installer app was not built: $APP"; exit 1; }
 
 # the DMG's other files
