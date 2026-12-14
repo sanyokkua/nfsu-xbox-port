@@ -43,7 +43,35 @@ void close_pad(SDL_JoystickID id) {
     }
 }
 
-float axis(SDL_GameController *gc, SDL_GameControllerAxis a) { return std::max(-1.0f, SDL_GameControllerGetAxis(gc, a) / 32767.0f); }
+float axis(SDL_GameController *gc, SDL_GameControllerAxis a) { return axis_to_float(SDL_GameControllerGetAxis(gc, a)); }
+float trigger(SDL_GameController *gc, SDL_GameControllerAxis a) { return trigger_to_float(SDL_GameControllerGetAxis(gc, a)); }
+
+// SDL's button -> the pad position; -1 for a button the map does not know.
+int pos_of_button(Uint8 button) {
+  switch (button) {
+    case SDL_CONTROLLER_BUTTON_A: return POS_SOUTH;
+    case SDL_CONTROLLER_BUTTON_B: return POS_EAST;
+    case SDL_CONTROLLER_BUTTON_X: return POS_WEST;
+    case SDL_CONTROLLER_BUTTON_Y: return POS_NORTH;
+    case SDL_CONTROLLER_BUTTON_LEFTSHOULDER: return POS_L1;
+    case SDL_CONTROLLER_BUTTON_RIGHTSHOULDER: return POS_R1;
+    case SDL_CONTROLLER_BUTTON_BACK: return POS_BACK;
+    case SDL_CONTROLLER_BUTTON_START: return POS_START;
+    case SDL_CONTROLLER_BUTTON_LEFTSTICK: return POS_LSTICK;
+    case SDL_CONTROLLER_BUTTON_RIGHTSTICK: return POS_RSTICK;
+    case SDL_CONTROLLER_BUTTON_DPAD_UP: return POS_DPAD_UP;
+    case SDL_CONTROLLER_BUTTON_DPAD_DOWN: return POS_DPAD_DOWN;
+    case SDL_CONTROLLER_BUTTON_DPAD_LEFT: return POS_DPAD_LEFT;
+    case SDL_CONTROLLER_BUTTON_DPAD_RIGHT: return POS_DPAD_RIGHT;
+    default: return -1;
+  }
+}
+
+int slot_of(SDL_JoystickID id) {
+  for (int i = 0; i < PadSet::MAX; i++)
+    if (g_controller[i] && g_id[i] == id) return i;
+  return -1;
+}
 
 // (SDL3 needs no hint: its gamepad buttons are SOUTH/EAST/WEST/NORTH, by position.)
 // SDL2 has no button label call: the pad's type says which letters its face buttons carry.
@@ -70,8 +98,8 @@ void fill(SDL_GameController *gc, InputPad &p) {
   p.v[POS_LY] = axis(gc, SDL_CONTROLLER_AXIS_LEFTY);
   p.v[POS_RX] = axis(gc, SDL_CONTROLLER_AXIS_RIGHTX);
   p.v[POS_RY] = axis(gc, SDL_CONTROLLER_AXIS_RIGHTY);
-  p.v[POS_LT] = std::max(0.0f, axis(gc, SDL_CONTROLLER_AXIS_TRIGGERLEFT));
-  p.v[POS_RT] = std::max(0.0f, axis(gc, SDL_CONTROLLER_AXIS_TRIGGERRIGHT));
+  p.v[POS_LT] = trigger(gc, SDL_CONTROLLER_AXIS_TRIGGERLEFT);
+  p.v[POS_RT] = trigger(gc, SDL_CONTROLLER_AXIS_TRIGGERRIGHT);
   p.connected = true;
   p.layout = layout_of(gc);
   const char *name = SDL_GameControllerName(gc);
@@ -114,7 +142,18 @@ int overlay_sdl_event(const SDL_Event *e) {
       return core().open_mirror.load();
     case SDL_CONTROLLERDEVICEADDED: open_pad(e->cdevice.which); return 0;
     case SDL_CONTROLLERDEVICEREMOVED: close_pad(e->cdevice.which); return 0;
-    case SDL_CONTROLLERBUTTONDOWN: return input_blocked() ? 1 : 0;   // releases always pass
+    case SDL_CONTROLLERBUTTONDOWN: {
+      int slot = slot_of(e->cbutton.which), pos = pos_of_button(e->cbutton.button);
+      if (slot >= 0 && pos >= 0) post_pad_press(slot, pos);   // a tap between two game reads is still seen
+      return input_blocked() ? 1 : 0;                         // releases always pass
+    }
+    case SDL_CONTROLLERAXISMOTION:
+      if (e->caxis.value > kTriggerLatch &&
+          (e->caxis.axis == SDL_CONTROLLER_AXIS_TRIGGERLEFT || e->caxis.axis == SDL_CONTROLLER_AXIS_TRIGGERRIGHT)) {
+        int slot = slot_of(e->caxis.which);
+        if (slot >= 0) post_pad_press(slot, e->caxis.axis == SDL_CONTROLLER_AXIS_TRIGGERLEFT ? POS_LT : POS_RT);
+      }
+      return 0;
     case SDL_WINDOWEVENT:
       if (e->window.event == SDL_WINDOWEVENT_FOCUS_LOST) post_release_all();
       return 0;
@@ -125,7 +164,19 @@ int overlay_sdl_event(const SDL_Event *e) {
 void overlay_main_tick(void) {
   for (int i = 0; i < PadSet::MAX; i++)
     if (g_controller[i]) fill(g_controller[i], g_pads.now[i]);
-  post_pad(g_pads.update());
+  g_pads.update();
+  const InputPad *pads[PadSet::MAX];
+  int slots[PadSet::MAX];
+  int n = g_pads.order(pads, slots);
+  InputPad copy[PadSet::MAX];
+  for (int i = 0; i < n; i++) copy[i] = *pads[i];
+  post_pads(copy, slots, n);
+  for (int port = 0; port < PadSet::MAX; port++) {         // the rumble the game asked for, on the pad behind that port
+    uint16_t low, high;
+    if (!rumble_take(port, &low, &high)) continue;
+    int src = port_source(port);
+    if (src >= 0 && src < PadSet::MAX && g_controller[src]) SDL_GameControllerRumble(g_controller[src], low, high, 1000);
+  }
   run_requests();
 }
 

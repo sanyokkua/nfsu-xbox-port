@@ -26,6 +26,7 @@ enum Act { ACT_NONE, ACT_OPEN, ACT_CLOSE, ACT_UP, ACT_DOWN, ACT_LEFT, ACT_RIGHT,
 enum Zone { ZONE_SECTIONS, ZONE_ROWS, ZONE_BAR };
 enum { MOD_SHIFT = 1, MOD_GUI = 2 };
 enum { REPEAT_FIRST_MS = 380, REPEAT_NEXT_MS = 110, EVENT_QUEUE_MAX = 256 };
+enum { MAX_PADS = 4, SRC_KEYS = MAX_PADS };   // sources of presses: the adapter's pad slots, then the keyboard
 
 // What the last drawn frame put where, so a click can be turned into an action.
 enum HitKind { HIT_SECTION, HIT_ROW, HIT_ARROW, HIT_MAP, HIT_BAR, HIT_MODAL, HIT_PANEL };
@@ -61,6 +62,7 @@ struct Core {
 
   // menu state (render thread)
   bool open = false, test = false, modal = false, wait_key = false, follow = true;
+  int wait_half = 0;                          // an axis row waits for two keys: 0 the negative, 1 the positive
   int modal_btn = 0;                          // 0 Cancel, 1 Exit Game
   int sec = OV_GRAPHICS, zone = ZONE_ROWS, item = 0, mapi = 0, bar = 1;   // bar: 0 Exit Game, 1 Close Menu
   float scroll = 0;
@@ -81,7 +83,11 @@ struct Core {
   // shared with other threads (under `lock`)
   std::mutex lock;
   std::deque<Event> events;
-  InputPad pad_real, pad_eff;
+  InputPad pad_real, pad_eff;                 // the active pad as read, and with the test script's input merged in
+  InputPad pad_more[MAX_PADS - 1];            // the other connected pads, in port order after the active one
+  int src_active = 0, src_more[MAX_PADS - 1] = {}, n_more = 0;
+  PressLatch latch[MAX_PADS + 1];             // per source: a pad slot, or SRC_KEYS
+  std::atomic<uint64_t> rumble[MAX_PADS] = {};     // per game port: (1 << 32) | high << 16 | low, 0 = nothing new
   InputMap map;
   std::vector<Request> requests;
   std::vector<std::pair<void (*)(void *), void *>> jobs;
@@ -104,7 +110,11 @@ bool settings_save();                         // atomic: a temporary file, then 
 void post_key(const char *name, bool down, int mods);
 void post_mouse_button(float fx, float fy, bool down);
 void post_wheel(float dy);
-void post_pad(const InputPad &pad);
+void post_pad(const InputPad &pad);           // the one pad (port 0); sets what the game reads at once
+// All connected pads, the active one first; sources[i] is the adapter's slot of pads[i] (n may be 0). The game reads the
+// first as port 0, the others as ports 1.., then the keyboard as the last port when the keys mode gives it one.
+void post_pads(const InputPad *pads, const int *sources, int n);
+void post_pad_press(int source, int pos);     // a pad button went down, or a trigger went past a third: for the latch
 void post_release_all();                      // the window lost focus: no key stays held
 bool key_would_be_used(const char *name, bool down, int mods);   // for overlay_sdl_event's return value
 void drain(double now_ms);
@@ -125,6 +135,11 @@ void menu_open();
 void menu_close();
 bool input_blocked();
 double core_now_ms();                         // a steady clock, for the adapters
+
+// ---- the game's ports ----
+int ports_count();                            // how many pads the game sees now
+int port_source(int port);                    // the adapter's pad slot behind a port, SRC_KEYS for the keyboard, -1 none
+bool rumble_take(int port, uint16_t *low, uint16_t *high);   // main thread: a new rumble the game asked for
 
 // ---- test script ----
 std::vector<ScriptStep> parse_script(const char *s);

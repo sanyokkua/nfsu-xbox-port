@@ -2,6 +2,7 @@
 // Copyright (c) 2026 The porting kit authors
 //
 // The core and the layout, headless: a test table, the recording draw backend, no SDL, no GPU.
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
@@ -42,7 +43,7 @@ static const OverlayRow kRows[] = {
 };
 static const OverlayGameInfo kInfo = {"Test Racer", "PlayStation 2", OV_PAD_PS};
 static const OverlayControl kControls[] = {
-  {PS_CROSS, "Accelerate", "W"}, {PS_SQUARE, "Brake", "S"}, {PS_CIRCLE, "Handbrake", "Space"}, {PS_START, "Pause", "Return"},
+  {PS_CROSS, "Accelerate", "W", nullptr}, {PS_SQUARE, "Brake", "S", nullptr}, {PS_CIRCLE, "Handbrake", "Space", nullptr}, {PS_START, "Pause", "Return", nullptr}, {PS_LSTICK_X, "Steer", "Right|D", "Left|A"},
 };
 extern "C" {
 const OverlayRow *overlay_game_rows(int *n) { *n = (int)(sizeof kRows / sizeof kRows[0]); return kRows; }
@@ -125,9 +126,9 @@ static void test_navigation() {
   // mapping table: Up/Down walk its lines, then leave it
   menu_open(); core().sec = OV_CONTROLS; core().item = 0; core().mapi = 0;
   act(ACT_DOWN); CHECK(core().item == 0 && core().mapi == 1);
-  times(ACT_DOWN, 2); CHECK(core().item == 0 && core().mapi == 3);
+  times(ACT_DOWN, 3); CHECK(core().item == 0 && core().mapi == 4);
   act(ACT_DOWN); CHECK(core().item == 1);                  // Test controller and keys
-  act(ACT_UP); CHECK(core().item == 0 && core().mapi == 3);
+  act(ACT_UP); CHECK(core().item == 0 && core().mapi == 4);
 }
 
 static void test_values_and_restart() {
@@ -174,7 +175,7 @@ static void test_settings_file() {
   CHECK(row_value(&row(0)) == 2 && row_value(&row(4)) == 1 && row_value(&row(1)) == 0);
   CHECK(g_apply_calls >= 1 && g_apply_start == 1);         // apply(value, at_start = 1)
   CHECK(std::string(getenv("T_MODE")) == "b");
-  CHECK(core().map.key[PS_CROSS] == "X" && core().map.key[PS_SQUARE] == "S");
+  CHECK(input_map_first_key(core().map, PS_CROSS) == "X" && input_map_first_key(core().map, PS_SQUARE) == "S");
   CHECK(!row_restart_tag(&row(1)));
 
   clear_env();                                             // a variable set by hand wins for this run
@@ -197,7 +198,7 @@ static void test_reset_and_keys() {
   core().sec = OV_CONTROLS;
   std::vector<Item> c = items(OV_CONTROLS);
   core().item = 3; act(ACT_ACCEPT);                        // Keyboard keys: Reset to default
-  CHECK(core().map.key[PS_CROSS] == "W");
+  CHECK(input_map_first_key(core().map, PS_CROSS) == "W");
   CHECK(row_value(&row(0)) == 1);                          // values were not touched
   core().sec = OV_OTHER;
   core().item = (int)items(OV_OTHER).size() - 1; act(ACT_ACCEPT);   // All settings: Reset to default
@@ -208,10 +209,10 @@ static void test_reset_and_keys() {
   core().sec = OV_CONTROLS; core().item = 0; core().mapi = 1;   // Brake (Square)
   act(ACT_ACCEPT); CHECK(core().wait_key);
   post_key("W", true, 0); drain(10);                       // W is Cross's: they swap
-  CHECK(!core().wait_key && core().map.key[PS_SQUARE] == "W" && core().map.key[PS_CROSS] == "S");
+  CHECK(!core().wait_key && input_map_first_key(core().map, PS_SQUARE) == "W" && input_map_first_key(core().map, PS_CROSS) == "S");
   core().mapi = 0; act(ACT_ACCEPT);
   post_key("Escape", true, 0); drain(20);                  // Escape cancels the capture
-  CHECK(!core().wait_key && core().map.key[PS_CROSS] == "S" && core().open);
+  CHECK(!core().wait_key && input_map_first_key(core().map, PS_CROSS) == "S" && core().open);
   CHECK(slurp(settings_path()).find("key.square=W\n") != std::string::npos);
 }
 
@@ -474,6 +475,179 @@ static void test_draw_and_mouse() {
   CHECK(core().scroll >= 0);
 }
 
+// ---- the game's own read ----
+static InputPad pad_with(int pos, float v) { InputPad p; p.connected = true; p.v[pos] = v; return p; }
+
+static void test_game_read_ports() {
+  fresh();
+  core().map.keys_mode = KEYS_OFF;
+  ConsoleValue out[PS_COUNT];
+  CHECK(overlay_input_read_game(0, out) == -1 && overlay_input_ports() == 0);     // no pad, no port
+  // post_pad alone (no drain, as when present stalls): the game sees it at once
+  post_pad(pad_with(POS_SOUTH, 1));
+  CHECK(core().pad_eff.v[POS_SOUTH] == 1 && overlay_input_read_game(0, out) == PS_COUNT && out[PS_CROSS].down);
+  post_pad(pad_with(POS_SOUTH, 0));
+  CHECK(overlay_input_read_game(0, out) == PS_COUNT && !out[PS_CROSS].down);
+  CHECK(overlay_input_read_game(1, out) == -1);
+
+  // two pads: the active one is port 0, the other port 1; the active one can change
+  InputPad a = pad_with(POS_SOUTH, 1), b = pad_with(POS_EAST, 1);
+  InputPad two[2] = {a, b};
+  int src[2] = {0, 1};
+  post_pads(two, src, 2);
+  CHECK(overlay_input_ports() == 2 && port_source(0) == 0 && port_source(1) == 1 && port_source(2) == -1);
+  CHECK(overlay_input_read_game(0, out) == PS_COUNT && out[PS_CROSS].down && !out[PS_CIRCLE].down);
+  CHECK(overlay_input_read_game(1, out) == PS_COUNT && out[PS_CIRCLE].down && !out[PS_CROSS].down);
+  InputPad swapped[2] = {b, a};
+  int src2[2] = {1, 0};
+  post_pads(swapped, src2, 2);                             // pad 1 was touched last: it is port 0
+  CHECK(port_source(0) == 1 && port_source(1) == 0);
+  CHECK(overlay_input_read_game(0, out) == PS_COUNT && out[PS_CIRCLE].down);
+  CHECK(overlay_input_read_game(1, out) == PS_COUNT && out[PS_CROSS].down);
+  post_pads(two, src, 1);                                  // the second pad was unplugged
+  CHECK(overlay_input_read_game(1, out) == -1 && overlay_input_ports() == 1);
+  post_pads(nullptr, nullptr, 0);
+  CHECK(overlay_input_ports() == 0);
+}
+
+static void test_game_read_inject() {
+  fresh();
+  core().map.dead_zone = 0;
+  setenv("TEST_OVERLAY_PAD", "1:lx=0.5,2:south=1", 1);
+  core_init(0);
+  clear_env();
+  ConsoleValue out[PS_COUNT];
+  drain(1500);                                             // the script runs on the render thread...
+  CHECK(overlay_input_read_game(0, out) == PS_COUNT && out[PS_LSTICK_X].axis == std::lround(0.5f * 32767.0f));
+  drain(2500);
+  post_pad(InputPad());                                    // ...and a pad posted later keeps the injected input
+  CHECK(overlay_input_read_game(0, out) == PS_COUNT && out[PS_CROSS].down);
+}
+
+static void test_keys_modes() {
+  ConsoleValue out[PS_COUNT];
+  for (int mode : {KEYS_OFF, KEYS_NO_PAD, KEYS_ALWAYS}) {
+    fresh();
+    core().map.keys_mode = mode;
+    post_key("W", true, 0);                                // W is Cross
+    bool kb_without_pad = mode != KEYS_OFF;
+    CHECK(overlay_input_ports() == (kb_without_pad ? 1 : 0));
+    if (kb_without_pad) CHECK(overlay_input_read_game(0, out) == PS_COUNT && out[PS_CROSS].down && port_source(0) == SRC_KEYS);
+    else CHECK(overlay_input_read_game(0, out) == -1);
+
+    post_pad(pad_with(POS_SOUTH, 0));                      // a pad that is not pressing anything
+    int ports = overlay_input_ports();
+    CHECK(ports == (mode == KEYS_ALWAYS ? 2 : 1));
+    CHECK(overlay_input_read_game(0, out) == PS_COUNT && !out[PS_CROSS].down);   // the keys are never merged into a pad
+    if (mode == KEYS_ALWAYS) CHECK(overlay_input_read_game(1, out) == PS_COUNT && out[PS_CROSS].down && port_source(1) == SRC_KEYS);
+    else CHECK(overlay_input_read_game(1, out) == -1);
+    post_pad(pad_with(POS_EAST, 1));                       // a pad press on the pad port does not touch the keyboard's
+    if (mode == KEYS_ALWAYS) CHECK(overlay_input_read_game(1, out) == PS_COUNT && out[PS_CIRCLE].down == 0);
+    post_key("W", false, 0);
+  }
+}
+
+static void test_game_read_latch() {
+  fresh();
+  core().map.keys_mode = KEYS_NO_PAD;
+  ConsoleValue out[PS_COUNT];
+  post_pad(pad_with(POS_SOUTH, 0));
+  post_pad_press(0, POS_SOUTH);                            // a tap that ended before the game looked
+  CHECK(overlay_input_read_game(0, out) == PS_COUNT && out[PS_CROSS].down && out[PS_CROSS].value == 255);
+  CHECK(overlay_input_read_game(0, out) == PS_COUNT && out[PS_CROSS].down);       // min_reads 2: again
+  CHECK(overlay_input_read_game(0, out) == PS_COUNT && !out[PS_CROSS].down);
+  overlay_set_latch(1, 3);
+  post_pad_press(0, POS_SOUTH);
+  int n = 0;
+  for (int i = 0; i < 5; i++) { overlay_input_read_game(0, out); n += out[PS_CROSS].down; }
+  CHECK(n == 3);
+  overlay_set_latch(0, 2);                                 // off: the press is lost, as without the latch
+  post_pad_press(0, POS_SOUTH);
+  CHECK(overlay_input_read_game(0, out) == PS_COUNT && !out[PS_CROSS].down);
+  overlay_set_latch(1, 2);
+
+  post_pad_press(0, POS_RT);                               // a trigger past a third, now back below half
+  CHECK(overlay_input_read_game(0, out) == PS_COUNT && out[PS_R2].value == 255);
+  post_pad_press(0, POS_GUIDE);                            // a button the console has not: nothing
+  post_pad_press(0, POS_LX);
+  post_pad_press(7, POS_SOUTH);
+  CHECK(overlay_input_read_game(0, out) == PS_COUNT && !out[PS_CROSS].down);
+
+  // a blocked read clears it: a press made in the menu never arrives later
+  post_pad_press(0, POS_SOUTH);
+  menu_open();
+  CHECK(overlay_input_read_game(0, out) == PS_COUNT && !out[PS_CROSS].down);
+  post_pad_press(0, POS_EAST);                             // and nothing is noted while it is blocked
+  menu_close(); drain(10);
+  CHECK(!input_blocked());
+  CHECK(overlay_input_read_game(0, out) == PS_COUNT && !out[PS_CROSS].down && !out[PS_CIRCLE].down);
+
+  // a key tap shorter than a read: the key goes down and up before the game looks
+  post_pads(nullptr, nullptr, 0);
+  post_key("W", true, 0); post_key("W", false, 0);
+  CHECK(overlay_input_read_game(0, out) == PS_COUNT && out[PS_CROSS].down);
+  CHECK(overlay_input_read_game(0, out) == PS_COUNT && out[PS_CROSS].down);
+  CHECK(overlay_input_read_game(0, out) == PS_COUNT && !out[PS_CROSS].down);
+  // the keys are off while a pad is connected (mode 1): a tap leaves no press for later
+  post_pad(pad_with(POS_SOUTH, 0));
+  post_key("W", true, 0); post_key("W", false, 0);
+  post_pads(nullptr, nullptr, 0);                          // the pad goes away: the keyboard returns, with no stale press
+  CHECK(overlay_input_read_game(0, out) == PS_COUNT && !out[PS_CROSS].down);
+  // a source with no port loses its latch
+  post_pad(pad_with(POS_SOUTH, 0));
+  post_pad_press(0, POS_SOUTH);
+  post_pads(nullptr, nullptr, 0);
+  overlay_input_read_game(0, out);
+  post_pad(pad_with(POS_SOUTH, 0));
+  CHECK(overlay_input_read_game(0, out) == PS_COUNT && !out[PS_CROSS].down);
+}
+
+static void test_rumble() {
+  fresh();
+  uint16_t lo = 9, hi = 9;
+  CHECK(!rumble_take(0, &lo, &hi));
+  overlay_rumble(1, 0x1234, 0xABCD);
+  CHECK(!rumble_take(0, &lo, &hi) && rumble_take(1, &lo, &hi) && lo == 0x1234 && hi == 0xABCD);
+  CHECK(!rumble_take(1, &lo, &hi));                        // once
+  overlay_rumble(0, 0, 0);                                 // stopping is a message too
+  CHECK(rumble_take(0, &lo, &hi) && lo == 0 && hi == 0);
+  overlay_rumble(9, 1, 1); overlay_rumble(-1, 1, 1);
+  CHECK(!rumble_take(9, &lo, &hi));
+}
+
+// an axis row asks for two keys; the lists are saved and read back
+static void test_axis_capture() {
+  fresh();
+  menu_open();
+  core().sec = OV_CONTROLS; core().item = 0; core().mapi = 4;       // Steer: two keys
+  CHECK(control_at(4)->console_control == PS_LSTICK_X && core().map.key_neg[PS_LSTICK_X][1] == "A");
+  act(ACT_ACCEPT); CHECK(core().wait_key && core().wait_half == 0);
+  post_key("Z", true, 0); drain(10);                       // the first key is the negative one
+  CHECK(core().wait_key && core().wait_half == 1 && input_map_first_key(core().map, PS_LSTICK_X, true) == "Z");
+  post_key("Z", false, 0); post_key("X", true, 0); drain(20);
+  CHECK(!core().wait_key && input_map_first_key(core().map, PS_LSTICK_X) == "X");
+  CHECK(slurp(settings_path()).find("key.left_stick_x.negative=Z|A\n") != std::string::npos);
+  act(ACT_ACCEPT); post_key("Escape", true, 0); drain(30); // Escape leaves it as it was
+  CHECK(!core().wait_key && input_map_first_key(core().map, PS_LSTICK_X, true) == "Z");
+}
+
+static void test_axis_keys_and_ini() {
+  fresh();
+  core().map.console = CONSOLE_PS;
+  input_map_set_default(core().map, PS_LSTICK_X, "Right|D", "Left|A");
+  input_map_set_default(core().map, PS_CROSS, "W|Return");
+  menu_open();
+  input_map_bind(core().map, PS_CROSS, "X");
+  input_map_bind_axis(core().map, PS_LSTICK_X, false, "Z");
+  settings_save();
+  std::string ini = slurp(settings_path());
+  CHECK(ini.find("key.cross=X|Return\n") != std::string::npos);
+  CHECK(ini.find("key.left_stick_x=Right|D\n") != std::string::npos && ini.find("key.left_stick_x.negative=Z|A\n") != std::string::npos);
+  fresh(false);
+  CHECK(input_map_keys_text(core().map.key[PS_CROSS]) == "X|Return");
+  CHECK(input_map_keys_text(core().map.key[PS_LSTICK_X]) == "Right|D" && input_map_keys_text(core().map.key_neg[PS_LSTICK_X]) == "Z|A");
+}
+
 int main() {
   char tmpl[] = "/tmp/overlay_core_test_XXXXXX";
   if (!mkdtemp(tmpl)) return 2;
@@ -494,6 +668,13 @@ int main() {
   test_jobs();
   test_event_queue_cap();
   test_draw_and_mouse();
+  test_game_read_ports();
+  test_game_read_inject();
+  test_keys_modes();
+  test_game_read_latch();
+  test_rumble();
+  test_axis_capture();
+  test_axis_keys_and_ini();
   std::string c = std::string("rm -rf '") + tmpl + "'";
   if (system(c.c_str())) {}
   return TEST_RESULT();

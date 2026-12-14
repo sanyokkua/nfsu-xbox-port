@@ -57,7 +57,15 @@ void overlay_vulkan_swapchain_gone(void);            /* device idle, before the 
 #include "input/input_map.h"
 ov::InputMap *overlay_input_map(void);                 /* dead_zone, key bindings */
 void overlay_set_dead_zone(float zone);               /* 0..1 of the stick travel; takes the input lock */
-int overlay_input_read(ov::ConsoleValue *out);         /* any thread: fills one value per console control; returns the count */
+int overlay_input_read(ov::ConsoleValue *out);         /* any thread: fills one value per console control; returns the count.
+                                                          Does not consume anything: the input test and tests use it. */
+void overlay_set_latch(int enabled, int min_reads);   /* the press latch (default on, 2 reads); takes the input lock */
+/* The game's own read, on its thread, once per report of that port. port 0 is the active pad, 1.. the other pads, and the
+ * keyboard the last port when the keys mode gives it one. It also consumes the press latch. Returns the number of controls,
+ * or -1 when no pad is on that port. A blocked read (the menu has the input) is neutral and clears the latch. */
+int overlay_input_read_game(int port, ov::ConsoleValue *out);
+int overlay_input_ports(void);                         /* how many ports have a pad now (does not consume) */
+void overlay_rumble(int port, uint16_t low, uint16_t high);   /* any thread: the game's motor speeds; overlay_main_tick plays them */
 #endif
 
 #endif

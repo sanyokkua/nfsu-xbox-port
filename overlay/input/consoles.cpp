@@ -40,10 +40,10 @@ const ConsoleControl kX360[X3_COUNT] = {
 };
 
 const ConsoleDef kDefs[] = {
-  {"PlayStation", kPs, PS_COUNT, false},
-  {"Xbox", kXbox, XB_COUNT, true},
-  {"Xbox 360", kX360, X3_COUNT, true},
-  {"PC (XInput)", kX360, X3_COUNT, true},
+  {"PlayStation", kPs, PS_COUNT, false, false},
+  {"Xbox", kXbox, XB_COUNT, true, true},
+  {"Xbox 360", kX360, X3_COUNT, true, false},
+  {"PC (XInput)", kX360, X3_COUNT, true, false},
 };
 
 }  // namespace
@@ -60,6 +60,11 @@ int control_for_pos(int console, int pos) {
 bool control_is_axis(int console, int control) {
   const ConsoleDef &d = console_def(console);
   return control >= 0 && control < d.count && d.controls[control].pos >= POS_LX;
+}
+
+bool control_is_trigger(int console, int control) {
+  const ConsoleDef &d = console_def(console);
+  return control >= 0 && control < d.count && d.controls[control].pos >= POS_LT && d.controls[control].pos < POS_LX;
 }
 
 std::string control_key_name(int console, int control) {

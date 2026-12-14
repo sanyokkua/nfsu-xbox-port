@@ -203,14 +203,23 @@ void keyboard(Frame &f, float ox, float oy, float k, int hi) {
     bool down = false, used = false;
     std::lock_guard<std::mutex> g(c.lock);
     down = input_map_key_is_down(c.map, key.name);
-    for (size_t i = 0; i < c.map.key.size(); i++)
-      if (c.map.key[i] == key.name) used = true;
+    used = input_map_key_is_bound(c.map, key.name);
     (void)hi;
     float x = ox + key.x * k, y = oy + key.y * k;
     d.round_rect(x, y, key.w * k, 30 * k, 5 * k, down ? kAccent : used ? rgba(40, 66, 95) : kPart);
     d.round_rect_outline(x, y, key.w * k, 30 * k, 5 * k, 1.2f, used ? kAccent : kBodyLine);
     text_mid(f, x + key.w * k / 2, y + 15 * k, 12 * k, down ? rgba(6, 18, 31) : kInk, key.label);
   }
+}
+
+// What the table shows for a control's keys: the first key and how many more ("Return +1"); an axis: "- key / + key".
+std::string key_text(const InputMap &m, int ctl) {
+  if (ctl < 0 || ctl >= (int)m.key.size()) return "";
+  auto one = [&](const std::vector<std::string> &l) {
+    return l.empty() ? std::string("-") : l[0] + (l.size() > 1 ? " +" + std::to_string(l.size() - 1) : "");
+  };
+  if (control_is_axis(m.console, ctl)) return one(m.key_neg[ctl]) + " / " + one(m.key[ctl]);
+  return m.key[ctl].empty() ? "" : one(m.key[ctl]);
 }
 
 // ---------- a flow of text and arrows, wrapped at a width ----------
@@ -413,7 +422,12 @@ void pad_item(Frame &f, float x, float y, float w, float h, int idx, bool focuse
     if (got) d.round_rect(tx - fs(f, 6), ry, tw + fs(f, 6), rowh, fs(f, 6), with_alpha(kGreen, 56));
     d.line(tx - fs(f, 6), ry + rowh, tx + tw, ry + rowh, 1, kLine);
     text_c(f, c1, ry + rowh / 2, size, kInk, ctl >= 0 && ctl < def.count ? def.controls[ctl].name : "?");
-    std::string key = wait ? "press a key..." : (ctl >= 0 && ctl < (int)c.map.key.size() ? c.map.key[ctl] : "");
+    std::string key = "";
+    {
+      std::lock_guard<std::mutex> g(c.lock);
+      key = key_text(c.map, ctl);
+    }
+    if (wait) key = control_is_axis(c.map.console, ctl) ? (c.wait_half ? "press the + key..." : "press the - key...") : "press a key...";
     float kw = text_w(f, size * 0.9f, key) + fs(f, 12);
     d.round_rect(c2, ry + fs(f, 4), kw, rowh - fs(f, 8), fs(f, 4), wait ? kAccent : rgba(255, 255, 255, 26));
     text_mid(f, c2 + kw / 2, ry + rowh / 2, size * 0.9f, wait ? rgba(6, 18, 31) : kInk, key);

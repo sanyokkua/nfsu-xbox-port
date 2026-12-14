@@ -23,12 +23,20 @@ enum Pos {
 };
 enum PadLayout { LAYOUT_XBOX, LAYOUT_PLAYSTATION, LAYOUT_NINTENDO };   // what the pad's face buttons say
 
+// Axes are -1..1 (a pad may reach -32768/32767 = -1.00003: an adapter must not clamp, the exact consoles need the raw value).
 struct InputPad {
   bool connected = false;
   int layout = LAYOUT_XBOX;
   char name[64] = {};
   float v[POS_COUNT] = {};
+  // What input_pad_learn() has seen, per stick (left, right) and per 45-degree direction (0 = right, counted towards
+  // down). reach: the learned travel, 0 = not learned yet (reads as full). peak: the largest push of the current swing.
+  float reach[2][8] = {};
+  float peak[2][8] = {};
 };
+const float kReachFloor = 0.60f;          // a direction never counts as shorter than this
+// Call once per poll for every pad that is in use. A fresh InputPad (a pad plugged in again) has learned nothing.
+void input_pad_learn(InputPad &pad);
 
 enum Console { CONSOLE_PS, CONSOLE_XBOX, CONSOLE_X360, CONSOLE_PC };   // PS: PS1 and PS2. PC: an XInput game.
 
@@ -50,6 +58,8 @@ struct ConsoleDef {
   const ConsoleControl *controls;
   int count;
   bool y_up;                // positive stick Y is up (Xbox, Xbox 360); false: positive is down (PlayStation)
+  bool exact;               // the original Xbox: triggers are (axis >> 7), Y is (-1 - axis), X the raw axis, as the Xbox
+                            // recomp's SDL code did. Others: round(level * 255) and -axis, with -32768 held at -32767.
 };
 const ConsoleDef &console_def(int console);
 int control_for_pos(int console, int pos);   // the control that takes `pos` by default, or -1
@@ -62,22 +72,57 @@ struct ConsoleValue {
   int16_t axis = 0;         // sticks only: -32767..32767 in the console's direction
 };
 
+// Where the keyboard goes. A key only reaches the game through a port of its own (pad-less); it is never merged into a pad.
+enum KeysMode {
+  KEYS_OFF = 0,
+  KEYS_NO_PAD = 1,                          // the keyboard is port 0, and only while no pad is connected
+  KEYS_ALWAYS = 2,                          // the keyboard is a pad of its own: port 0 without a pad, else after the pads
+};
+
 struct InputMap {
   int console = CONSOLE_PS;
-  float dead_zone = 0.10f;                 // of the stick's travel; applied here and nowhere else
-  std::vector<std::string> key;            // bound key per control ("" = none)
-  std::vector<std::string> default_key;
+  // Stick shaping (the port's own game may have its own, then leave both off and the values pass through unchanged):
+  //   dead_zone > 0: a radial zone of this much of the travel; the rest is stretched to the full range.
+  //   dead_zone = 0 and stick_range off: each axis passes through as it is (no circle clamp).
+  float dead_zone = 0.10f;
+  bool stick_range = false;                // stretch each of 8 directions by the travel learned for it (InputPad::reach)
+  int keys_mode = KEYS_NO_PAD;
+  bool latch = true;                       // a press that begins and ends between two game reads is still seen
+  int min_reads = 2;                       // a latched press stays down for this many reads (1..5)
+  // Keys per control. A button has any number of keys; a stick axis has `key` for the positive and `key_neg` for the
+  // negative direction ("positive" is the console's: up on a Y that is up). One key can sit on several controls.
+  std::vector<std::vector<std::string>> key, key_neg, default_key, default_key_neg;
   std::vector<std::string> keys_down;      // keys held now (SDL key names)
 };
 
 void input_map_init(InputMap &m, int console);
-void input_map_set_default(InputMap &m, int control, const char *key);   // sets the default and the binding
-void input_map_bind(InputMap &m, int control, const char *key);          // a key already in use swaps with this control's
+// keys: "Return|Keypad Enter" (a list, "|" between keys); keys_neg only for an axis. Sets the default and the binding.
+void input_map_set_default(InputMap &m, int control, const char *keys, const char *keys_neg = nullptr);
+// Replaces the control's first key. A key that another control holds is swapped there for the key this control gave up.
+void input_map_bind(InputMap &m, int control, const char *key);
+void input_map_bind_axis(InputMap &m, int control, bool positive, const char *key);   // the same, for one direction
 void input_map_reset_keys(InputMap &m);
+void input_map_set_keys(InputMap &m, int control, const std::string *keys, const std::string *keys_neg);   // settings.ini; null = keep
+std::string input_map_keys_text(const std::vector<std::string> &keys);                 // "Return|Keypad Enter"
+std::string input_map_first_key(const InputMap &m, int control, bool negative = false);   // "" = none
 void input_map_key_event(InputMap &m, const char *key, bool down);
 bool input_map_key_is_down(const InputMap &m, const char *key);
-// One value per control of the console (m.key.size() of them).
-void input_map_read(const InputMap &m, const InputPad &pad, ConsoleValue *out);
+bool input_map_key_is_bound(const InputMap &m, const char *key);
+// One value per control of the console (m.key.size() of them). use_keys = false: the pad alone.
+void input_map_read(const InputMap &m, const InputPad &pad, ConsoleValue *out, bool use_keys = true);
+
+// ---- the press latch ----
+// Each press is noted when it happens (any thread, as events arrive); the game's read applies it: the control reads down
+// even if it was already up again, and a press stays down for min_reads reads.
+struct PressLatch {
+  uint32_t pending = 0;                    // presses since the last read (a bit per control)
+  uint32_t hold[4] = {};                   // the presses of the last reads, still held down
+};
+void latch_set(PressLatch &l, int control);
+void latch_clear(PressLatch &l);
+bool control_is_trigger(int console, int control);
+// A latched button reads down and full; a latched trigger reads full when it is below half.
+void latch_apply(PressLatch &l, int console, ConsoleValue *out, int min_reads);
 
 }  // namespace ov
 

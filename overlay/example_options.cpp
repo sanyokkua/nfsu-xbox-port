@@ -140,10 +140,10 @@ static const OverlayGameInfo g_info = {"Sample Racer (PS2)", "PlayStation 2", OV
 
 // What each button does in this game, and its default key (the mapping table in Controls).
 static const OverlayControl g_controls[] = {
-  {PS_CROSS, "Accelerate", "W"},       {PS_SQUARE, "Brake, reverse", "S"}, {PS_CIRCLE, "Handbrake", "Space"},
-  {PS_TRIANGLE, "Change camera", "C"}, {PS_R1, "Nitro", "Left Shift"},     {PS_L1, "Look back", "Q"},
-  {PS_R2, "Shift up", "E"},            {PS_L2, "Shift down", "Z"},         {PS_START, "Pause", "Return"},
-  {PS_SELECT, "Map", "Tab"},
+  {PS_CROSS, "Accelerate", "W", nullptr},       {PS_SQUARE, "Brake, reverse", "S", nullptr}, {PS_CIRCLE, "Handbrake", "Space", nullptr},
+  {PS_TRIANGLE, "Change camera", "C", nullptr}, {PS_R1, "Nitro", "Left Shift", nullptr},     {PS_L1, "Look back", "Q", nullptr},
+  {PS_R2, "Shift up", "E", nullptr},            {PS_L2, "Shift down", "Z", nullptr},         {PS_START, "Pause", "Return", nullptr},
+  {PS_SELECT, "Map", "Tab", nullptr},
 };
 
 static const char *const g_about[] = {"This is the kit's sample table, not a real game.", nullptr};

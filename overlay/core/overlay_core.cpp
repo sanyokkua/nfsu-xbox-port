@@ -248,7 +248,7 @@ void accept() {
     return;
   }
   Item it = items(c.sec)[c.item];
-  if (it.pad) { if (c.ncontrols > 0) c.wait_key = true; return; }
+  if (it.pad) { if (c.ncontrols > 0) { c.wait_key = true; c.wait_half = 0; } return; }
   const OverlayRow *r = it.row;
   if (r->action) r->action();
   else if (row_n(r) > 0) set_value(r, (row_value(r) + 1) % row_n(r), true);
@@ -292,11 +292,17 @@ void ui_key(const Event &e) {
   if (is_open_key(e.name, e.mods)) { if (c.open) menu_close(); else menu_open(); return; }
   if (!c.open) return;
   if (c.wait_key) {
-    c.wait_key = false;
-    if (name != "Escape" && c.ncontrols > 0) {
-      { std::lock_guard<std::mutex> g(c.lock); input_map_bind(c.map, c.controls[c.mapi].console_control, e.name); }
-      settings_save();
+    if (name == "Escape" || c.ncontrols <= 0) { c.wait_key = false; return; }
+    int ctl = c.controls[c.mapi].console_control;
+    bool axis = control_is_axis(c.map.console, ctl);
+    {
+      std::lock_guard<std::mutex> g(c.lock);
+      if (axis) input_map_bind_axis(c.map, ctl, c.wait_half == 1, e.name);
+      else input_map_bind(c.map, ctl, e.name);
     }
+    if (axis && c.wait_half == 0) { c.wait_half = 1; return; }   // the negative key is in; now the positive one
+    c.wait_key = false;
+    settings_save();
     return;
   }
   Act a = key_act(name, e.mods);
@@ -321,7 +327,7 @@ void ui_mouse(const Event &e) {
       case HIT_SECTION: c.sec = h.a; c.zone = ZONE_ROWS; c.item = 0; c.mapi = 0; c.scroll = 0; c.wait_key = false; break;
       case HIT_ROW: c.zone = ZONE_ROWS; c.item = h.a; c.wait_key = false; accept(); break;
       case HIT_ARROW: c.zone = ZONE_ROWS; c.item = h.a; c.wait_key = false; change(h.b ? 1 : -1); break;
-      case HIT_MAP: c.zone = ZONE_ROWS; c.item = h.b; c.mapi = h.a; c.wait_key = c.ncontrols > 0; break;
+      case HIT_MAP: c.zone = ZONE_ROWS; c.item = h.b; c.mapi = h.a; c.wait_key = c.ncontrols > 0; c.wait_half = 0; break;
       case HIT_BAR: c.zone = ZONE_BAR; c.bar = h.a; accept(); break;
       case HIT_MODAL: c.modal_btn = h.a; modal_act(ACT_ACCEPT); break;
       default: break;
@@ -364,6 +370,37 @@ void ui_pad(const InputPad &p) {
   q = p;
 }
 
+// ---------- what the game sees ----------
+// The active pad with the test script's input on top. Both threads change one of its two parts, so this runs under the lock
+// and every change calls it: the game never reads a pad that is older than the last change.
+void merge_locked() {
+  Core &c = C();
+  InputPad p = c.pad_real;
+  if (c.inject_used) {
+    for (int i = 0; i < POS_COUNT; i++)
+      if (std::fabs(c.inject.v[i]) > std::fabs(p.v[i])) p.v[i] = c.inject.v[i];
+    if (!p.connected) { p.connected = true; std::strncpy(p.name, c.inject.name, sizeof p.name - 1); }
+  }
+  c.pad_eff = p;
+}
+
+bool keys_active_locked() {
+  Core &c = C();
+  return c.map.keys_mode == KEYS_ALWAYS || (c.map.keys_mode == KEYS_NO_PAD && !c.pad_eff.connected);
+}
+
+// The pads in port order, then the keyboard when the mode gives it a port. pad == nullptr: the keyboard.
+struct Port { int src; const InputPad *pad; };
+int build_ports_locked(Port *ports) {
+  Core &c = C();
+  int n = 0;
+  if (c.pad_eff.connected) ports[n++] = {c.src_active, &c.pad_eff};
+  for (int i = 0; i < c.n_more; i++)
+    if (c.pad_more[i].connected) ports[n++] = {c.src_more[i], &c.pad_more[i]};
+  if (keys_active_locked()) ports[n++] = {SRC_KEYS, nullptr};
+  return n;
+}
+
 // ---------- the test script ----------
 double run_time_s() { return (C().now - C().t0) / 1000.0; }
 
@@ -373,20 +410,13 @@ void script_tick() {
   while (c.script_next < c.script.size() && c.script[c.script_next].t <= t) act(c.script[c.script_next++].act);
   while (c.pad_next < c.pad_script.size() && c.pad_script[c.pad_next].t <= t) {
     const PadStep &s = c.pad_script[c.pad_next++];
+    std::lock_guard<std::mutex> g(c.lock);
     c.inject.v[s.pos] = s.value;
     c.inject.connected = true;
     std::strncpy(c.inject.name, "script", sizeof c.inject.name - 1);
     c.inject_used = true;
+    merge_locked();
   }
-}
-
-InputPad merged_pad(const InputPad &real) {
-  InputPad p = real;
-  if (!C().inject_used) return p;
-  for (int i = 0; i < POS_COUNT; i++)
-    if (std::fabs(C().inject.v[i]) > std::fabs(p.v[i])) p.v[i] = C().inject.v[i];
-  if (!p.connected) { p.connected = true; std::strncpy(p.name, C().inject.name, sizeof p.name - 1); }
-  return p;
 }
 
 }  // namespace
@@ -420,7 +450,7 @@ void core_load() {
   c.controls = overlay_game_controls(&c.ncontrols);
   { std::lock_guard<std::mutex> g(c.lock); input_map_init(c.map, console_of_pad(c.info->pad)); }
   for (int i = 0; i < c.ncontrols; i++)
-    input_map_set_default(c.map, c.controls[i].console_control, c.controls[i].default_key);
+    input_map_set_default(c.map, c.controls[i].console_control, c.controls[i].default_key, c.controls[i].default_key_neg);
 
   if (c.player_dir.empty()) {
     const char *dir = getenv(env_name("_PLAYER_DIR").c_str());
@@ -453,7 +483,8 @@ void core_load() {
   }
   for (int i = 0; i < (int)c.map.key.size(); i++) {
     std::string k = "key." + control_key_name(c.map.console, i);
-    if (kv.count(k)) c.map.key[i] = kv[k];
+    const std::string *keys = kv.count(k) ? &kv[k] : nullptr, *neg = kv.count(k + ".negative") ? &kv[k + ".negative"] : nullptr;
+    input_map_set_keys(c.map, i, keys, neg);
   }
   c.loaded = true;
   build_builtin();
@@ -482,8 +513,11 @@ bool settings_save() {
     for (int i = 0; i < c.nrows; i++)
       if (c.rows[i].key && c.rows[i].n > 0) f << c.rows[i].key << "=" << value_text(&c.rows[i], c.cur[i]) << "\n";
     std::lock_guard<std::mutex> g(c.lock);
-    for (size_t i = 0; i < c.map.key.size(); i++)
-      if (!c.map.key[i].empty()) f << "key." << control_key_name(c.map.console, (int)i) << "=" << c.map.key[i] << "\n";
+    for (size_t i = 0; i < c.map.key.size(); i++) {
+      std::string name = "key." + control_key_name(c.map.console, (int)i);
+      if (!c.map.key[i].empty()) f << name << "=" << input_map_keys_text(c.map.key[i]) << "\n";
+      if (!c.map.key_neg[i].empty()) f << name << ".negative=" << input_map_keys_text(c.map.key_neg[i]) << "\n";
+    }
     f.flush();
     if (!f) return false;
   }
@@ -506,8 +540,14 @@ void post_key(const char *name, bool down, int mods) {
   e.down = down;
   e.mods = mods;
   {
-    std::lock_guard<std::mutex> g(core().lock);
-    input_map_key_event(core().map, name, down);
+    Core &c = core();
+    std::lock_guard<std::mutex> g(c.lock);
+    input_map_key_event(c.map, name, down);
+    if (down && c.map.latch && !c.blocked && keys_active_locked())      // a tap shorter than a read is still seen
+      for (int i = 0; i < (int)c.map.key.size(); i++)
+        if (!control_is_axis(c.map.console, i) &&
+            std::find(c.map.key[i].begin(), c.map.key[i].end(), name) != c.map.key[i].end())
+          latch_set(c.latch[SRC_KEYS], i);
   }
   post_event(e);
 }
@@ -526,9 +566,27 @@ void post_wheel(float dy) {
   post_event(e);
 }
 
+void post_pads(const InputPad *pads, const int *sources, int n) {
+  Core &c = core();
+  std::lock_guard<std::mutex> g(c.lock);
+  c.pad_real = n > 0 ? pads[0] : InputPad();
+  c.src_active = n > 0 ? sources[0] : 0;
+  c.n_more = std::max(0, std::min(n - 1, (int)MAX_PADS - 1));
+  for (int i = 0; i < c.n_more; i++) { c.pad_more[i] = pads[i + 1]; c.src_more[i] = sources[i + 1]; }
+  merge_locked();
+}
+
 void post_pad(const InputPad &pad) {
-  std::lock_guard<std::mutex> g(core().lock);
-  core().pad_real = pad;
+  int source = 0;
+  post_pads(&pad, &source, 1);
+}
+
+void post_pad_press(int source, int pos) {
+  Core &c = core();
+  std::lock_guard<std::mutex> g(c.lock);
+  if (!c.map.latch || c.blocked || source < 0 || source >= MAX_PADS) return;
+  int control = control_for_pos(c.map.console, pos);
+  if (control >= 0 && !control_is_axis(c.map.console, control)) latch_set(c.latch[source], control);
 }
 
 void post_release_all() {
@@ -544,19 +602,17 @@ void drain(double now_ms) {
   Core &c = core();
   c.now = now_ms;
   std::deque<Event> evs;
-  InputPad real;
   {
     std::lock_guard<std::mutex> g(c.lock);
     evs.swap(c.events);
-    real = c.pad_real;
   }
   for (const Event &e : evs) {
     if (e.kind == Event::KEY) ui_key(e);
     else ui_mouse(e);
   }
   script_tick();
-  InputPad eff = merged_pad(real);
-  { std::lock_guard<std::mutex> g(c.lock); c.pad_eff = eff; }
+  InputPad eff;
+  { std::lock_guard<std::mutex> g(c.lock); merge_locked(); eff = c.pad_eff; }
   ui_pad(eff);
   if (c.hold_act != ACT_NONE && c.now >= c.hold_next) {
     c.hold_next = std::max(c.hold_next + REPEAT_NEXT_MS, c.now - REPEAT_NEXT_MS + 1.0);
@@ -827,3 +883,72 @@ int overlay_input_read(ov::ConsoleValue *out) {
   input_map_read(c.map, c.pad_eff, out);
   return n;
 }
+
+void overlay_set_latch(int enabled, int min_reads) {
+  std::lock_guard<std::mutex> g(core().lock);
+  core().map.latch = enabled != 0;
+  core().map.min_reads = std::max(1, std::min(5, min_reads));
+}
+
+namespace {
+void neutral(Core &c, ConsoleValue *out) {
+  for (int i = 0; i < (int)c.map.key.size(); i++) {
+    out[i] = ConsoleValue();
+    if (control_is_axis(c.map.console, i)) out[i].value = 128;
+  }
+}
+}  // namespace
+
+int overlay_input_read_game(int port, ov::ConsoleValue *out) {
+  Core &c = core();
+  std::lock_guard<std::mutex> g(c.lock);
+  Port ports[MAX_PADS + 1];
+  int n = build_ports_locked(ports);
+  bool used[MAX_PADS + 1] = {};
+  for (int i = 0; i < n; i++) used[ports[i].src] = true;
+  for (int s = 0; s <= MAX_PADS; s++)                      // a pad or the keyboard with no port keeps no press
+    if (!used[s]) latch_clear(c.latch[s]);
+  if (port < 0 || port >= n) return -1;
+  if (c.blocked) {                                         // a press made in the menu never arrives later
+    for (int s = 0; s <= MAX_PADS; s++) latch_clear(c.latch[s]);
+    neutral(c, out);
+    return (int)c.map.key.size();
+  }
+  static const InputPad none;
+  const Port &p = ports[port];
+  input_map_read(c.map, p.pad ? *p.pad : none, out, p.pad == nullptr);
+  if (c.map.latch) latch_apply(c.latch[p.src], c.map.console, out, c.map.min_reads);
+  return (int)c.map.key.size();
+}
+
+int overlay_input_ports(void) {
+  Core &c = core();
+  std::lock_guard<std::mutex> g(c.lock);
+  Port ports[MAX_PADS + 1];
+  return build_ports_locked(ports);
+}
+
+void overlay_rumble(int port, uint16_t low, uint16_t high) {
+  if (port >= 0 && port < MAX_PADS) core().rumble[port] = (1ull << 32) | ((uint64_t)high << 16) | low;
+}
+
+namespace ov {
+int ports_count() { return overlay_input_ports(); }
+
+int port_source(int port) {
+  Core &c = core();
+  std::lock_guard<std::mutex> g(c.lock);
+  Port ports[MAX_PADS + 1];
+  int n = build_ports_locked(ports);
+  return port >= 0 && port < n ? ports[port].src : -1;
+}
+
+bool rumble_take(int port, uint16_t *low, uint16_t *high) {
+  if (port < 0 || port >= MAX_PADS) return false;
+  uint64_t v = core().rumble[port].exchange(0);
+  if (!v) return false;
+  *low = (uint16_t)(v & 0xFFFF);
+  *high = (uint16_t)((v >> 16) & 0xFFFF);
+  return true;
+}
+}  // namespace ov

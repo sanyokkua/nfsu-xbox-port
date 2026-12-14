@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 The porting kit authors
+#include <cmath>
+
 #include "../input/input_map.h"
 #include "test.h"
 
@@ -154,13 +156,13 @@ static void test_keys() {
   CHECK(!out[PS_CROSS].down);
 
   input_map_bind(m, PS_CROSS, "S");              // S was Square's: the two swap
-  CHECK(m.key[PS_CROSS] == "S" && m.key[PS_SQUARE] == "W");
+  CHECK(input_map_first_key(m, PS_CROSS) == "S" && input_map_first_key(m, PS_SQUARE) == "W");
   input_map_bind(m, PS_CIRCLE, "Space");         // a free key just binds
-  CHECK(m.key[PS_CIRCLE] == "Space" && m.key[PS_CROSS] == "S");
+  CHECK(input_map_first_key(m, PS_CIRCLE) == "Space" && input_map_first_key(m, PS_CROSS) == "S");
   input_map_bind(m, PS_CROSS, "S");              // binding the same key again changes nothing
-  CHECK(m.key[PS_CROSS] == "S" && m.key[PS_SQUARE] == "W");
+  CHECK(input_map_first_key(m, PS_CROSS) == "S" && input_map_first_key(m, PS_SQUARE) == "W");
   input_map_reset_keys(m);
-  CHECK(m.key[PS_CROSS] == "W" && m.key[PS_SQUARE] == "S" && m.key[PS_CIRCLE].empty());
+  CHECK(input_map_first_key(m, PS_CROSS) == "W" && input_map_first_key(m, PS_SQUARE) == "S" && input_map_first_key(m, PS_CIRCLE).empty());
 
   input_map_key_event(m, "W", true);             // a key and a pad button both work, and a key on a trigger is full
   input_map_set_default(m, PS_L2, "Q");
@@ -170,7 +172,243 @@ static void test_keys() {
   CHECK(control_key_name(CONSOLE_PS, PS_LSTICK_X) == "left_stick_x" && control_key_name(CONSOLE_PS, PS_CROSS) == "cross");
 }
 
+// ---- zone 0 and range off: the values pass through ----
+static unsigned g_seed = 12345;
+static float rnd() { g_seed = g_seed * 1664525u + 1013904223u; return (float)((g_seed >> 8) & 0xFFFF) / 32767.5f - 1.0f; }
+
+static void test_zone_zero_passes_through() {
+  for (int console : {CONSOLE_PS, CONSOLE_XBOX, CONSOLE_X360}) {
+    InputMap m;
+    input_map_init(m, console);
+    m.dead_zone = 0;
+    const ConsoleDef &d = console_def(console);
+    int lx = control_for_pos(console, POS_LX), ly = control_for_pos(console, POS_LY);
+    int rx = control_for_pos(console, POS_RX), ry = control_for_pos(console, POS_RY);
+    std::vector<ConsoleValue> out(m.key.size());
+    int wrong = 0;
+    for (int n = 0; n < 100000; n++) {
+      InputPad p = pad();
+      p.v[POS_LX] = rnd(); p.v[POS_LY] = rnd(); p.v[POS_RX] = rnd(); p.v[POS_RY] = rnd();
+      input_map_read(m, p, out.data());
+      auto want = [&](float v, bool flip) {
+        long raw = std::lround((double)v * 32767.0);
+        return (int)(flip ? (d.exact ? -1 - raw : -raw) : raw);
+      };
+      if (out[lx].axis != want(p.v[POS_LX], false) || out[rx].axis != want(p.v[POS_RX], false)) wrong++;
+      if (out[ly].axis != want(p.v[POS_LY], d.y_up) || out[ry].axis != want(p.v[POS_RY], d.y_up)) wrong++;
+    }
+    CHECK(wrong == 0);
+  }
+  // a diagonal is not pulled onto the circle at zone 0, and is at zone 0.1
+  InputMap m;
+  input_map_init(m, CONSOLE_X360);
+  m.dead_zone = 0;
+  InputPad p = pad();
+  p.v[POS_LX] = 0.9f; p.v[POS_LY] = 0.9f;
+  std::vector<ConsoleValue> out(m.key.size());
+  input_map_read(m, p, out.data());
+  CHECK(out[X3_LSTICK_X].axis == std::lround(0.9f * 32767.0f) && out[X3_LSTICK_Y].axis == -std::lround(0.9f * 32767.0f));
+  m.dead_zone = 0.1f;
+  input_map_read(m, p, out.data());
+  CHECK(out[X3_LSTICK_X].axis == 23170 || out[X3_LSTICK_X].axis == 23169);      // 0.7071 of the travel
+  CHECK(out[X3_LSTICK_X].axis < std::lround(0.9f * 32767.0f));
+}
+
+// ---- the original Xbox is exact: the pad's own number ----
+static void test_xbox_exact() {
+  InputMap m;
+  input_map_init(m, CONSOLE_XBOX);
+  m.dead_zone = 0;
+  std::vector<ConsoleValue> out(m.key.size());
+  InputPad p = pad();
+  read(CONSOLE_XBOX, p, out, &m);
+  CHECK(out[XB_LSTICK_Y].axis == -1 && out[XB_RSTICK_Y].axis == -1 && out[XB_LSTICK_X].axis == 0);   // at rest Y is -1
+  p.v[POS_LX] = -32768.0f / 32767.0f;                      // an adapter that does not clamp
+  p.v[POS_LY] = -32768.0f / 32767.0f;
+  input_map_read(m, p, out.data());
+  CHECK(out[XB_LSTICK_X].axis == -32768 && out[XB_LSTICK_Y].axis == 32767);
+  p.v[POS_LY] = 1.0f;
+  input_map_read(m, p, out.data());
+  CHECK(out[XB_LSTICK_Y].axis == -32768);
+  InputMap m360;                                           // the others hold -32768 at -32767 and rest at 0
+  input_map_init(m360, CONSOLE_X360);
+  m360.dead_zone = 0;
+  p = pad();
+  p.v[POS_LX] = -32768.0f / 32767.0f;
+  out.assign(m360.key.size(), ConsoleValue());
+  input_map_read(m360, p, out.data());
+  CHECK(out[X3_LSTICK_X].axis == -32767 && out[X3_LSTICK_Y].axis == 0);
+  for (int v : {0, 1, 127, 128, 255, 256, 16383, 16384, 32766, 32767}) {     // triggers: axis >> 7
+    InputPad t = pad();
+    t.v[POS_LT] = (float)v / 32767.0f;
+    t.v[POS_RT] = (float)v / 32767.0f;
+    read(CONSOLE_XBOX, t, out);
+    CHECK(out[XB_L].value == (v >> 7) && out[XB_R].value == (v >> 7));
+  }
+}
+
+// ---- the learned range ----
+static float read_lx(const InputMap &m, const InputPad &p) {
+  std::vector<ConsoleValue> out(m.key.size());
+  input_map_read(m, p, out.data());
+  return (float)out[PS_LSTICK_X].axis / 32767.0f;
+}
+
+static void test_stick_range() {
+  InputMap m;
+  input_map_init(m, CONSOLE_PS);
+  m.dead_zone = 0;
+  m.stick_range = true;
+  InputPad p = pad();
+  CHECK(std::fabs(read_lx(m, p)) < 0.001f);
+  p.v[POS_LX] = -0.5f; CHECK(std::fabs(read_lx(m, p) + 0.5f) < 0.001f);       // nothing learned: as it is
+  p.v[POS_LX] = -0.73f; input_pad_learn(p);                // a worn stick: left only gets to 0.73
+  p.v[POS_LX] = 0; input_pad_learn(p);                     // back to centre ends the swing
+  p.v[POS_LX] = -0.73f; CHECK(std::fabs(read_lx(m, p) + 1.0f) < 0.001f);      // now that is full
+  p.v[POS_LX] = -0.365f; CHECK(std::fabs(read_lx(m, p) + 0.5f) < 0.001f);
+  p.v[POS_LX] = 0.5f; CHECK(std::fabs(read_lx(m, p) - 0.5f) < 0.001f);       // right was not learned
+  m.stick_range = false;                                   // off: unchanged
+  p.v[POS_LX] = -0.73f; CHECK(std::fabs(read_lx(m, p) + 0.73f) < 0.001f);
+  m.stick_range = true;
+
+  InputPad full = pad();                                   // a full pad stays as it is
+  full.v[POS_LX] = 1.0f; input_pad_learn(full); full.v[POS_LX] = 0; input_pad_learn(full);
+  full.v[POS_LX] = 0.8f; CHECK(std::fabs(read_lx(m, full) - 0.8f) < 0.001f);
+
+  InputPad low = pad();                                    // the floor: a swing that stopped at 0.45 counts as 0.6
+  low.v[POS_LX] = 0.45f; input_pad_learn(low); low.v[POS_LX] = 0; input_pad_learn(low);
+  low.v[POS_LX] = 0.45f; CHECK(std::fabs(read_lx(m, low) - 0.75f) < 0.001f);
+  low.v[POS_LX] = 0.6f; CHECK(std::fabs(read_lx(m, low) - 1.0f) < 0.001f);
+
+  InputPad gentle = pad();                                 // a swing under the threshold learns nothing
+  gentle.v[POS_LX] = 0.3f; input_pad_learn(gentle); gentle.v[POS_LX] = 0; input_pad_learn(gentle);
+  gentle.v[POS_LX] = 0.3f; CHECK(std::fabs(read_lx(m, gentle) - 0.3f) < 0.001f);
+
+  p = InputPad();                                          // a pad plugged in again forgets
+  p.v[POS_LX] = -0.73f; CHECK(std::fabs(read_lx(m, p) + 0.73f) < 0.001f);
+
+  m.dead_zone = 0.1f;                                      // with a zone: the zone first, then the learned reach
+  InputPad z = pad();
+  z.v[POS_LX] = 0.8f; input_pad_learn(z); z.v[POS_LX] = 0; input_pad_learn(z);
+  z.v[POS_LX] = 0.8f; CHECK(std::fabs(read_lx(m, z) - 1.0f) < 0.001f);
+  z.v[POS_LX] = 0.45f; CHECK(std::fabs(read_lx(m, z) - 0.5f) < 0.001f);
+  z.v[POS_LX] = 0.09f; CHECK(read_lx(m, z) == 0.0f);
+}
+
+// ---- key lists ----
+static void test_key_lists() {
+  InputMap m;
+  input_map_init(m, CONSOLE_XBOX);
+  m.dead_zone = 0;
+  input_map_set_default(m, XB_A, "Return|Keypad Enter");
+  input_map_set_default(m, XB_START, "Return|P");
+  input_map_set_default(m, XB_LSTICK_X, "Right|D", "Left|A");
+  input_map_set_default(m, XB_LSTICK_Y, "Up", "Down");
+  input_map_set_default(m, XB_UP, "Up");
+  std::vector<ConsoleValue> out(m.key.size());
+  CHECK(m.key[XB_A].size() == 2 && m.key[XB_LSTICK_X][1] == "D" && m.key_neg[XB_LSTICK_X][0] == "Left");
+  CHECK(input_map_keys_text(m.key[XB_START]) == "Return|P");
+  input_map_key_event(m, "Return", true);                  // one key on two controls
+  input_map_read(m, pad(), out.data());
+  CHECK(out[XB_A].down && out[XB_START].down && out[XB_A].value == 255);
+  input_map_key_event(m, "Return", false);
+  input_map_key_event(m, "Keypad Enter", true);            // any of a control's keys
+  input_map_read(m, pad(), out.data());
+  CHECK(out[XB_A].down && !out[XB_START].down);
+  input_map_key_event(m, "Keypad Enter", false);
+
+  InputPad p = pad();
+  p.v[POS_LX] = 0.5f;
+  input_map_key_event(m, "Left", true);                    // a key is full travel and beats the stick
+  input_map_read(m, p, out.data());
+  CHECK(out[XB_LSTICK_X].axis == -32767);
+  input_map_key_event(m, "D", true);                       // both sides: nothing
+  input_map_read(m, p, out.data());
+  CHECK(out[XB_LSTICK_X].axis == 0 && !out[XB_LSTICK_X].down);
+  input_map_key_event(m, "Left", false); input_map_key_event(m, "D", false);
+  input_map_read(m, p, out.data());
+  CHECK(out[XB_LSTICK_X].axis == std::lround(0.5f * 32767.0f));        // keys up: the stick again
+  input_map_key_event(m, "Up", true);                      // up on a Y that is up: as the Xbox keyboard gave it
+  input_map_read(m, pad(), out.data());
+  CHECK(out[XB_LSTICK_Y].axis == 32766 && out[XB_UP].down);
+  input_map_key_event(m, "Up", false); input_map_key_event(m, "Down", true);
+  input_map_read(m, pad(), out.data());
+  CHECK(out[XB_LSTICK_Y].axis == -32768);
+  input_map_key_event(m, "Down", false);
+  input_map_key_event(m, "A", true);                       // pad only: the keys are ignored
+  input_map_read(m, pad(), out.data(), false);
+  CHECK(out[XB_LSTICK_X].axis == 0);
+  input_map_key_event(m, "A", false);
+
+  // a bind replaces the first key and swaps only the entry that clashes
+  input_map_bind(m, XB_A, "Escape");
+  CHECK(m.key[XB_A][0] == "Escape" && m.key[XB_A][1] == "Keypad Enter" && m.key[XB_START][0] == "Return");
+  input_map_bind(m, XB_A, "P");                            // P is Start's second key: Start takes A's old first key there
+  CHECK(m.key[XB_A][0] == "P" && m.key[XB_START][1] == "Escape" && m.key[XB_START][0] == "Return");
+  input_map_bind(m, XB_A, "Keypad Enter");                 // its own second key: moves up, no duplicate
+  CHECK(m.key[XB_A].size() == 1 && m.key[XB_A][0] == "Keypad Enter");   // no duplicate
+  input_map_bind_axis(m, XB_LSTICK_X, false, "Z");
+  CHECK(m.key_neg[XB_LSTICK_X][0] == "Z" && m.key_neg[XB_LSTICK_X][1] == "A" && m.key[XB_LSTICK_X][0] == "Right");
+  input_map_bind_axis(m, XB_LSTICK_X, true, "Z");          // the same key on the other side: that side takes it, this side gets the old one
+  CHECK(m.key[XB_LSTICK_X][0] == "Z" && m.key_neg[XB_LSTICK_X][0] == "Right");
+  CHECK(input_map_key_is_bound(m, "Z") && !input_map_key_is_bound(m, "Q"));
+  input_map_reset_keys(m);
+  CHECK(input_map_keys_text(m.key[XB_A]) == "Return|Keypad Enter" && m.key_neg[XB_LSTICK_X][1] == "A");
+  input_map_set_default(m, XB_B, " W | W |S ");             // blanks and doubles are dropped
+  CHECK(input_map_keys_text(m.key[XB_B]) == "W|S");
+}
+
+// ---- the press latch ----
+static void test_press_latch() {
+  PressLatch l;
+  std::vector<ConsoleValue> out(XB_COUNT);
+  latch_set(l, XB_A);                                      // a tap between two reads
+  latch_apply(l, CONSOLE_XBOX, out.data(), 1);
+  CHECK(out[XB_A].down == 1 && out[XB_A].value == 255);
+  out.assign(XB_COUNT, ConsoleValue());
+  latch_apply(l, CONSOLE_XBOX, out.data(), 1);
+  CHECK(out[XB_A].down == 0);                              // once with min_reads 1
+
+  latch_clear(l);
+  latch_set(l, XB_START);                                  // min_reads 2: down for two reads
+  for (int read = 0; read < 4; read++) {
+    out.assign(XB_COUNT, ConsoleValue());
+    latch_apply(l, CONSOLE_XBOX, out.data(), 2);
+    CHECK(out[XB_START].down == (read < 2 ? 1 : 0));
+  }
+  latch_clear(l);
+  latch_set(l, XB_B);                                      // min_reads 3 and a second press while holding
+  out.assign(XB_COUNT, ConsoleValue()); latch_apply(l, CONSOLE_XBOX, out.data(), 3); CHECK(out[XB_B].down);
+  latch_set(l, XB_X);
+  out.assign(XB_COUNT, ConsoleValue()); latch_apply(l, CONSOLE_XBOX, out.data(), 3); CHECK(out[XB_B].down && out[XB_X].down);
+  out.assign(XB_COUNT, ConsoleValue()); latch_apply(l, CONSOLE_XBOX, out.data(), 3); CHECK(out[XB_B].down && out[XB_X].down);
+  out.assign(XB_COUNT, ConsoleValue()); latch_apply(l, CONSOLE_XBOX, out.data(), 3); CHECK(!out[XB_B].down && out[XB_X].down);
+
+  latch_clear(l);
+  CHECK(control_is_trigger(CONSOLE_XBOX, XB_R) && !control_is_trigger(CONSOLE_XBOX, XB_A) && !control_is_trigger(CONSOLE_XBOX, XB_LSTICK_X));
+  latch_set(l, XB_R);                                      // a trigger: full when it reads below half now, as it is when above
+  out.assign(XB_COUNT, ConsoleValue()); out[XB_R].value = 100;
+  latch_apply(l, CONSOLE_XBOX, out.data(), 1);
+  CHECK(out[XB_R].value == 255 && out[XB_R].down);
+  latch_set(l, XB_R);
+  out.assign(XB_COUNT, ConsoleValue()); out[XB_R].value = 200;
+  latch_apply(l, CONSOLE_XBOX, out.data(), 1);
+  CHECK(out[XB_R].value == 200);
+  latch_clear(l);
+  latch_set(l, XB_LSTICK_X);                               // an axis has no press
+  out.assign(XB_COUNT, ConsoleValue());
+  latch_apply(l, CONSOLE_XBOX, out.data(), 2);
+  CHECK(out[XB_LSTICK_X].down == 0);
+  latch_set(l, 99); latch_set(l, -1);                      // out of range: ignored
+  CHECK(l.pending == 0);
+}
+
 int main() {
+  test_zone_zero_passes_through();
+  test_xbox_exact();
+  test_stick_range();
+  test_key_lists();
+  test_press_latch();
   test_default_positions();
   test_triggers();
   test_pressure();
