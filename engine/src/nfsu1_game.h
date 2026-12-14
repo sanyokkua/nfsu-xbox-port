@@ -4,7 +4,8 @@
  *   nfsu1_main.c          boot of the guest
  *   nfsu1_hooks.c         overrides of lifted functions (the one file regen.sh scans)
  *   nfsu1_options_game.c  Options > Camera rows, nfsu1x_options.txt, the overlay's get/set
- *   nfsu1_host.c          host-thread helpers: save search, timer watchdog, R3 */
+ *   nfsu1_host.c          host-thread helpers: save search, timer watchdog, R3
+ *   nfsu1_steplock.c      the opt-in step lock and its proof tools (step log, pad by race step) */
 #ifndef NFSU1_GAME_H
 #define NFSU1_GAME_H
 
@@ -28,9 +29,34 @@ const char *nfsu1_game_dir(void);        /* NFSU2_GAME_DIR, else "game" */
 int  nfsu1_newest_save(char *stem, size_t cap);   /* saves on disk; stem of the newest */
 void nfsu1_host_init(void);              /* timer watchdog, R3 hook */
 
+/* ---- step lock (nfsu1_steplock.c) ---- */
+int      nfsu1_steplock_on(void);           /* NFSU1_STEP_LOCK=30 */
+void     nfsu1_steplock_vblank(void);       /* from the vblank handler */
+float    nfsu1_steplock_dt(float measured); /* before the title's step: the frame time to use */
+void     nfsu1_steplock_after_step(void);   /* after it: counters, step log */
+unsigned nfsu1_steplock_flip(unsigned field);   /* a Present's interval field -> the field to flip with */
+void     nfsu1_steplock_pad_state(uint32_t state);   /* NFSU1_PAD_STEPS: after XInputGetState, its XINPUT_STATE */
+uint32_t nfsu1_steplock_clock(uint32_t real);
+int      nfsu1_steplock_seed(uint32_t *seed);  /* NFSU1_SEED=<hex>: 1 and the seed when set */  /* NFSU1_STEP_CLOCK: the title's counter read */
+void     nfsu1_steplock_probe(int kind, uint32_t ret, uint32_t ret2);  /* NFSU1_PROBE: 1 random draw, 2 clock read */
+
 /* ---- decisions without runtime or guest (nfsu1_logic.c) ---- */
 int   nfsu1_scan_saves(const char *title_dir, char *stem, size_t cap);
 float nfsu1_hud_shift(float centre);
+
+/* Step lock (NFSU1_STEP_LOCK=30): every game step is the Xbox's frame time, and pictures are paced so that game time
+ * keeps up with the display's vblanks. Counts are host vblanks. */
+typedef struct {
+    long long due;          /* vblank at which the newest step's picture is due; -1 before the first step */
+    long long dropped;      /* vblanks given up: frames too late to catch up (loads, long stalls) */
+    unsigned  late;         /* flips sent after 1 vblank instead of the title's interval, to catch up */
+} Nfsu1Lock;
+int   nfsu1_interval_vblanks(int field);    /* D3D flip interval field 1/2/3 -> 1/2/4 vblanks; anything else 1 */
+int   nfsu1_interval_field(int vblanks);    /* 1/2/4 -> 1/2/3 */
+float nfsu1_lock_dt(int xbox_vblanks);      /* the step's frame time: xbox_vblanks NTSC vblanks (1001/60000 s each) */
+void  nfsu1_lock_reset(Nfsu1Lock *s);
+void  nfsu1_lock_step(Nfsu1Lock *s, long long now, int vblanks);    /* a step of `vblanks` begins at vblank `now` */
+int   nfsu1_lock_flip(Nfsu1Lock *s, long long now, int title_vblanks); /* vblanks to wait for this step's flip */
 
 enum { NFSU1_TIMER_ENTRIES = 63, NFSU1_TIMER_SIZE = 0x44 };
 typedef struct {

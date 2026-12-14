@@ -1,6 +1,7 @@
 /* Copyright (c) 2026 sanyokkua and contributors. MIT License (see LICENSES/MIT.txt).
  *
- * Decisions that need no runtime and no guest: the save scan, the timer watchdog's pass, the HUD edge rule. The
+ * Decisions that need no runtime and no guest: the save scan, the timer watchdog's pass, the HUD edge rule, the
+ * step lock's pacing. The
  * hooks and the host helpers call them; tests/nfsu1_logic_test.c calls them with fake memory. */
 #include "nfsu1_game.h"
 
@@ -109,4 +110,57 @@ float nfsu1_hud_shift(float centre)
     if (centre > 360.0f)
         return 640.0f / 6.0f;
     return 0.0f;
+}
+
+/* ---- step lock ------------------------------------------------------------------------------------------------ */
+
+/* The title computes a step from the frame time it measures (sub_001410D0). The lock hands it a fixed frame time
+ * instead, and paces the flips so that one step of N vblanks is shown for N vblanks on average: a flip that is due
+ * (or late) goes out at the next vblank, which catches up a late frame with shorter ones and keeps every step the
+ * same size. More than 4 steps behind (a load, a long stall) is given up instead: game time pauses there, as a
+ * paused game would, rather than running fast for seconds afterwards. */
+#define NFSU1_LOCK_MAX_STEPS_BEHIND 4
+
+int nfsu1_interval_vblanks(int field)
+{
+    return field == 2 ? 2 : field == 3 ? 4 : 1;
+}
+
+int nfsu1_interval_field(int vblanks)
+{
+    return vblanks >= 4 ? 3 : vblanks == 2 ? 2 : 1;
+}
+
+float nfsu1_lock_dt(int xbox_vblanks)
+{
+    return (float)(xbox_vblanks * 1001.0 / 60000.0);
+}
+
+void nfsu1_lock_reset(Nfsu1Lock *s)
+{
+    s->due = -1;
+    s->dropped = 0;
+    s->late = 0;
+}
+
+void nfsu1_lock_step(Nfsu1Lock *s, long long now, int vblanks)
+{
+    s->due = (s->due < 0 ? now : s->due) + vblanks;
+}
+
+int nfsu1_lock_flip(Nfsu1Lock *s, long long now, int title_vblanks)
+{
+    long long behind = now + 1 - s->due;       /* the earliest this flip can show is the next vblank */
+
+    if (behind > (long long)NFSU1_LOCK_MAX_STEPS_BEHIND * title_vblanks) {
+        s->dropped += behind;
+        s->due = now + 1;
+        return 1;
+    }
+    if (behind >= 0) {
+        if (title_vblanks > 1)
+            s->late++;
+        return 1;
+    }
+    return title_vblanks;
 }

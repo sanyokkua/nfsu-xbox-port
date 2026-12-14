@@ -143,11 +143,66 @@ static void test_hud(void)
     CHECK(nfsu1_hud_shift(0.0f) < 0.0f && nfsu1_hud_shift(640.0f) > 0.0f);
 }
 
+static void test_step_lock(void)
+{
+    Nfsu1Lock s;
+    int i, v;
+    long long now;
+
+    CHECK(nfsu1_interval_vblanks(1) == 1 && nfsu1_interval_vblanks(2) == 2 && nfsu1_interval_vblanks(3) == 4);
+    CHECK(nfsu1_interval_vblanks(0) == 1 && nfsu1_interval_vblanks(7) == 1);
+    CHECK(nfsu1_interval_field(1) == 1 && nfsu1_interval_field(2) == 2 && nfsu1_interval_field(4) == 3);
+    CHECK(nfsu1_lock_dt(2) == (float)(2 * 1001.0 / 60000.0));      /* two NTSC vblanks: the Xbox's 30 fps frame */
+    CHECK(nfsu1_lock_dt(1) == (float)(1001.0 / 60000.0));
+
+    /* On time: the game thread is quick, so each present arrives just after the previous flip and asks for the
+     * title's interval; the picture is due 2 vblanks after the last. */
+    nfsu1_lock_reset(&s);
+    now = 100;
+    for (i = 0; i < 10; i++) {
+        nfsu1_lock_step(&s, now, 2);
+        v = nfsu1_lock_flip(&s, now, 2);
+        CHECK(v == 2);
+        now = s.due;                                   /* the flip lands at due; the next frame starts there */
+    }
+    CHECK(s.late == 0 && s.dropped == 0 && s.due == 100 + 2 * 10);
+
+    /* One frame 3 vblanks late: flips after it go out after 1 vblank until the steps owed are back on time. */
+    nfsu1_lock_reset(&s);
+    nfsu1_lock_step(&s, 0, 2);
+    CHECK(nfsu1_lock_flip(&s, 0, 2) == 2);             /* due 2 */
+    nfsu1_lock_step(&s, 2, 2);                         /* due 4, but the frame takes until vblank 6 */
+    CHECK(nfsu1_lock_flip(&s, 6, 2) == 1);             /* flips at 7: 3 behind */
+    nfsu1_lock_step(&s, 7, 2);                         /* due 6 */
+    CHECK(nfsu1_lock_flip(&s, 7, 2) == 1);             /* flips at 8: 2 behind */
+    nfsu1_lock_step(&s, 8, 2);                         /* due 8 */
+    CHECK(nfsu1_lock_flip(&s, 8, 2) == 1);             /* flips at 9: 1 behind */
+    nfsu1_lock_step(&s, 9, 2);                         /* due 10 */
+    CHECK(nfsu1_lock_flip(&s, 9, 2) == 1);             /* flips at 10: on time */
+    nfsu1_lock_step(&s, 10, 2);                        /* due 12 */
+    CHECK(nfsu1_lock_flip(&s, 10, 2) == 2);            /* back to the title's interval */
+    CHECK(s.dropped == 0 && s.late == 4);
+
+    /* A long stall (a load): more than 4 steps behind is given up, not caught up. */
+    nfsu1_lock_reset(&s);
+    nfsu1_lock_step(&s, 0, 2);
+    CHECK(nfsu1_lock_flip(&s, 300, 2) == 1);
+    CHECK(s.dropped == 299 && s.due == 301);
+    nfsu1_lock_step(&s, 301, 2);
+    CHECK(nfsu1_lock_flip(&s, 301, 2) == 2);
+
+    /* The front end asks for 1 vblank: never shorter than that, same rules. */
+    nfsu1_lock_reset(&s);
+    nfsu1_lock_step(&s, 50, 1);
+    CHECK(nfsu1_lock_flip(&s, 50, 1) == 1 && s.due == 51);
+}
+
 int main(void)
 {
     test_saves();
     test_watchdog();
     test_hud();
+    test_step_lock();
     puts(s_failed ? "nfsu1_logic_test: FAILED" : "nfsu1_logic_test: ok");
     return s_failed;
 }
