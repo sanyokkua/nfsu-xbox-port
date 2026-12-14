@@ -1,11 +1,24 @@
 /* Copyright (c) 2026 sanyokkua and contributors. MIT License (see LICENSES/MIT.txt).
  *
- * Step lock and its proof tools. All off unless their variable is set; with none set the game runs as before.
+ * The game clock: the Xbox step lock (on by default) and its proof tools (off unless their variable is set).
+ * docs/research/step-lock-30.md has the study; docs/PORTING.md "Game clock: Xbox step lock" the summary.
  *
- *   NFSU1_STEP_LOCK=30     every game step gets the Xbox's frame time (the title's flip interval in NTSC vblanks:
- *                          2 in a race = 1001/30000 s, 1 in the front end), and flips are paced to the vblanks
- *                          the steps owe (nfsu1_lock_flip). The title's own arithmetic in sub_001410D0 then turns
- *                          that into ticks exactly as on a console that never misses a frame.
+ * Modes (read once at start):
+ *   30 (default)           every game step gets the Xbox's frame time: the title's flip interval in NTSC vblanks,
+ *                          2 in a race = 1001/30000 s, 1 in the front end. Flips are paced to the vblanks the steps
+ *                          owe (nfsu1_lock_flip). The title's own arithmetic in sub_001410D0 turns that into ticks
+ *                          exactly as on a console that never misses a frame (121/122/123 ticks in a race).
+ *   61 (NFSU2_FPS60=1, the "60 fps (changes game)" tweak)  a constant frame time of 0.01672076 s (float
+ *                          0x3C88F9FC) on every step, flipped every vblank: dt x 1.0167 is 68/4000 s, so the title's
+ *                          rounding carry stays 0 and every step is 61 ticks (1.0167 x wall time). Not the Xbox's
+ *                          step sequence: physics differ by about 1-3 % from the original. From the NFSU1 60 Hz
+ *                          study (wip/step-lock-60).
+ *   NFSU1_STEP_LOCK=0      test switch: the title's own wall-clock frame time (the port before the lock); also
+ *                          =30 or =61 to force a mode.
+ * In both modes the step thread's counter reads in a race follow the steps (nfsu1_steplock_clock, the step clock);
+ * NFSU1_STEP_CLOCK=0 turns that off (test switch).
+ *
+ * Proof tools:
  *   NFSU1_STEP_LOG=<file>  one line per game step: step index, flow, race step, the frame time the title got, its
  *                          ticks, step and clocks, the player car; after '|' the parts that depend on the host
  *                          (vblank count, wall time). Compare runs with: cut -d'|' -f1
@@ -14,13 +27,11 @@
  *                          RECOMP_PAD_SCRIPT's. In a race it replaces pad 1's buttons, nothing pressed before the
  *                          green light (a wall-timed script still drives the menus).
  *   NFSU1_SEED=<hex>       (proof tool) the race's random numbers seeded with this instead of the wall clock.
- *   NFSU1_STEP_CLOCK=1     (with the lock; experimental proof tool) in a race the title's counter read
- *                          (sub_00123280) on the step thread returns a clock that advances by the locked step at
- *                          each step, plus one count per read in the step, instead of the wall clock.
  *   NFSU1_PROBE=1          print each code address that draws the race's random numbers or reads the clock in a race
  *                          (first time, with the green step and whether it is the step's thread); log rng= per step.
  *   NFSU1_STALL=<g>:<ms>   sleep that long after green step g (a deterministic host hitch, for proofs).
  *   NFSU1_MEMDUMP=<dir>:<step>,<step>...  guest RAM at those race steps, for finding state (diagnostic).
+ *   NFSU1_FLIP_STATS=1     every 600 flips: the flip interval in vblanks (histogram) and in wall ms (p50/p95/max).
  *
  * The hooks (nfsu1_hooks.c) call in from the game thread (step, flip) and the vblank handler (count). */
 #include "nfsu1_game.h"
@@ -59,9 +70,8 @@ static long s_race_step = -1;         /* steps since the race started; -1 outsid
 static long s_green_step = -1;        /* steps since the green light; -1 before it */
 #define RACE_CLOCK_OWNER 0x00273868u  /* [[it]+0x14]: race clock, 0 until the green light (60 Hz study) */
 static float s_dt_in, s_dt_used;
-static int  s_vclock;                 /* NFSU1_STEP_CLOCK */
-static uint32_t s_vnow;               /* the virtual counter while a race runs */
-static double s_vfrac;
+static int  s_vclock;                 /* the step clock (default on with the lock; NFSU1_STEP_CLOCK=0: off) */
+#define FPS60_DT_BITS 0x3C88F9FCu     /* 0.01672076 s: x 1.0167 = 68/4000 s, the carry stays 0, 61 ticks a step */
 
 static void init(void)
 {
@@ -70,16 +80,19 @@ static void init(void)
         return;
     s_init = 1;
     nfsu1_lock_reset(&s_state);
-    v = getenv("NFSU1_STEP_LOCK");
-    s_lock = v && atoi(v) == 30;
+    v = getenv("NFSU2_FPS60");
+    s_lock = v && *v == '1' ? 61 : 30;
+    if ((v = getenv("NFSU1_STEP_LOCK")) && *v)
+        s_lock = atoi(v) == 61 ? 61 : atoi(v) == 30 ? 30 : 0;
     v = getenv("NFSU1_STEP_CLOCK");
-    s_vclock = s_lock && v && *v == '1';
-    if (s_vclock)
-        fprintf(stderr, "[steplock] step clock: races read a counter driven by the steps\n");
+    s_vclock = s_lock && !(v && *v == '0');
     v = getenv("RECOMP_VBLANK_HZ");
     s_mult = v && atoi(v) == 120 ? 2 : 1;
-    if (s_lock)
-        fprintf(stderr, "[steplock] on: steps of the title's flip interval in NTSC vblanks (race 1001/30000 s)\n");
+    fprintf(stderr, "[steplock] %s; step clock %s\n",
+            s_lock == 30 ? "Xbox step lock: the title's flip interval in NTSC vblanks (race 1001/30000 s, 30 fps)"
+            : s_lock == 61 ? "60 fps tweak: every step 61 ticks, flipped every vblank (changes the game)"
+            : "off (NFSU1_STEP_LOCK=0): the title's wall-clock frame time",
+            s_vclock ? "on" : "off");
     if ((v = getenv("NFSU1_STEP_LOG")) && *v) {
         s_log = fopen(v, "w");
         fprintf(stderr, s_log ? "[steplock] step log: %s\n" : "[steplock] cannot write %s\n", v);
@@ -102,6 +115,12 @@ static long long vblanks(void)
     return __atomic_load_n(&s_vblanks, __ATOMIC_RELAXED);
 }
 
+/* NTSC vblanks one step lasts: the title's flip interval, or 1 in the 60 fps mode. */
+static int step_vblanks(void)
+{
+    return s_lock == 61 ? 1 : s_title_xvb;
+}
+
 /* Before the title's step: the frame time it is about to use. Returns what it should use instead. */
 float nfsu1_steplock_dt(float measured)
 {
@@ -115,21 +134,54 @@ float nfsu1_steplock_dt(float measured)
         if (s_race_step < 0 && G32(FLOW_STATE) == 6) {
             G32(STEP_CARRY) = 0;
             G32(STEP_ACC_60HZ) = 0;
-            s_vfrac = 0;
         }
-        if (s_vclock && G32(FLOW_STATE) == 6) {
-            /* counter ticks per ms: the title's calibration [0x2C66B0] is ms per tick */
-            double ms_per_tick = GF(0x002C66B0u), t;
-            if (ms_per_tick > 0) {
-                t = nfsu1_lock_dt(s_title_xvb) * 1000.0 / ms_per_tick + s_vfrac;
-                s_vnow += (uint32_t)t;
-                s_vfrac = t - (uint32_t)t;
-            }
-        }
-        nfsu1_lock_step(&s_state, vblanks(), s_title_xvb * s_mult);
-        s_dt_used = nfsu1_lock_dt(s_title_xvb);
+        nfsu1_lock_step(&s_state, vblanks(), step_vblanks() * s_mult);
+        if (s_lock == 61) {
+            uint32_t bits = FPS60_DT_BITS;
+            memcpy(&s_dt_used, &bits, sizeof bits);
+        } else
+            s_dt_used = nfsu1_lock_dt(s_title_xvb);
     }
     return s_dt_used;
+}
+
+/* NFSU1_FLIP_STATS=1: per 600 Presents, how many vblanks and wall ms lay between them (in a race and out). */
+static int cmp_double(const void *a, const void *b)
+{
+    double x = *(const double *)a, y = *(const double *)b;
+    return x < y ? -1 : x > y;
+}
+
+static void flip_stats(void)
+{
+    enum { N = 600 };
+    static int on = -1, n;
+    static long long last_vb = -1;
+    static double last_ms, ms[N];
+    static unsigned hist[6];
+    struct timespec ts;
+    double now;
+    long long vb = vblanks();
+    if (on < 0) { const char *v = getenv("NFSU1_FLIP_STATS"); on = v && *v == '1'; }
+    if (!on)
+        return;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    now = ts.tv_sec * 1e3 + ts.tv_nsec * 1e-6;
+    if (last_vb >= 0) {
+        long long d = vb - last_vb;
+        hist[d < 0 ? 0 : d > 5 ? 5 : d]++;
+        ms[n++] = now - last_ms;
+    }
+    last_vb = vb;
+    last_ms = now;
+    if (n == N) {
+        qsort(ms, N, sizeof ms[0], cmp_double);
+        fprintf(stderr, "[flips] %s: vblanks between Presents 0:%u 1:%u 2:%u 3:%u 4:%u 5+:%u; wall ms p50 %.2f p95 %.2f "
+                "max %.2f\n", G32(FLOW_STATE) == 6 ? "race" : "front end", hist[0], hist[1], hist[2], hist[3], hist[4],
+                hist[5], ms[N / 2], ms[N * 95 / 100], ms[N - 1]);
+        n = 0;
+        memset(hist, 0, sizeof hist);
+    }
 }
 
 /* A Present with the title's interval field (1/2/3 = 1/2/4 vblanks). Returns the field to flip with. */
@@ -141,7 +193,8 @@ unsigned nfsu1_steplock_flip(unsigned field)
     int v;
 
     s_title_xvb = title;
-    v = nfsu1_lock_flip(&s_state, vblanks(), title * s_mult);
+    flip_stats();
+    v = nfsu1_lock_flip(&s_state, vblanks(), step_vblanks() * s_mult);
     if (s_state.dropped != dropped)
         fprintf(stderr, "[steplock] %lld vblank(s) behind at step %llu: given up (total %lld)\n",
                 s_state.dropped - dropped, s_steps, s_state.dropped);
@@ -152,13 +205,15 @@ unsigned nfsu1_steplock_flip(unsigned field)
 
 static pthread_t s_main;
 static int s_main_set;
-#define TSC_PER_STEP 24466667u           /* 733333333 x 1001/30000 */
+#define TSC_PER_VBLANK 12233333u         /* the runtime's counter is scaled to 733.33 MHz; x 1001/60000 s */
 static uint32_t s_clock_reads;           /* this step's reads on the step thread */
+static uint32_t s_clock_steps;           /* vblanks of steps since the race's first read */
 
-/* NFSU1_STEP_CLOCK: in a race the step thread's reads of the time-stamp counter (low 32 bits, 733.33 MHz) come from
- * the step count: one locked step (1001/30000 s) of counts per step, plus the read's index within the step so that
- * waits still end. Code that mixes the clock into its state (sub_00077310 seeds effect elements with it) then sees
- * the same values in every run. Other threads keep the real counter. */
+/* The step clock: in a race the step thread's reads of the time-stamp counter (sub_00123280, low 32 bits) come from
+ * the step count: one locked step of counts per step, plus the read's index within the step so that a difference of
+ * two reads is never 0. Code that mixes the clock into its state (sub_00077310 seeds effect elements with it) then
+ * sees the same values in every run, so wall time cannot change a race. Other threads and the front end keep the
+ * real counter. Every reader and why it is safe: docs/research/step-lock-30.md, section 9. */
 uint32_t nfsu1_steplock_clock(uint32_t real)
 {
     static uint32_t base;
@@ -170,9 +225,10 @@ uint32_t nfsu1_steplock_clock(uint32_t real)
     }
     if (!in_race) {
         in_race = 1;
-        base = real - (uint32_t)s_steps * TSC_PER_STEP;
+        base = real;
+        s_clock_steps = 0;
     }
-    return base + (uint32_t)s_steps * TSC_PER_STEP + s_clock_reads++;
+    return base + s_clock_steps * TSC_PER_VBLANK + s_clock_reads++;
 }
 
 /* ---- proof tools ---------------------------------------------------------------------------------------------- */
@@ -290,6 +346,7 @@ void nfsu1_steplock_after_step(void)
     if (!s_main_set) { s_main = pthread_self(); s_main_set = 1; }
     s_steps++;
     s_clock_reads = 0;
+    s_clock_steps += (uint32_t)step_vblanks();
     if (G32(FLOW_STATE) == 6)
         s_race_step++;
     else
