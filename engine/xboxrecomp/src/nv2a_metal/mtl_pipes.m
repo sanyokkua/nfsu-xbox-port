@@ -140,7 +140,7 @@ static struct {
     dispatch_semaphore_t progress;      /* signalled by every finished job */
     int jobs;                           /* atomic: jobs running */
     int prewarming;
-    double deadline;                    /* this draw's wait limit (0: not set yet) */
+    double waited_this_frame;           /* ms of the frame's compile-wait budget used */
     uint32_t programs_ready, hundreds_logged;
     MpFrameStats frame;
     /* record file: opened on the render thread at start; after that only the writer queue
@@ -207,30 +207,29 @@ static void drain_pending(void)
 }
 
 /* ======================================================================
- * Waiting for a compile within the draw's budget
+ * Waiting for a compile within the frame's budget
  * ====================================================================== */
 
-/* 1 when *state left JOB_RUNNING before the draw's deadline. */
+/* 1 when *state left JOB_RUNNING before the frame's wait budget ran out. All draws of a
+ * frame share one budget (cfg.wait_ms, given back at the flip); once it is used up a
+ * miss is skipped at once until the next frame. */
 static int wait_for(const int *state)
 {
-    double now, t0;
+    double t0, now, until;
     if (__atomic_load_n(state, __ATOMIC_ACQUIRE) != JOB_RUNNING)
         return 1;
-    if (G.cfg.wait_ms <= 0)
+    if (G.waited_this_frame >= G.cfg.wait_ms)
         return 0;
     t0 = now = clock_ms();
-    if (G.deadline <= 0)
-        G.deadline = now + G.cfg.wait_ms;
-    while (__atomic_load_n(state, __ATOMIC_ACQUIRE) == JOB_RUNNING && now < G.deadline) {
-        double left = G.deadline - now;
-        dispatch_semaphore_wait(G.progress, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(left * 1e6)));
+    until = t0 + (G.cfg.wait_ms - G.waited_this_frame);
+    while (__atomic_load_n(state, __ATOMIC_ACQUIRE) == JOB_RUNNING && now < until) {
+        dispatch_semaphore_wait(G.progress, dispatch_time(DISPATCH_TIME_NOW, (int64_t)((until - now) * 1e6)));
         now = clock_ms();
     }
+    G.waited_this_frame += now - t0;
     G.frame.wait_ms += now - t0;
     return __atomic_load_n(state, __ATOMIC_ACQUIRE) != JOB_RUNNING;
 }
-
-void mp_draw_begins(void) { G.deadline = 0; }
 
 /* ======================================================================
  * Libraries and programs
@@ -605,6 +604,7 @@ void mp_prewarm(void)
 void mp_flip(void)
 {
     size_t pending;
+    G.waited_this_frame = 0;
     if (G.programs_ready / 100 > G.hundreds_logged) {
         G.hundreds_logged = G.programs_ready / 100;
         SAY("%u shader programs compiled (%u live)\n", G.programs_ready, G.programs.used);

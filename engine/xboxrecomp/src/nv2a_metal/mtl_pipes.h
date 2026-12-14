@@ -5,10 +5,11 @@
  * SPDX-License-Identifier: MIT
  * Copyright (c) 2026 sanyokkua and contributors
  *
- * Lookups are hash probes. On a miss the compile starts at once and the draw waits for it,
- * at most `wait_ms` per draw (default 200 ms): geometry is not lost on a cold cache, only
- * a draw whose shader takes longer than that is skipped (counted in the frame stats). With
- * wait_ms 0 a miss is skipped at once and drawn when the compile has finished.
+ * Lookups are hash probes. On a miss the compile starts at once and the draw waits for it.
+ * All draws of a frame share one wait budget, `wait_ms` (default 200 ms, given back at the
+ * flip): geometry is not lost on a cold cache, and a frame never stalls longer than the
+ * budget; once it is used up, a miss is skipped (counted in the frame stats) until the next
+ * frame. With wait_ms 0 a miss is skipped at once and drawn when the compile has finished.
  *
  * Records of what was built go to the record file (mtl_cachefile.h) from a serial writer
  * queue; only that queue touches the file after start.
@@ -42,15 +43,13 @@ typedef struct {
     int atest_round;
     const char *record_file;    /* NULL: no file */
     int trace;                  /* print the source of a shader that fails */
-    double wait_ms;             /* per-draw wait for a missing shader; 0 = skip the draw */
+    double wait_ms;             /* per-frame budget for waiting on missing shaders; 0 = skip */
 } MpConfig;
 
 void mp_init(const MpConfig *cfg);
 /* Build everything the record file lists; blocks until done (start of the run). */
 void mp_prewarm(void);
 
-/* Start of every draw: one wait budget for the program and the pipeline of that draw. */
-void mp_draw_begins(void);
 /* The program for (vertex program, combiner state); prog_id 0 / count 0 = the shared
  * fixed-function shader. NULL if not ready within the budget (or failed). */
 MpProgram *mp_program(const XlCombState *cs, uint64_t prog_id, const uint32_t (*ins)[4], unsigned count);
