@@ -145,8 +145,8 @@ static void load_options(void)
     Opt.probe = env_flag("RECOMP_MTL_PROBE", 0);
     Opt.fill = (e = getenv("NFSU2_SCREEN")) && !strcmp(e, "fill");
     Opt.instancing = (int)env_num("RECOMP_VK_INSTANCE", 1);
-    /* RECOMP_MTL_COMPILE_WAIT=<ms>: how long a draw waits for its shader (default 200);
-     * 0 = skip the draw while it compiles (the old behaviour) */
+    /* RECOMP_MTL_COMPILE_WAIT=<ms>: the per-frame budget for draws waiting on their shaders
+     * (default 200, reset at the flip); 0 = skip a draw while its shader compiles */
     Opt.compile_wait_ms = (double)env_num("RECOMP_MTL_COMPILE_WAIT", 200);
     if (Opt.compile_wait_ms < 0)
         Opt.compile_wait_ms = 0;
@@ -268,7 +268,7 @@ static struct {
     uint32_t border[16][3];
     int partial_clear, partial_shown;
     uint32_t partial_mask;
-    int arena_spill, arena_spill_shown, arena_fail, arena_fail_shown;
+    uint32_t staging_lines;                 /* [mtl] staging lines printed (at most 20) */
     uint32_t tex_failures;
     /* RECOMP_MTL_PROBE=1 */
     uint32_t modes_seen[4], modes_shown[4];
@@ -284,7 +284,12 @@ static struct {
 static struct {
     uint32_t draws, uploads;
     double upload_mb, upload_ms;
+    uint32_t spills, flushes, dropped;       /* staging: into a spare, GPU flush and wait, work dropped */
 } FrameStat;
+static struct {
+    uint32_t spills, flushes, dropped, skipped;   /* totals since the last [mtl] per-frame line */
+    double worst_wait_ms;                          /* largest per-frame shader wait in that span */
+} Run;
 
 /* Refill the spare pool off the render thread. */
 static void spares_refill_async(void)
@@ -394,30 +399,58 @@ static void next_frame_slot(void)
     R.cb_serial++;
 }
 
-/* Room for n bytes in this frame's staging memory. Never waits for the GPU: a full arena
- * continues in a spare buffer made ahead of time off this thread. NULL when none is ready
- * (the caller drops what it wanted to stage). */
+/* 1 while a draw is being encoded into its render pass: staging must not flush then (the
+ * draw reserved its room before the pass, see reserve_staging). */
+static int g_in_draw_pass;
+
+static void flush_and_wait(void);
+
+/* Room for n bytes in this frame's staging memory. A full arena continues in a spare buffer
+ * made ahead of time off this thread. With no spare ready, the work so far is committed and
+ * waited for, and the arena starts over (a hitch instead of a missing picture). NULL only
+ * inside a draw's pass, which reserve_staging makes impossible, or for a request larger
+ * than a spare. */
 static void *stage_bytes(size_t n, size_t align, id<MTLBuffer> __strong *buf, NSUInteger *off)
 {
     FrameSlot *fs = &R.slot[R.cur];
     size_t at = (fs->used + align - 1) & ~(align - 1);
     if (at + n > fs->size) {
         id<MTLBuffer> spare = (n <= SPARE_BYTES && fs->nborrowed < 8) ? spares_take() : nil;
-        if (!spare) {
-            Note.arena_fail = 1;
+        if (spare) {
+            fs->borrowed[fs->nborrowed++] = spare;
+            fs->cur = spare;
+            fs->cpu = spare.contents;
+            fs->size = SPARE_BYTES;
+            FrameStat.spills++;
+        } else if (!g_in_draw_pass && n <= ARENA_BYTES) {
+            flush_and_wait();
+            FrameStat.flushes++;
+        } else {
+            FrameStat.dropped++;
             return NULL;
         }
-        fs->borrowed[fs->nborrowed++] = spare;
-        fs->cur = spare;
-        fs->cpu = spare.contents;
-        fs->size = SPARE_BYTES;
         at = 0;
-        Note.arena_spill = 1;
     }
     fs->used = at + n;
     *buf = fs->cur;
     *off = at;
     return fs->cpu + at;
+}
+
+/* Make sure the next n bytes of staging fit in the current buffer without a flush (moving
+ * to a spare or flushing now, before the draw's pass opens). 0 when impossible. */
+static int reserve_staging(size_t n)
+{
+    FrameSlot *fs = &R.slot[R.cur];
+    id<MTLBuffer> buf;
+    NSUInteger off;
+    size_t before = fs->used;
+    if (((fs->used + 255) & ~(size_t)255) + n <= fs->size)
+        return 1;
+    if (!stage_bytes(n, 256, &buf, &off))
+        return 0;
+    fs->used = fs->cur == buf && off >= before ? before : off;   /* keep the room, give the bytes back */
+    return 1;
 }
 
 /* ======================================================================
@@ -531,32 +564,52 @@ static id<MTLTexture> new_texture(MTLPixelFormat f, uint32_t w, uint32_t h, MTLT
     return [R.dev newTextureWithDescriptor:d];
 }
 
+/* What the picture effects get from the renderer (NvPostHost). */
+static id<MTLTexture> host_new_texture(MTLPixelFormat f, uint32_t w, uint32_t h, MTLTextureUsage u)
+{
+    return new_texture(f, w, h, u);
+}
+static id<MTLBlitCommandEncoder> host_blit(void) { return frame_blit_encoder(); }
+static id<MTLCommandBuffer> host_cmd(void) { return R.cb; }
+
 /* Draw `src` (uv rectangle u0, v0, u1, v1) into `area` of dst's slice; the present copies
  * can switch to the gamma / FXAA variants. A nil src only clears the target to black. */
 enum { QUAD_PLAIN, QUAD_PRESENT, QUAD_PRESENT_FXAA };
+
+static MTLRenderPassDescriptor *quad_pass(id<MTLTexture> dst, NSUInteger slice, int clear_first)
+{
+    MTLRenderPassDescriptor *desc = [MTLRenderPassDescriptor renderPassDescriptor];
+    MTLRenderPassColorAttachmentDescriptor *out = desc.colorAttachments[0];
+    out.storeAction = MTLStoreActionStore;
+    out.loadAction = MTLLoadActionLoad;
+    if (clear_first) {
+        out.loadAction = MTLLoadActionClear;
+        out.clearColor = MTLClearColorMake(0, 0, 0, 1);
+    }
+    out.texture = dst;
+    out.slice = slice;
+    return desc;
+}
+
 static void textured_quad(id<MTLTexture> src, id<MTLTexture> dst, NSUInteger slice, const float uv[4], MTLViewport area,
                           int clear_first, int variant)
 {
-    MTLRenderPassDescriptor *desc = [MTLRenderPassDescriptor renderPassDescriptor];
     id<MTLRenderCommandEncoder> e;
-    close_render();
     close_blit();
-    desc.colorAttachments[0].texture = dst;
-    desc.colorAttachments[0].slice = slice;
-    desc.colorAttachments[0].loadAction = clear_first ? MTLLoadActionClear : MTLLoadActionLoad;
-    desc.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 1);
-    desc.colorAttachments[0].storeAction = MTLStoreActionStore;
-    e = [R.cb renderCommandEncoderWithDescriptor:desc];
-    if (src) {
-        [e setViewport:area];
-        [e setRenderPipelineState:R.copy_pso];
-        if (variant != QUAD_PLAIN)
-            nv2a_post_bind_copy(e, variant == QUAD_PRESENT_FXAA);
-        [e setVertexBytes:uv length:16 atIndex:0];
-        [e setFragmentTexture:src atIndex:0];
-        [e setFragmentSamplerState:R.bilinear atIndex:0];
-        [e drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
+    close_render();
+    e = [R.cb renderCommandEncoderWithDescriptor:quad_pass(dst, slice, clear_first)];
+    if (!src) {
+        [e endEncoding];
+        return;
     }
+    [e setRenderPipelineState:R.copy_pso];
+    if (variant != QUAD_PLAIN)
+        nv2a_post_bind_copy(e, variant == QUAD_PRESENT_FXAA);
+    [e setFragmentTexture:src atIndex:0];
+    [e setFragmentSamplerState:R.bilinear atIndex:0];
+    [e setVertexBytes:uv length:16 atIndex:0];
+    [e setViewport:area];
+    [e drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
     [e endEncoding];
 }
 
@@ -965,7 +1018,6 @@ static int texcache_fill(TexSlot *s)
     int as_bc = block && R.bc_textures;
     int faces = s->is_cube ? 6 : 1;
     size_t moved = 0;
-    id<MTLBlitCommandEncoder> blit = uploads_encoder();
 
     for (int f = 0; f < faces; f++) {
         uint32_t addr = s->key.addr + (uint32_t)f * s->key.face_bytes;
@@ -981,7 +1033,7 @@ static int texcache_fill(TexSlot *s)
                 if (!dst)
                     return 0;
                 memcpy(dst, src, n);
-                [blit copyFromBuffer:buf sourceOffset:off sourceBytesPerRow:row sourceBytesPerImage:n
+                [uploads_encoder() copyFromBuffer:buf sourceOffset:off sourceBytesPerRow:row sourceBytesPerImage:n
                           sourceSize:MTLSizeMake(lev_w, lev_h, 1) toTexture:s->tex destinationSlice:(NSUInteger)f
                     destinationLevel:level destinationOrigin:MTLOriginMake(0, 0, 0)];
                 src += n;
@@ -1008,14 +1060,14 @@ static int texcache_fill(TexSlot *s)
                 if (Opt.log_creates)
                     SAY("texture 0x%08X format 0x%02X not decodable\n", s->key.addr, s->key.color);
             }
-            [blit copyFromBuffer:buf sourceOffset:off sourceBytesPerRow:row sourceBytesPerImage:n
+            [uploads_encoder() copyFromBuffer:buf sourceOffset:off sourceBytesPerRow:row sourceBytesPerImage:n
                       sourceSize:MTLSizeMake(s->key.w, s->key.h, 1) toTexture:s->tex destinationSlice:(NSUInteger)f
                 destinationLevel:0 destinationOrigin:MTLOriginMake(0, 0, 0)];
             moved += n;
         }
     }
     if (s->key.levels > 1 && !s->is_cube && !as_bc)
-        [blit generateMipmapsForTexture:s->tex];
+        [uploads_encoder() generateMipmapsForTexture:s->tex];
     FrameStat.uploads++;
     FrameStat.upload_mb += moved / 1048576.0;
     FrameStat.upload_ms += now_ms() - t0;
@@ -1839,15 +1891,71 @@ static void release_held(void)
     Stat.appended += (uint32_t)Held.count - 1;
 }
 
+/* The held draw's constants are the last thing staged and one more set fits right after
+ * them: an appended instance only extends them. */
+static int held_can_grow(void)
+{
+    FrameSlot *fs = &R.slot[R.cur];
+    size_t end = Held.const_off + (size_t)Held.count * CONST_BYTES;
+    return fs->cur == Held.const_buf && fs->used == end && end + CONST_BYTES <= fs->size;
+}
+
+/* Commit what the frame has so far, wait for the GPU, and start the staging arena over
+ * (staging overflow with no spare buffer ready). Never inside a draw's pass. */
+static void flush_and_wait(void)
+{
+    FrameSlot *fs = &R.slot[R.cur];
+    id<MTLCommandBuffer> up = R.upload, cb = R.cb;
+    release_held();
+    close_render();
+    close_blit();
+    if (up) {
+        close_upload_blit();
+        submit(up, 0, 0);
+        R.upload = nil;
+    }
+    submit(cb, 0, 1);
+    [cb waitUntilCompleted];
+    if (up)
+        [up waitUntilCompleted];
+    for (int i = 0; i < fs->nborrowed; i++) {
+        spares_give_back(fs->borrowed[i]);
+        fs->borrowed[i] = nil;
+    }
+    fs->nborrowed = 0;
+    fs->cur = fs->home;
+    fs->cpu = fs->home.contents;
+    fs->size = ARENA_BYTES;
+    fs->used = 0;
+    R.cb = [R.queue commandBuffer];
+    R.cb_serial++;
+}
+
+/* Upper bound of the staging bytes a draw uses once its pass is open. */
+static size_t draw_staging_bound(const Nv2aRawBatch *b, const uint8_t feed[16], uint32_t nidx)
+{
+    size_t n = sizeof b->attr_const + CONST_BYTES + (size_t)nidx * 4 + 2048;   /* + alignment slack */
+    int packed = 0;
+    for (int a = 0; a < 16; a++) {
+        if (feed[a] == FEED_FLOAT4)
+            packed++;
+        else if (feed[a] == FEED_STORED)
+            n += (size_t)(b->vertex_count - 1) * b->direct[a].stride +
+                 attr_span_bytes(b->direct[a].type, b->direct[a].size) + 16;
+    }
+    return n + (size_t)packed * 16 * b->vertex_count;
+}
+
 static int instancing_now(void)
 {
     return Opt.instancing == 1 || (Opt.instancing == 2 && (R.frame & 1));
 }
 
-/* A draw that can join instancing: vertex program, every present attribute fetched as stored. */
-static int can_instance(const Nv2aRawBatch *b, const uint8_t feed[16])
+/* A draw that can join instancing: vertex program, every present attribute fetched as stored,
+ * and no stage sampling the target it draws into (that needs a copy before each draw). */
+static int can_instance(const Nv2aRawBatch *b, const uint8_t feed[16], int samples_own_target)
 {
-    if (!instancing_now() || b->xform != 2)
+    if (!instancing_now() || b->xform != 2 || samples_own_target)
         return 0;
     for (int a = 0; a < 16; a++)
         if (((b->attr_present >> a) & 1) && feed[a] != FEED_STORED)
@@ -2010,7 +2118,7 @@ static int stage_indices(const Nv2aRawBatch *b, uint32_t count, int *wide, __str
     return 1;
 }
 
-static void draw_raw(const Nv2aRawBatch *b)
+static void draw_one(const Nv2aRawBatch *b)
 {
     @autoreleasepool {
     const uint32_t *regs = b->regs;
@@ -2035,7 +2143,6 @@ static void draw_raw(const Nv2aRawBatch *b)
     R.recent_regs = regs;
     Stat.draws++;
     FrameStat.draws++;
-    mp_draw_begins();
     if (Opt.trace_budget > 0) {
         Opt.trace_budget--;
         fprintf(stderr, "  [MTLT] draw prim %u verts %u idx %u xform %u surf %08X zeta %08X\n", b->prim,
@@ -2045,9 +2152,11 @@ static void draw_raw(const Nv2aRawBatch *b)
     /* instancing: the same draw again with other constants joins the held one */
     moved = regs_moved_since_hold(regs);
     if (Held.active) {
-        if (!moved && Held.serial == R.cb_serial && Held.count < MAX_INSTANCES && Enc.enc &&
+        if (!moved && Held.serial == R.cb_serial && Held.count < MAX_INSTANCES && Enc.enc && held_can_grow() &&
             same_draw_as_held(b)) {
+            FrameSlot *fs = &R.slot[R.cur];
             memcpy(Held.const_cpu + (size_t)Held.count * CONST_BYTES, b->vp_consts, CONST_BYTES);
+            fs->used += CONST_BYTES;
             Held.count++;
             g_targets[Enc.target].version++;
             return;
@@ -2138,7 +2247,14 @@ static void draw_raw(const Nv2aRawBatch *b)
         nv2a_post_scene_draw(&ps, di >= 0 ? &pd : NULL, regs);
     }
 
+    /* all the staging this draw does from here on fits without a flush (a flush now, before the
+     * pass, is safe; inside it the draw would lose memory it already uses) */
+    if (!reserve_staging(draw_staging_bound(b, feed, nidx))) {
+        FrameStat.dropped++;
+        return;
+    }
     open_target_pass(ti, di, 0, MTLClearColorMake(0, 0, 0, 0), 1.0, 0);
+    g_in_draw_pass = 1;
     e = Enc.enc;
     t = &g_targets[ti];
     zmax = ((regs[0x208 / 4] >> 4) & 0xF) == 1 ? 0xFFFFu : 0xFFFFFFu;
@@ -2176,14 +2292,15 @@ static void draw_raw(const Nv2aRawBatch *b)
         return;
 
     /* a draw that can be instanced is held: the next identical draws add instances */
-    if (b->xform == 2 && can_instance(b, feed)) {
-        id<MTLBuffer> kbuf;
-        NSUInteger koff;
-        uint8_t *k = stage_bytes((size_t)MAX_INSTANCES * CONST_BYTES, 256, &kbuf, &koff);
-        id<MTLBuffer> ibuf;
-        NSUInteger ioff;
+    if (can_instance(b, feed, self_sampled)) {
+        id<MTLBuffer> kbuf, ibuf;
+        NSUInteger koff, ioff;
+        uint8_t *k;
         int wide;
-        if (!k || !stage_indices(b, nidx, &wide, &ibuf, &ioff))
+        /* indices first: the constants are last, so later instances can grow them in place */
+        if (!stage_indices(b, nidx, &wide, &ibuf, &ioff))
+            return;
+        if (!(k = stage_bytes(CONST_BYTES, 256, &kbuf, &koff)))
             return;
         memcpy(k, b->vp_consts, CONST_BYTES);
         if (Held.index_cap < b->index_count) {
@@ -2245,6 +2362,12 @@ static void draw_raw(const Nv2aRawBatch *b)
         Stat.calls++;
     }
     }
+}
+
+static void draw_raw(const Nv2aRawBatch *b)
+{
+    draw_one(b);
+    g_in_draw_pass = 0;
 }
 
 /* ======================================================================
@@ -2358,12 +2481,6 @@ static const char kFixedShaders[] =
     "}\n"
     "fragment float4 fill_quad_fs(FillVary in [[stage_in]], constant float4 &rgba [[buffer(0)]]) { return rgba; }\n";
 
-static id<MTLTexture> host_new_texture(MTLPixelFormat f, uint32_t w, uint32_t h, MTLTextureUsage u)
-{
-    return new_texture(f, w, h, u);
-}
-static id<MTLBlitCommandEncoder> host_blit(void) { return frame_blit_encoder(); }
-static id<MTLCommandBuffer> host_cmd(void) { return R.cb; }
 
 static int build_fixed_pipelines(void)
 {
@@ -2755,14 +2872,6 @@ static void print_notes(void)
         Note.partial_shown = 1;
         SAY("clear with a partial colour mask (0x%X) not done yet\n", Note.partial_mask);
     }
-    if (Note.arena_spill && !Note.arena_spill_shown) {
-        Note.arena_spill_shown = 1;
-        SAY("frame ring (%u MB) full: continued in a spare buffer\n", ARENA_BYTES >> 20);
-    }
-    if (Note.arena_fail && !Note.arena_fail_shown) {
-        Note.arena_fail_shown = 1;
-        SAY("frame ring full and no spare buffer ready: work dropped this frame, retried next frame\n");
-    }
     if (Opt.probe) {
         for (int t = 0; t < 4; t++) {
             uint32_t fresh = Note.modes_seen[t] & ~Note.modes_shown[t];
@@ -2804,6 +2913,17 @@ static void frame_logs(double now)
     double interval = R.prev_flip_ms > 0 ? now - R.prev_flip_ms : 0;
     MpFrameStats ps;
     mp_take_frame_stats(&ps);
+    /* staging: a line for each frame whose ring was full (first 20), totals in the stats line */
+    if ((FrameStat.spills || FrameStat.flushes || FrameStat.dropped) && Note.staging_lines < 20) {
+        Note.staging_lines++;
+        fprintf(stderr, "[mtl] frame %u: staging ring (%u MB) full: %u spare buffers, %u GPU flushes, %u dropped\n",
+                R.frame, ARENA_BYTES >> 20, FrameStat.spills, FrameStat.flushes, FrameStat.dropped);
+    }
+    Run.spills += FrameStat.spills;
+    Run.flushes += FrameStat.flushes;
+    Run.dropped += FrameStat.dropped;
+    Run.skipped += ps.skipped;
+    Run.worst_wait_ms = fmax(Run.worst_wait_ms, ps.wait_ms);
     if (Opt.fps_log && R.prev_flip_ms > 0)
         nv2a_ft_flip(interval);
     if (now - R.hitch_window_ms > 10000.0) {
@@ -2845,7 +2965,11 @@ static void frame_logs(double now)
                 "blits, %u without depth), load %.1f MB store %.1f MB\n", Stat.draws / n, Stat.calls / n,
                 Stat.appended / n, Stat.passes / n, Stat.blit_splits / n, Stat.depthless / n, Stat.load_mb / n,
                 Stat.store_mb / n);
+        fprintf(stderr, "[mtl] last %u frames: staging %u spare buffers, %u GPU flushes, %u dropped; shader waits "
+                "worst %.0f ms in a frame, %u draws skipped\n", n, Run.spills, Run.flushes, Run.dropped,
+                Run.worst_wait_ms, Run.skipped);
         memset(&Stat, 0, sizeof Stat);
+        memset(&Run, 0, sizeof Run);
         since = R.frame;
     }
     memset(&FrameStat, 0, sizeof FrameStat);
