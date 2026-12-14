@@ -63,10 +63,9 @@ def judge_xbe(data, **base):
 
 def probe_image(path):
     kind = "image"
+    size = os.path.getsize(path)
     try:
-        size = os.path.getsize(path)
         with xdvdfs.open_disc(path) as disc:
-            size = disc.source_size
             files = {e.path.lower(): e for e in disc.walk() if not e.is_dir}
             entry = files.get(MAIN_EXE)
             if entry is None:
@@ -79,8 +78,8 @@ def probe_image(path):
             data = disc.read_file(MAIN_EXE)
     except xdvdfs.DiscError as e:
         if e.not_xdvdfs:
-            return result("not_platform", kind=kind, message=NOT_IMAGE)
-        return result("unreadable", kind=kind, message="%s. Check that the whole image was copied." % str(e).rstrip("."))
+            return result("not_platform", kind=kind, size_bytes=size, message=NOT_IMAGE)
+        return result("unreadable", kind=kind, size_bytes=size, message="%s. Check that the whole image was copied." % str(e).rstrip("."))
     return judge_xbe(data, kind=kind, size_bytes=size)
 
 
