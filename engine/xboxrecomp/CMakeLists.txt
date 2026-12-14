@@ -7,11 +7,10 @@ project(xboxrecomp VERSION 0.9.0 LANGUAGES C)
 #
 # Libraries:
 #   xbox_kernel    - Xbox kernel replacement layer (147 imports → Win32)
-#   xbox_d3d8      - D3D8 → D3D11 graphics compatibility
+#   xbox_d3d8      - D3D8 types (no renderer; the Metal renderer draws)
 #   xbox_dsound    - DirectSound → software mixer compatibility
 #   xbox_input     - Xbox gamepad → XInput compatibility
 #   xbox_apu       - MCPX APU audio emulation (extracted from xemu)
-#   xbox_nv2a      - NV2A GPU emulation (extracted from xemu)
 
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
@@ -37,7 +36,6 @@ add_subdirectory(src/kernel)
 # Graphics: D3D8 → D3D11 compatibility layer
 add_subdirectory(src/d3d)
 
-option(XBOXRECOMP_VULKAN "Build the Vulkan renderer (nv2a_vk) instead of OpenGL" OFF)
 option(XBOXRECOMP_METAL "Also build the Metal renderer (nv2a_metal, Apple only)" OFF)
 
 # Audio: DirectSound → software mixer compatibility
@@ -45,9 +43,6 @@ add_subdirectory(src/audio)
 
 # Audio: MCPX APU hardware emulation (voice processor, DSP)
 add_subdirectory(src/apu)
-
-# GPU: NV2A hardware emulation (register handlers, MMIO, push buffer)
-add_subdirectory(src/nv2a)
 
 # USB: MCPX OHCI host controllers. A title's XAPI is statically linked and
 # drives these registers directly, so a pad only exists if they do.
@@ -59,20 +54,8 @@ add_subdirectory(src/input)
 # Shared FMV player (Media Foundation -> D3D8 texture)
 add_subdirectory(src/video)
 
-# Renderer for the pushbuffer executor (Linux, macOS): OpenGL, or Vulkan with
-# XBOXRECOMP_VULKAN=ON. Windows keeps its D3D11 path. An Apple build with
-# Metal and no Vulkan has no use for the OpenGL one.
-set(XBOXRECOMP_USE_GL OFF)
-if(NOT WIN32 AND NOT XBOXRECOMP_VULKAN AND NOT (APPLE AND XBOXRECOMP_METAL))
-    set(XBOXRECOMP_USE_GL ON)
-endif()
-if(NOT WIN32)
-    if(XBOXRECOMP_VULKAN)
-        add_subdirectory(src/nv2a_vk)
-    elseif(XBOXRECOMP_USE_GL)
-        add_subdirectory(src/nv2a_gl)
-    endif()
-endif()
+# Renderer for the pushbuffer executor: Metal (Apple only). src/nv2a_gl holds
+# the shader generators the Metal library compiles (gl_vsh.c, gl_psh.c).
 if(APPLE AND XBOXRECOMP_METAL)
     add_subdirectory(src/nv2a_metal)
 endif()
@@ -88,16 +71,8 @@ target_link_libraries(xboxrecomp INTERFACE
     xbox_input
     xbox_usb
     xbox_apu
-    xbox_nv2a
     xbox_video
 )
-if(NOT WIN32)
-    if(XBOXRECOMP_VULKAN)
-        target_link_libraries(xboxrecomp INTERFACE xbox_nv2a_vk)
-    elseif(XBOXRECOMP_USE_GL)
-        target_link_libraries(xboxrecomp INTERFACE xbox_nv2a_gl)
-    endif()
-endif()
 if(APPLE AND XBOXRECOMP_METAL)
     target_link_libraries(xboxrecomp INTERFACE xbox_nv2a_metal)
 endif()

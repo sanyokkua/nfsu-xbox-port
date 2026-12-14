@@ -100,8 +100,8 @@ and, after a change, whether it was applied at once or needs a restart. At the b
 | Advanced | Performance Overlay | frames per second and the slowest frame, top left | at once (also **Cmd+Option+F**) |
 | | Logs | opens the logs folder in Finder | |
 
-Resolution Scale and the Graphics on/off rows are the same settings as the game's own **Options > Camera** (nfsu1-sw put them
-there: the game's Display page has no room); changing them in either place changes both. The game's own sliders for music and
+Resolution Scale and the Graphics on/off rows are the same settings as the game's own **Options > Camera** (they sit
+there because the game's Display page has no room); changing them in either place changes both. The game's own sliders for music and
 effects are in its **Options > Audio**.
 
 ### Saving and quitting
@@ -144,10 +144,10 @@ graphics chip. A Mac has none of these, so:
 - **A runtime stands in for the Xbox.** What the game asked of the Xbox's kernel (threads, files, saves, timers) is done by
   xboxrecomp's runtime with macOS. The memory layout is the Xbox's own, so the game's pointers work unchanged.
 - **Graphics:** the game still talks to the Xbox's graphics chip (it writes the chip's command lists). The runtime reads those
-  commands and nfsu2-ios's Metal renderer draws them on your Mac's GPU, at a higher resolution. nfsu1-sw widens the 3D view to
+  commands and nfsu2-ios's Metal renderer draws them on your Mac's GPU, at a higher resolution. Our hooks widen the 3D view to
   16:9 (Hor+); this project's own post-effect code adds gamma, FXAA, bloom, ambient occlusion and the frame pacing.
 - **Sound:** the Xbox's audio chip is emulated (code from the xemu emulator) and played through SDL.
-- **Hand-written parts:** a few dozen functions are replaced by hand (nfsu1-sw): the frame-rate limit, the widescreen view, the
+- **Hand-written parts:** a few dozen functions are replaced or wrapped by hand (`engine/src/nfsu1_hooks.c`, this project's own code): the frame-rate limit, the widescreen view, the
   extra rows in the game's Options, and the places where a straight translation of the Xbox code doesn't work.
 
 ## Architecture
@@ -174,7 +174,7 @@ flowchart TB
         PLAYER["player folder, settings.ini"]
     end
     subgraph game["the game (translated to C)"]
-        CODE["the game's functions<br/>+ hand-written overrides (nfsu1-sw)"]
+        CODE["the game's functions<br/>+ hand-written overrides"]
     end
     subgraph runtime["Xbox runtime (xboxrecomp)"]
         KRN["kernel: threads, files, saves, timers"]
@@ -233,10 +233,11 @@ To everyone whose work this is built on:
 
 | Project | Author | What it gives this port | License |
 |---|---|---|---|
-| [nfsu1-sw](https://github.com/antoxa2584x/nfsu1-sw) | antoxa2584x (Anton Artemov) | the game's translation and everything it needs to run: seeds, overrides, lifter fixes, Hor+ widescreen, the Options rows, 60 fps | no license file; used here with credit, under this project's GPL-3.0-or-later |
+| [nfsu1-sw](https://github.com/antoxa2584x/nfsu1-sw) | antoxa2584x (Anton Artemov) | how the game is translated, and the lifter and runtime fixes (the hooks and seed notes are rewritten and ours) | no license file; used here with credit, under this project's GPL-3.0-or-later |
+| [nfsu1-android](https://github.com/cherepavel/nfsu1-android) | cherepavel | ideas: the timer watchdog, R3 = next song, the flip-retire read under the interrupt locks, the KeSetTimer race fix, the 16:9 racing HUD (our hooks are our own code; some runtime fixes in `engine/xboxrecomp` came from it via nfsu1-sw) | GPL-3.0-or-later (their README) |
 | [nfsu2-ios](https://github.com/myUdav4iik/nfsu2-ios) | myUdav4iik | the Apple host and the Metal renderer | no license file; as above |
 | [xboxrecomp](https://github.com/sp00nznet/xboxrecomp) | sp00nz | the Xbox translator and runtime | MIT |
-| [xemu](https://github.com/xemu-project/xemu) | xemu team | the audio chip and graphics parts in xboxrecomp | LGPL-2.1-or-later |
+| [xemu](https://github.com/xemu-project/xemu) | xemu team | the audio chip in xboxrecomp | LGPL-2.1-or-later |
 | [NFSU2Deadware](https://github.com/LeoDeadware/NFSU2Deadware) | LeoDeadware | small renderer parts (diagnostics, motion-blur skip, after-vblank hook) and the idea of building the game on the player's Mac | MIT |
 | [reUndr-ps5](https://github.com/bystritskiy/reUndr-ps5) | bystritskiy | the disc check by the executable's section digests | MIT |
 | [Dear ImGui](https://github.com/ocornut/imgui) | Omar Cornut | draws the settings overlay | MIT |
@@ -249,7 +250,7 @@ The license texts are in [LICENSES/](LICENSES/) and in the installer (`Contents/
 
 ## License
 
-GPL-3.0-or-later ([LICENSE](LICENSE), [NOTICE](NOTICE)). The files of nfsu1-sw and nfsu2-ios keep their authorship; how
+GPL-3.0-or-later ([LICENSE](LICENSE), [NOTICE](NOTICE)). The files of nfsu1-sw and nfsu2-ios that remain keep their authorship; how
 `engine/` was made from them is in [docs/upstream-patches/](docs/upstream-patches/), and later changes are in this repository's
 history. **If you reuse this code, keep the credit to those projects and their links**, as we do. NFSU2Deadware's code
 stays under the MIT License, xboxrecomp's xemu parts under the LGPL-2.1 (the installer links them on your Mac, so they can

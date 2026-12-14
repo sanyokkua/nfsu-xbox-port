@@ -2,20 +2,16 @@
  * apple_main.c -- macOS host for the NFSU2 recompilation (iOS later).
  *
  * AppKit (and UIKit) own the main thread: windows are created there and
- * events are pumped there. Linux runs the title on main() and lets the
- * renderer make its window on the pushbuffer executor's thread; AppKit
- * refuses that. So here, as on the Switch, the title runs on a 16 MB thread
- * of its own, and the main thread makes the window, hands it to the renderer
- * (nv2a_gl_adopt_window, the hook the Switch loading screen uses) and pumps
- * events until the title returns.
+ * events are pumped there. The title runs on a 16 MB thread of its own, and
+ * the main thread makes the window, hands it to the renderer and pumps events
+ * until the title returns.
  *
- * The main thread must not block anywhere but SDL_WaitEvent: SDL's Cocoa GL
- * backend dispatch_sync()s [NSOpenGLContext update]/setView from the render
- * thread to the main queue, which only runs while the main loop does.
+ * The main thread must not block anywhere but SDL_WaitEvent: the Metal view is
+ * made by dispatch_sync() from the render thread to the main queue, which only
+ * runs while the main loop does.
  *
- * With NFSU2_METAL built in, the native Metal renderer (nv2a_metal) is used
- * unless NFSU2_RENDERER=vulkan picks Vulkan/MoltenVK; its view and layer are
- * made here on the main thread as the Vulkan surface is.
+ * With NFSU2_METAL built in, the native Metal renderer (nv2a_metal) is used; its
+ * view and layer are made here on the main thread.
  */
 #if defined(__APPLE__)
 
@@ -73,9 +69,6 @@ static void set_full(SDL_Window *w, int on)
 }
 #endif
 #if TARGET_OS_IPHONE
-#if !defined(NFSU2_VULKAN)
-#error "iOS renders with Vulkan (MoltenVK): configure with -DNFSU2_VULKAN=ON"
-#endif
 void ios_host_setup(void);              /* src/ios/ios_host.c */
 int ios_attach_window_to_scene(SDL_Window *window);   /* src/ios/ios_scene.m */
 void ios_touch_attach(SDL_Window *window);            /* src/ios/ios_touch.m */
@@ -85,7 +78,7 @@ int ios_import_game(const char *game_dir);            /* src/ios/ios_import.m */
 void ios_verify_game(const char *game_dir);
 #endif
 
-int nfsu2_game_main(void);              /* main.c */
+int nfsu2_game_main(void);              /* nfsu1_main.c */
 #if !TARGET_OS_IPHONE
 #endif
 void apple_perf_start(void);            /* apple_perf.m: [perf] lines */
@@ -111,87 +104,18 @@ static void quit_app(const char *why)
 void overlay_host_quit(void) { quit_app("Exit Game"); }
 void overlay_host_fullscreen(int on) { set_full(s_win, on); }
 #endif
-/* Neither GPU renderer is built: the window and context are OpenGL's (nv2a_gl). */
-#if !defined(NFSU2_VULKAN) && !defined(NFSU2_METAL)
-#define APPLE_HOST_GL 1
-#else
-#define APPLE_HOST_GL 0
-#endif
-#if APPLE_HOST_GL
-static SDL_GLContext s_ctx;
-#endif
 static int           s_rc = 1;
 static Uint32        s_done_event;
-static int           s_metal;            /* NFSU2_RENDERER=metal */
-
-/* src/main.c: which renderer to install. */
-int nfsu2_apple_metal(void)
-{
-    return s_metal;
-}
-
-#if APPLE_HOST_GL
-/* nv2a_gl.c: a weak default returns 0 and the renderer would create its own
- * window on the executor thread. */
-int nv2a_gl_adopt_window(void **win, void **ctx)
-{
-    if (!s_win || !s_ctx)
-        return 0;
-    *win = s_win;
-    *ctx = s_ctx;
-    return 1;
-}
-#elif defined(NFSU2_VULKAN)
-#include <SDL_vulkan.h>
-#include <dispatch/dispatch.h>
-
-/* nv2a_vk.c: the window, and its surface made on the main thread (SDL adds
- * a Metal view to the window for it). The renderer asks from its own thread;
- * the main thread serves the main queue while it waits for events. */
-int nv2a_vk_adopt_window(void **win)
-{
-    if (!s_win)
-        return 0;
-    *win = s_win;
-    return 1;
-}
-
-typedef struct { VkInstance inst; VkSurfaceKHR *surface; SDL_bool ok; } SurfaceReq;
-
-static void make_surface(void *arg)
-{
-    SurfaceReq *r = (SurfaceReq *)arg;
-    r->ok = SDL_Vulkan_CreateSurface(s_win, r->inst, r->surface);
-#if TARGET_OS_IPHONE
-    if (r->ok)
-        ios_touch_attach(s_win);        /* above the Metal view SDL just added */
-#endif
-}
-
-int nv2a_vk_host_surface(VkInstance inst, VkSurfaceKHR *surface)
-{
-    SurfaceReq r = { inst, surface, SDL_FALSE };
-    if (!s_win)
-        return 0;
-    if (pthread_main_np())
-        make_surface(&r);
-    else
-        dispatch_sync_f(dispatch_get_main_queue(), &r, make_surface);
-    if (!r.ok)
-        fprintf(stderr, "[apple] Vulkan surface: %s\n", SDL_GetError());
-    return r.ok ? 1 : 0;
-}
-#endif
 
 #if defined(NFSU2_METAL)
 #include <SDL_metal.h>
 #include <dispatch/dispatch.h>
 
-/* The in-game video options (recomp_manual.c) set the renderer knobs
- * nv2a_vk_*; nv2a_metal.m holds them (weak copies) in a Metal-only build. */
+/* The in-game video options (nfsu1_options_game.c) set the renderer knobs
+ * nv2a_vk_*; nv2a_metal.m holds them (weak copies). */
 
 /* nv2a_metal.m: the window's CAMetalLayer, from a Metal view SDL adds on the
- * main thread (as for the Vulkan surface). */
+ * main thread. */
 static void *s_layer;
 
 static void make_layer(void *arg)
@@ -379,40 +303,14 @@ int main(int argc, char **argv)
         ios_verify_game(getenv("NFSU2_GAME_DIR"));      /* checksums of the disc files */
 #endif
 #if defined(NFSU2_METAL)
-    {
-        /* Metal by default; NFSU2_RENDERER=vulkan keeps MoltenVK. */
-        const char *r = getenv("NFSU2_RENDERER");
-        if (!(r && !strcmp(r, "vulkan"))) {
-            if (__builtin_available(macOS 14.0, iOS 17.0, *))
-                s_metal = 1;
-            else
-                fprintf(stderr, "[apple] the Metal renderer needs macOS 14 / iOS 17\n");
-        }
-        fprintf(stderr, "[apple] renderer: %s\n", s_metal ? "Metal" : "Vulkan (MoltenVK)");
-    }
+    fprintf(stderr, "[apple] renderer: Metal\n");
 #endif
-#if APPLE_HOST_GL
-    /* The attributes nv2a_gl.c asks for when it makes the window itself. */
-    SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
-    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
-    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 3);
-    SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
-    s_win = SDL_CreateWindow("NV2A", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
-                             1280, 720, SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE);
-    if (s_win)
-        s_ctx = SDL_GL_CreateContext(s_win);
-    if (!s_ctx) {
-        fprintf(stderr, "[apple] GL window/context: %s\n", SDL_GetError());
-        return 1;
-    }
-    SDL_GL_MakeCurrent(s_win, NULL);    /* the executor thread takes it */
-#else
     {
         const char *h = getenv("RECOMP_VK_HEADLESS");
         if (!(h && *h == '1')) {
 #if TARGET_OS_IPHONE
             s_win = SDL_CreateWindow("NFS Underground", 0, 0, 0, 0,
-                                     (s_metal ? SDL_WINDOW_METAL : SDL_WINDOW_VULKAN) |
+                                     SDL_WINDOW_METAL |
                                      SDL_WINDOW_FULLSCREEN | SDL_WINDOW_ALLOW_HIGHDPI |
                                      SDL_WINDOW_BORDERLESS);
             if (s_win)
@@ -422,16 +320,15 @@ int main(int argc, char **argv)
             int ww = 1280, wh = 720;
             const char *wsz = getenv("NFSU2_WINDOW");
             if (wsz && sscanf(wsz, "%dx%d", &ww, &wh) != 2) { ww = 1280; wh = 720; }
-            s_win = SDL_CreateWindow(s_metal ? "NV2A (Metal)" : "NV2A (Vulkan)",
+            s_win = SDL_CreateWindow("NV2A (Metal)",
                                      SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, ww, wh,
-                                     (s_metal ? SDL_WINDOW_METAL : SDL_WINDOW_VULKAN) |
+                                     SDL_WINDOW_METAL |
                                      SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI);
 #endif
             if (!s_win)
-                fprintf(stderr, "[apple] Vulkan window: %s\n", SDL_GetError());
+                fprintf(stderr, "[apple] Metal window: %s\n", SDL_GetError());
         }
     }
-#endif
 #if !TARGET_OS_IPHONE
     apple_menu_install(s_win);              /* NFS Underground > Settings... */
     overlay_init(s_win);                    /* F1 / Cmd+, / Back + Start: the settings overlay */

@@ -6,9 +6,10 @@ The repository's `README.md` and `tools/` cover building and running it; no game
 
 | Path | What |
 |---|---|
-| `src/main.c` | boot and runtime defaults |
-| `src/recomp_manual.c` | hand-written overrides of lifted functions (D3D, DirectSound, CRT) |
-| `src/nfsu1_extras.c` | NFSU1-specific hooks |
+| `src/nfsu1_main.c` | boot and runtime defaults |
+| `src/nfsu1_hooks.c` | hand-written overrides of lifted functions (D3D, DirectSound, CRT, widescreen, autoload); the one file regen.sh scans |
+| `src/nfsu1_options_game.c` | Options > Camera rows and `nfsu1x_options.txt` |
+| `src/nfsu1_host.c` | save search, timer watchdog, R3 next song |
 | `src/apple/` | the macOS host: window, menu, pads, player folder, paths |
 | `src/overlay/` | this port's table and pad mapping for the settings overlay (`../overlay`) |
 | `config/seed_functions.json` | entry points the static pass cannot see |

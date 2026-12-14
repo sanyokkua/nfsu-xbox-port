@@ -8,7 +8,7 @@
 #   NFSU1_XBE       default.xbe        (default: /root/nfsu1x/game/default.xbe)
 #   NFSU1_GEN_DIR   output directory   (default: /root/nfsu1x/gen)
 #   LIFT_ONLY=1     skip disasm/func_id/abi (enough after editing
-#                   recomp_manual.c; seeds need the full run)
+#                   nfsu1_hooks.c; seeds need the full run)
 #
 # Seeds (config/seed_functions.json) are entry points the static pass cannot
 # see -- thread start routines and indirect-call targets found at runtime.
@@ -40,5 +40,5 @@ mkdir -p "$GEN"
 # register-model changes in the toolkit. Nothing here edits it by hand.
 rm -f "$GEN/recomp_types.h"
 python3 -m tools.recomp "$XBE" --game-name "NFS Underground" --all --split 250 \
-    --gen-dir "$GEN" --exclude-manual "$HERE/src/recomp_manual.c" \
+    --gen-dir "$GEN" --exclude-manual "$HERE/src/nfsu1_hooks.c" \
     --mmio-sections DSOUND,XPP

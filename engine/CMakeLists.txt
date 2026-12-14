@@ -3,7 +3,7 @@ cmake_minimum_required(VERSION 3.20)
 # ============================================================================
 # Need for Speed: Underground 2 (Xbox, NTSC-U) - Static Recompilation
 #
-# Hosts: Windows (MSVC, D3D11), Linux (GCC, SDL2 + OpenGL) and macOS (Metal).
+# Host: macOS (Metal).
 # ============================================================================
 
 project(nfsu2_recomp C)
@@ -29,17 +29,16 @@ if(NOT EXISTS "${NFSU2_GEN_DIR}/recomp_funcs.h")
                         "with --gen-dir, or pass -DNFSU2_GEN_DIR=<dir>.")
 endif()
 
-# The Vulkan renderer (xboxrecomp nv2a_vk) instead of OpenGL.
-option(NFSU2_VULKAN "Render with Vulkan instead of OpenGL" OFF)
-set(XBOXRECOMP_VULKAN ${NFSU2_VULKAN} CACHE BOOL "" FORCE)
-# Apple: the native Metal renderer (nv2a_metal, from nfsu2-ios), the default at
-# run time; with NFSU2_VULKAN too, NFSU2_RENDERER=vulkan picks MoltenVK.
+# Apple: the native Metal renderer (nv2a_metal, from nfsu2-ios).
 if(APPLE)
     option(NFSU2_METAL "Build the Metal renderer" ON)
 else()
     set(NFSU2_METAL OFF)
 endif()
 set(XBOXRECOMP_METAL ${NFSU2_METAL} CACHE BOOL "" FORCE)
+if(NOT NFSU2_METAL)
+    message(FATAL_ERROR "The Metal renderer is the only one: build on macOS with -DNFSU2_METAL=ON.")
+endif()
 
 # macOS: the pads and the keyboard go through the porting kit's input map (overlay/), not through xinput_device.c's SDL code.
 if(APPLE AND NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")
@@ -50,9 +49,11 @@ add_subdirectory(${XBOXRECOMP_DIR} ${CMAKE_BINARY_DIR}/xboxrecomp)
 file(GLOB RECOMP_GEN_SOURCES CONFIGURE_DEPENDS "${NFSU2_GEN_DIR}/*.c")
 
 set(GAME_SOURCES
-    src/main.c
-    src/nfsu1_extras.c
-    src/recomp_manual.c
+    src/nfsu1_main.c
+    src/nfsu1_host.c
+    src/nfsu1_logic.c
+    src/nfsu1_options_game.c
+    src/nfsu1_hooks.c
 )
 
 if(WIN32)
@@ -122,27 +123,17 @@ if(APPLE)
     find_package(SDL2 REQUIRED)
     target_link_libraries(nfsu1_key_test PRIVATE SDL2::SDL2)
     add_test(NAME nfsu1_key COMMAND nfsu1_key_test)
+    # The game files' own logic: save scan, timer watchdog, HUD rule, and the options rows' file and steps.
+    add_executable(nfsu1_logic_test tests/nfsu1_logic_test.c src/nfsu1_logic.c)
+    target_include_directories(nfsu1_logic_test PRIVATE src)
+    target_link_libraries(nfsu1_logic_test PRIVATE m)
+    add_test(NAME nfsu1_logic COMMAND nfsu1_logic_test)
+    add_executable(nfsu1_options_test tests/nfsu1_options_test.c)
+    target_include_directories(nfsu1_options_test PRIVATE src)
+    target_link_libraries(nfsu1_options_test PRIVATE m)
+    add_test(NAME nfsu1_options COMMAND nfsu1_options_test)
 endif()
 
-# Movies: VP6 decoded by FFmpeg instead of the lifted On2 decoder
-# (src/movie_vp6.c). NFSU2_FFMPEG_DIR is an install of the minimal LGPL
-# build from tools/build_ffmpeg_vp6.sh (libavcodec with only the vp6
-# decoder); without it the lifted decoder plays the movies.
-set(NFSU2_FFMPEG_DIR "" CACHE PATH "FFmpeg (vp6 decoder) install prefix")
-if(NFSU2_FFMPEG_DIR)
-    if(NOT EXISTS "${NFSU2_FFMPEG_DIR}/lib/libavcodec.a")
-        message(FATAL_ERROR "no libavcodec.a in ${NFSU2_FFMPEG_DIR}/lib (tools/build_ffmpeg_vp6.sh)")
-    endif()
-    target_sources(${PROJECT_NAME} PRIVATE src/movie_vp6.c)
-    target_compile_definitions(${PROJECT_NAME} PRIVATE NFSU2_NATIVE_VP6=1)
-    target_include_directories(${PROJECT_NAME} PRIVATE "${NFSU2_FFMPEG_DIR}/include")
-    target_link_libraries(${PROJECT_NAME} PRIVATE
-        "${NFSU2_FFMPEG_DIR}/lib/libavcodec.a" "${NFSU2_FFMPEG_DIR}/lib/libavutil.a")
-endif()
-
-if(NFSU2_VULKAN)
-    target_compile_definitions(${PROJECT_NAME} PRIVATE NFSU2_VULKAN=1)
-endif()
 if(NFSU2_METAL)
     target_compile_definitions(${PROJECT_NAME} PRIVATE NFSU2_METAL=1)
 endif()
@@ -181,7 +172,7 @@ else()
     set(NFSU2_GEN_FLAGS "${NFSU2_GEN_OPT};-w;-fno-strict-aliasing;-fwrapv;-ffp-contract=off")
     if(NFSU2_LTO)
         list(APPEND NFSU2_GEN_FLAGS "-flto=auto")
-        set_property(SOURCE src/recomp_manual.c APPEND PROPERTY
+        set_property(SOURCE src/nfsu1_hooks.c APPEND PROPERTY
             COMPILE_OPTIONS "-flto=auto;-fno-strict-aliasing;-fwrapv;-ffp-contract=off")
         target_link_options(${PROJECT_NAME} PRIVATE
             "-flto=${NFSU2_LTO_JOBS}" "-flto-partition=balanced" ${NFSU2_GEN_OPT})
