@@ -120,7 +120,7 @@ static void test_rects(void)
     /* title to stored pixels, round half up */
     r = mu_rect_to_stored((MuRect){ 1, 1, 639, 479 }, 640, 480, 960, 720);
     CHECK(r.x0 == 2 && r.y0 == 2 && r.x1 == 959 && r.y1 == 719);
-    CHECK(mu_snap_offset(640, 640) == 0.0f && mu_snap_offset(640, 2560) == 0.375f);
+    CHECK(mu_snap_half(640, 640) == 0.5f && mu_snap_half(640, 2560) == 0.125f && mu_snap_half(640, 0) == 0.5f);
 }
 
 static void test_bmp(void)

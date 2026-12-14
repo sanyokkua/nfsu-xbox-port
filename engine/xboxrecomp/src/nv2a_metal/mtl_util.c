@@ -204,16 +204,23 @@ uint32_t mu_hash_full(const uint8_t *p, size_t n)
  * Rectangles
  * ====================================================================== */
 
-static uint32_t to_stored(uint32_t v, uint32_t title, uint32_t stored)
+/* One coordinate from title pixels to stored pixels, rounded half up. */
+static uint32_t scale_coord(uint32_t v, uint32_t from, uint32_t to)
 {
-    return title ? (uint32_t)floor((double)v * stored / title + 0.5) : v;
+    if (!from)
+        return v;
+    return (uint32_t)floor((double)v * to / from + 0.5);
 }
 
-MuRect mu_rect_to_stored(MuRect r, uint32_t tw, uint32_t th, uint32_t pw, uint32_t ph)
+MuRect mu_rect_to_stored(MuRect r, uint32_t title_w, uint32_t title_h, uint32_t store_w, uint32_t store_h)
 {
-    MuRect o = { to_stored(r.x0, tw, pw), to_stored(r.y0, th, ph), to_stored(r.x1, tw, pw), to_stored(r.y1, th, ph) };
-    if (o.x1 > pw) o.x1 = pw;
-    if (o.y1 > ph) o.y1 = ph;
+    MuRect o;
+    o.x0 = scale_coord(r.x0, title_w, store_w);
+    o.x1 = scale_coord(r.x1, title_w, store_w);
+    o.y0 = scale_coord(r.y0, title_h, store_h);
+    o.y1 = scale_coord(r.y1, title_h, store_h);
+    o.x1 = o.x1 > store_w ? store_w : o.x1;
+    o.y1 = o.y1 > store_h ? store_h : o.y1;
     return o;
 }
 
@@ -244,9 +251,9 @@ MuRect mu_scissor_rect(uint32_t horiz, uint32_t vert, uint32_t ax, uint32_t ay, 
     return r;
 }
 
-float mu_snap_offset(uint32_t title, uint32_t stored)
+float mu_snap_half(uint32_t title, uint32_t stored)
 {
-    return stored ? 0.5f - 0.5f * (float)title / (float)stored : 0.0f;
+    return stored ? 0.5f * (float)title / (float)stored : 0.5f;
 }
 
 /* ======================================================================

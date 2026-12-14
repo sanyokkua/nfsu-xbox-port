@@ -54,14 +54,14 @@ uint32_t mu_hash_full(const uint8_t *p, size_t n);
 /* ---- rectangles ---- */
 typedef struct { uint32_t x0, y0, x1, y1; } MuRect;     /* x1, y1 exclusive */
 /* Title-pixel rectangle (AA already applied) to stored pixels, round half up. */
-MuRect mu_rect_to_stored(MuRect r, uint32_t tw, uint32_t th, uint32_t pw, uint32_t ph);
+MuRect mu_rect_to_stored(MuRect r, uint32_t title_w, uint32_t title_h, uint32_t store_w, uint32_t store_h);
 /* SET_CLEAR_RECT_HORIZONTAL / VERTICAL (inclusive ends) times AA, clamped to the title size. */
 MuRect mu_clear_rect(uint32_t horiz, uint32_t vert, uint32_t aa_x, uint32_t aa_y, uint32_t tw, uint32_t th);
 /* SET_SURFACE_CLIP_HORIZONTAL / VERTICAL (x | width << 16) times AA, clamped; empty -> whole. */
 MuRect mu_scissor_rect(uint32_t horiz, uint32_t vert, uint32_t aa_x, uint32_t aa_y, uint32_t tw, uint32_t th);
 
-/* Vertex snap offset of one axis: 0.5 - 0.5 * title / stored. */
-float mu_snap_offset(uint32_t title, uint32_t stored);
+/* Half a stored pixel in title pixels, for the vertex snap of one axis: 0.5 * title / stored. */
+float mu_snap_half(uint32_t title, uint32_t stored);
 
 /* ---- BMP: 24-bit, rows bottom-up, from BGRA rows top-first ---- */
 int mu_write_bmp(const char *path, const uint8_t *bgra, uint32_t w, uint32_t h, size_t row_bytes);
