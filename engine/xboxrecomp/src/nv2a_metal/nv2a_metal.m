@@ -41,6 +41,7 @@
 
 #include "nv2a_metal.h"
 #include "nv2a_metal_msl.h"
+#include "nv2a_post.h"
 #include "../kernel/nv2a_backend.h"
 
 #include <dispatch/dispatch.h>
@@ -131,62 +132,8 @@ static double s_gpu_ms, s_gpu_max_ms;
 typedef struct { uint32_t hist[FT_BINS + 1]; uint32_t n, missed, dropped, over; double max; } FtStat;
 static pthread_mutex_t s_ft_lock = PTHREAD_MUTEX_INITIALIZER;
 static FtStat s_ft_gpu, s_ft_flip, s_ft_ready, s_ft_pres;
-/* Present pacing (NFSU2_PRESENT): "free" = no display sync (the old path:
- * drawables carry no presentedTime, the compositor shows each frame on
- * whatever refresh it lands, beating against the 59.94 Hz emulated vblank),
- * "sync" = display sync, "min" (default) = display sync + every drawable held
- * at least 1/60 s, so a 120 Hz panel shows each game frame for two refreshes.
- * "[present]" (RECOMP_FPS_LOG=1) = intervals between the frames' real
- * presentedTime: what reaches the screen (unique frames/s, repeats > 25 ms,
- * frames never shown). */
-static int s_pres_mode = -1;       /* 0 free, 1 sync, 2 min */
-/* Phase lock: each presented frame is on the display's 60 Hz grid; the
- * emulated vblank (= the game's flip) is steered to grid + NFSU2_PRESENT_PHASE
- * us (default 9000, measured 2026-11-07 in races: 0 frames repeated on
- * screen; 1000 repeated one when a frame's GPU time passed 16.7 ms; no lock:
- * one per 10 s from clock drift). NFSU2_PRESENT_LOCK=0 turns it off. */
-static long long s_pres_phase = -1;
-static double s_pres_err_sum, s_pres_err_max;
-static uint32_t s_pres_err_n;
-extern void xbox_vblank_nudge(long long us);
-extern long long xbox_vblank_period_us(void);
-extern long long xbox_vblank_next_us(void);
-static void pres_lock(CFTimeInterval shown)
-{
-    long long P = xbox_vblank_period_us(), g, err, step;
-    if (s_pres_phase < 0) {
-        const char *e = getenv("NFSU2_PRESENT_LOCK"), *ph = getenv("NFSU2_PRESENT_PHASE");
-        s_pres_phase = e && *e == '0' ? 1000000000LL : ph ? atoll(ph) : 9000;
-    }
-    if (s_pres_phase >= 1000000000LL || P < 8000 || P > 17000)
-        return;
-    /* the grid point in the vblank's clock (CLOCK_MONOTONIC us) */
-    g = (long long)(hz_now() / 1000) - (long long)((CACurrentMediaTime() - shown) * 1e6);
-    /* 120 Hz vblank (launcher "120 fps"): lock to the panel's 120 Hz grid,
-     * the phase scaled to the shorter period (was: every other tick to 60 Hz,
-     * which with the 1/60 hold below kept the screen at 60 fps). */
-    err = (xbox_vblank_next_us() - g - (P < 16000 ? s_pres_phase * P / 16667 : s_pres_phase)) % P;
-    if (err < 0) err += P;
-    if (err > P / 2) err -= P;        /* > 0: the vblank is late against the grid */
-    step = -err / 8;
-    if (step > 250) step = 250;
-    if (step < -250) step = -250;
-    if (step)
-        xbox_vblank_nudge(step);
-    s_pres_err_sum += err < 0 ? -err : err;
-    if ((err < 0 ? -err : err) > s_pres_err_max) s_pres_err_max = err < 0 ? -err : err;
-    s_pres_err_n++;
-}
 static double s_pres_last;
 static uint32_t s_pres_never;
-static int pres_mode(void)
-{
-    if (s_pres_mode < 0) {
-        const char *e = getenv("NFSU2_PRESENT");
-        s_pres_mode = !e || !*e ? 2 : !strcmp(e, "free") ? 0 : !strcmp(e, "sync") ? 1 : 2;
-    }
-    return s_pres_mode;
-}
 static double s_ft_last_end;
 static int s_ft_dumped;            /* this flip wrote a dump: its present and the next flip are skipped */
 static void ft_add(FtStat *f, double ms)
@@ -297,75 +244,9 @@ __attribute__((weak)) volatile int nv2a_vk_square = 1;
 __attribute__((weak)) volatile float nfsu2_hud_visible = 1.0f;
 __attribute__((weak)) volatile uint32_t nfsu2_movie_draws = 0;   /* movie_crop.c */
 
-/* Square pixels (nv2a_vk.c's s_square): in 16:9 the title renders
- * anamorphic 640-wide surfaces, so those get 4/3 the columns and the
- * 1280-wide front end (aa 2x1) 2/3 -- every surface then has square
- * pixels on a 16:9 screen. NFSU2_SQUARE=0 off. */
-static int s_square_cur = -1;           /* nv2a_vk_square as applied (flip) */
-static int square_on(void)
-{
-    static int on = -1;
-    if (on < 0) {
-        const char *e = getenv("NFSU2_SQUARE");
-        on = xbox_video_widescreen() && !(e && *e == '0');
-    }
-    if (s_square_cur < 0)
-        s_square_cur = !!nv2a_vk_square;
-    return on && s_square_cur;
-}
-
-/* NFSU2_OFFSCREEN_SCALE=<k>: surfaces smaller than the frame (car
- * reflection faces, glow and shadow targets: under 512x384) render at
- * min(scale, k) -- they are filtered or blurred before they reach the
- * screen, and at 2.0x they cost GPU time the frame does not show.
- * Default 1.0 (60 fps budget, 2026-11-07: -1.5 ms GPU p50 at 2.0x);
- * 0 = every surface at the render scale. */
-static double offscreen_scale(uint32_t w, uint32_t h)
-{
-    static double k = -1;
-    if (k < 0) {
-        const char *e = getenv("NFSU2_OFFSCREEN_SCALE");
-        k = e && *e ? strtod(e, NULL) : 1.0;
-        if (k > 0 && k < 0.5) k = 0.5;
-    }
-    /* Motion blur (owner 2026-11-09 "текстури стрибають"): the 320x240 ring
-     * (0x82EBA380/0x82F05400) is the back buffer reduced with 4 taps, a 2x2 box at the
-     * Xbox's 2:1. At 4x with the ring at 1x the taps cover 2x2 of every 8x8 pixels:
-     * the blurred layer aliases and crawls at speed. NFSU2_BLUR_SCALE=<k> (default
-     * half the render scale, 2:1 as on the Xbox; 0 = the offscreen scale). */
-    if (w == 320 && h == 240) {
-        static double kb = -2;                  /* -1 = default: half the render scale */
-        if (kb == -2) {
-            const char *e = getenv("NFSU2_BLUR_SCALE");
-            kb = e && *e ? strtod(e, NULL) : -1;
-        }
-        if (kb < 0 && s_scale * 0.5 > 1.0) return s_scale * 0.5;
-        if (kb > 0) return kb < s_scale ? kb : s_scale;
-    }
-    return (k > 0 && (w < 512 || h < 384) && k < s_scale) ? k : s_scale;
-}
-
 static void stored_size(uint32_t w, uint32_t h, uint32_t *pw, uint32_t *ph)
 {
-    double sc = offscreen_scale(w, h);
-    double kx = sc * (square_on() ? (w < 1280 ? 4.0 / 3.0 : 2.0 / 3.0) : 1.0), ky = sc;
-    if (w * kx > (double)s_max_size)
-        kx = (double)s_max_size / w;
-    if (h * ky > (double)s_max_size)
-        ky = (double)s_max_size / h;
-    *pw = (uint32_t)(w * kx + 0.5); *ph = (uint32_t)(h * ky + 0.5);
-    if (!*pw) *pw = 1;
-    if (!*ph) *ph = 1;
-}
-
-/* Native resolution: with no scale chosen (no RECOMP_GL_SCALE, no
- * Options row), surfaces get as many rows as the drawable has, so the
- * picture is drawn 1:1 at the screen's own pixels (Retina included). */
-static int s_scale_native = 1;
-static double native_scale(double drawable_h)
-{
-    double k = drawable_h / 480.0;
-    return k < 1.0 ? 1.0 : k > 4.0 ? 4.0 : k;
+    nv2a_post_stored_size(w, h, s_scale, s_max_size, pw, ph);
 }
 
 static uint32_t to_stored(uint32_t v, uint32_t p, uint32_t l)
@@ -1090,15 +971,8 @@ static void tex_fill(MtTex *t, uint32_t va, uint32_t layer)
     Nv2aTexture nt;
 
     if (is_bc(t->fmt)) {                                    /* DXT as it is, with its levels */
-        uint32_t block = color == 0x0C ? 8 : 16, l, lw = w, lh = h, off = 0;
-        for (l = 0; l < (t->levels ? t->levels : 1); l++) {
-            uint32_t n = tex_bytes(color, lw, lh, 0);
-            tex_upload_level(t, mem + va + off, n, ((lw + 3) / 4) * block, (lh + 3) / 4, layer, l,
-                             lw, lh);
-            off += n;
-            lw = lw > 1 ? lw / 2 : 1;
-            lh = lh > 1 ? lh / 2 : 1;
-        }
+        uint32_t block = color == 0x0C ? 8 : 16;
+        tex_upload_level(t, mem + va, tex_bytes(color, w, h, 0), ((w + 3) / 4) * block, (h + 3) / 4, layer, 0, w, h);
         return;
     }
     if (color == 0x12 && pitch && !(pitch & 3) && pitch / 4 >= w) {
@@ -1135,8 +1009,6 @@ static void tex_fill(MtTex *t, uint32_t va, uint32_t layer)
         }
     }
     tex_upload(t, s_decode, w * h * 4, w * 4, h, layer);
-    if (t->levels > 1 && !t->face)
-        [upload_blit() generateMipmapsForTexture:t->tex];   /* decoded: the GPU builds the chain */
 }
 
 static uint64_t fnv64(const uint8_t *p, size_t n, uint64_t h)
@@ -1218,28 +1090,15 @@ static int tex_replace(MtTex *t, uint32_t va)
 }
 
 /* face: bytes per cube face (cube_face_bytes), 0 for a 2D texture. */
-/* levels: the title's mip count (format [19:16]) for a 2D texture; honoured (RECOMP_VK_MIPS=0 off)
- * so distant road, kerb and wall textures are minified from their mips instead of point-sampled
- * from level 0 at 4x (moire). Cubes and linear (pitch) textures keep one level. */
-static int s_mips_on = -1;
 static id<MTLTexture> tex_get(uint32_t va, uint32_t color, uint32_t w, uint32_t h, uint32_t pitch,
                               uint32_t face, uint32_t levels)
 {
     MtTex *t = NULL, *victim = NULL;
     uint32_t i, hash;
     MTLPixelFormat fmt = MTLPixelFormatBGRA8Unorm;
-    uint32_t layers = face ? 6 : 1, f, size, maxl = 1, d;
+    uint32_t layers = face ? 6 : 1, f, size;
 
-    if (s_mips_on < 0) {
-        const char *e = getenv("RECOMP_VK_MIPS");
-        s_mips_on = !(e && *e == '0');
-    }
-    for (d = w > h ? w : h; d > 1; d >>= 1)
-        maxl++;
-    if (!s_mips_on || face || pitch || levels < 1)
-        levels = 1;
-    if (levels > maxl)
-        levels = maxl;
+    levels = nv2a_post_mip_levels(levels, w, h, !face && !pitch);
 
     for (i = s_tex_head[tex_bucket(va, color, w, h)]; i; i = s_tex_next[i - 1]) {
         MtTex *c = &s_tex[i - 1];
@@ -1330,15 +1189,9 @@ static id<MTLRenderPipelineState> s_copy_pipe;          /* into BGRA8 */
 static id<MTLRenderPipelineState> s_clear_pipe[2][2];   /* [colour][depth attachment] */
 static id<MTLDepthStencilState>   s_clear_ds[2][2];     /* [depth][stencil] */
 static id<MTLSamplerState>        s_linear;
-/* present() sets it: the copy to the screen goes through the gamma curve
- * (nv2a_metal_post.inc, NFSU2_GAMMA). */
-static int s_copy_gamma;
-static id<MTLRenderPipelineState> s_present_pipe;
-/* present() sets it too: Options -> Video -> Anti-Aliasing, FXAA 3.11 in
- * the source surface's texels, then the gamma curve (fxaa_fs). */
-static int s_copy_fxaa;
-static id<MTLRenderPipelineState> s_fxaa_pipe;
-static float s_gamma_v[4];
+/* present() sets it: the copy goes through the effects' gamma / FXAA variant;
+ * dump_fxaa forces the FXAA one. Everything else copies plain. */
+static int s_copy_present, s_copy_force_fxaa;
 
 /* src's texels (0,0)-(sw,sh) into dst's rectangle (dx,dy,dw,dh) of slice.
  * clear: 0 keeps dst, 1 clears it to opaque black first, 2 to transparent. */
@@ -1362,8 +1215,8 @@ static void draw_copy(id<MTLTexture> src, uint32_t sw, uint32_t sh, id<MTLTextur
     rp.colorAttachments[0].storeAction = MTLStoreActionStore;
     e = [s_cb renderCommandEncoderWithDescriptor:rp];
     if (src) {
-        [e setRenderPipelineState:s_copy_fxaa ? s_fxaa_pipe : s_copy_gamma ? s_present_pipe : s_copy_pipe];
-        if (s_copy_gamma || s_copy_fxaa) [e setFragmentBytes:s_gamma_v length:sizeof s_gamma_v atIndex:0];
+        [e setRenderPipelineState:s_copy_pipe];
+        if (s_copy_present || s_copy_force_fxaa) nv2a_post_bind_copy(e, s_copy_force_fxaa);
         [e setViewport:vp];
         [e setVertexBytes:uv length:sizeof uv atIndex:0];
         [e setFragmentTexture:src atIndex:0];
@@ -1390,8 +1243,8 @@ static void draw_copy_uv(id<MTLTexture> src, uint32_t sw, uint32_t sh, id<MTLTex
     rp.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 1);
     rp.colorAttachments[0].storeAction = MTLStoreActionStore;
     e = [s_cb renderCommandEncoderWithDescriptor:rp];
-    [e setRenderPipelineState:s_copy_fxaa ? s_fxaa_pipe : s_copy_gamma ? s_present_pipe : s_copy_pipe];
-    if (s_copy_gamma || s_copy_fxaa) [e setFragmentBytes:s_gamma_v length:sizeof s_gamma_v atIndex:0];
+    [e setRenderPipelineState:s_copy_pipe];
+    if (s_copy_present || s_copy_force_fxaa) nv2a_post_bind_copy(e, s_copy_force_fxaa);
     [e setViewport:vp];
     [e setVertexBytes:uv length:sizeof uv atIndex:0];
     [e setFragmentTexture:src atIndex:0];
@@ -1556,11 +1409,7 @@ static id<MTLSamplerState> sampler_get(uint32_t key)
     d.rAddressMode = MTLSamplerAddressModeRepeat;
     d.magFilter = (key & 0x10000) ? MTLSamplerMinMagFilterNearest : MTLSamplerMinMagFilterLinear;
     d.minFilter = (key & 0x20000) ? MTLSamplerMinMagFilterNearest : MTLSamplerMinMagFilterLinear;
-    /* Only replaced (HD) textures have mips; the game's own have one level. */
-    d.mipFilter = (key & 0x40000) ? MTLSamplerMipFilterNotMipmapped
-                                  : MTLSamplerMipFilterLinear;   /* trilinear, LOD bias 0 */
-    if ((key >> 20) & 0x1F)
-        d.maxAnisotropy = (key >> 20) & 0x1F;   /* Options -> Video -> Anisotropic */
+    d.mipFilter = MTLSamplerMipFilterNotMipmapped;
     if (s_nsamplers == 64)
         s_nsamplers = 0;                        /* never in practice: 4 x 4 x 4 keys */
     s_samplers[s_nsamplers].key = key;
@@ -1644,23 +1493,9 @@ static void bind_stage(const uint32_t *regs, int i, float scale[2], __strong id<
     key = (addr & 0xF0F);
     if (((filter >> 24) & 0xF) == 1) key |= 0x10000;
     if (((filter >> 16) & 0xFF) == 1) key |= 0x20000;
-    {
-        static int title_nomip = -1;            /* NFSU2_TITLE_NOMIP=0: mips even where the title asks none */
-        if (title_nomip < 0) { const char *e = getenv("NFSU2_TITLE_NOMIP"); title_nomip = !(e && *e == '0'); }
-        if (title_nomip && ((filter >> 16) & 0xFF) <= 2 && !rt && *tex_out && (*tex_out).mipmapLevelCount > 1
-            && (*tex_out).width <= w) {
-            key |= 0x40000;                     /* title's no-mip filter: level 0 (not HD) */
-            s_nomip_draws++;
-        }
-    }
     if (!rt && *tex_out && (*tex_out).textureType == MTLTextureType2D) {
         s_stage_draws++;
         if ((*tex_out).mipmapLevelCount == 1 && (*tex_out).width >= 128) s_onelvl_draws++;
-    }
-    if (!(key & 0x30000) && !rt && *tex_out && (*tex_out).mipmapLevelCount > 1) {
-        int an = nv2a_vk_aniso;                 /* 1 = off; HD textures carry the mips */
-        if (an > 16) an = 16;
-        if (an > 1) key |= (uint32_t)an << 20;
     }
     *smp_out = sampler_get(key);
 }
@@ -2366,7 +2201,14 @@ static void prewarm(void)
             bad ? " (a file ends in a bad record)" : "");
 }
 
-#include "nv2a_metal_post.inc"
+/* The effects' view of the renderer (nv2a_post.h). */
+static id<MTLTexture> post_make_tex(MTLPixelFormat fmt, uint32_t w, uint32_t h, MTLTextureUsage usage)
+{
+    return make_texture(MTLTextureType2D, fmt, w, h, usage);
+}
+static id<MTLCommandBuffer> post_cmd(void) { return s_cb; }
+/* The overlay changed NFSU2_GAMMA / NFSU2_AO / NFSU2_BLOOM: read them again. */
+void nv2a_mtl_post_reload(void) { nv2a_post_reload(); }
 extern volatile int nv2a_mtl_blur_off;   /* below: the overlay's Motion Blur row */
 
 /* ── Fixed shaders: copies and clears ─────────────────────────────── */
@@ -2465,7 +2307,7 @@ static int ready(void)
 #if TARGET_OS_OSX
         /* The game paces itself (vblank emulation): presenting must not
          * block it (nv2a_vk asks for immediate/mailbox for the same reason). */
-        s_layer.displaySyncEnabled = pres_mode() ? YES : NO;
+        s_layer.displaySyncEnabled = nv2a_post_pace_mode() ? YES : NO;
 #endif
     }
     s_queue = [s_dev newCommandQueue];
@@ -2516,27 +2358,14 @@ static int ready(void)
         if (e && *e == '0')
             s_have_bc = 0;
     }
-    {
-        const char *e = getenv("RECOMP_GL_SCALE");
-        double k = e ? strtod(e, NULL) : 1.0;
-        int option = nv2a_vk_scale_pct >= 50;
-        s_scale_native = !option && !(e && *e);
-        if (s_scale_native && s_layer)
-            k = native_scale(s_layer.drawableSize.height);
-        /* The title's option, when it was loaded before we got here
-         * (nfsu2_options_load at boot): start at it rather than rebuilding
-         * every surface at the first flip. */
-        if (option)
-            k = nv2a_vk_scale_pct / 100.0;
-        if (!(k > 0.0)) k = 1.0;
-        s_scale = k < 0.5 ? 0.5 : k > 4.0 ? 4.0 : k;
-        if (s_scale != 1.0)
-            fprintf(stderr, "  [MTL] rendering at %gx (%s), surfaces up to %u\n",
-                    s_scale, option ? "Options -> Video" : s_scale_native ? "native" : "RECOMP_GL_SCALE", s_max_size);
-    }
+    s_scale = nv2a_post_scale_start(s_layer ? s_layer.drawableSize.height : 0.0, s_max_size);
     fprintf(stderr, "  [MTL] %s\n", s_dev.name.UTF8String);
-    if (!fixed_shaders() || !post_shaders())
+    if (!fixed_shaders())
         return 0;
+    {
+        NvPostHost host = { s_dev, s_copts, s_linear, post_make_tex, end_pass, end_blit, blit, post_cmd };
+        nv2a_post_init(&host);
+    }
     for (i = 0; i < MTL_FRAMES; i++) {
         s_fr[i].ring = [s_dev newBufferWithLength:RING_BYTES
                                           options:MTLResourceStorageModeShared |
@@ -3386,7 +3215,11 @@ static void mtl_draw_raw_inner(const Nv2aRawBatch *b)
             flush_frame_wait();
         }
     }
-    post_scene_hook(s, d, r);
+    if (s) {
+        NvPostSurf ps = { s, s->tex, s->pw, s->ph, &s->gen };
+        NvPostDepth pd = { d ? d->tex : nil, d ? d->pw : 0, d ? d->ph : 0 };
+        nv2a_post_scene_draw(&ps, d ? &pd : NULL, r);
+    }
     begin_pass(s, dp);
     s_pd_draw = 0;
     if (dp && s_pd_idx >= 0 && (r[0x30C / 4] || r[0x35C / 4] || r[0x32C / 4]))
@@ -3683,17 +3516,6 @@ static void dump_bmp(const char *path, const uint8_t *bgra, uint32_t w, uint32_t
 /* RECOMP_GL_DUMP: read the surface back (waits for the GPU). */
 static void dump_surface(MtSurf *s, const char *path);
 
-/* RECOMP_VK_FXAA=0 or Options -> Video -> Anti-Aliasing Off: a plain copy. */
-static int fxaa_on(void)
-{
-    static int env = -1;
-    if (env < 0) {
-        const char *e = getenv("RECOMP_VK_FXAA");
-        env = !(e && *e == '0');
-    }
-    return env && nv2a_vk_fxaa && s_fxaa_pipe;
-}
-
 /* RECOMP_GL_DUMP: the FXAA'd picture too, at the surface's size
  * (<prefix>NNNNN_fxaa.bmp), to compare the pass with the plain dump. */
 static void dump_fxaa(MtSurf *s, const char *path)
@@ -3705,9 +3527,9 @@ static void dump_fxaa(MtSurf *s, const char *path)
                          MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget);
     if (!t)
         return;
-    s_copy_fxaa = 1;
+    s_copy_force_fxaa = 1;
     draw_copy(s->tex, s->pw, s->ph, t, 0, 1, 0, 0, s->pw, s->ph);
-    s_copy_fxaa = 0;
+    s_copy_force_fxaa = 0;
     tmp = *s;
     tmp.tex = t;
     dump_surface(&tmp, path);
@@ -3726,38 +3548,6 @@ static void dump_surface(MtSurf *s, const char *path)
     dump_bmp(path, (const uint8_t *)buf.contents, s->pw, s->ph);
 }
 
-/* Hold-A movie skip (NFSU2 recomp_manual.c): a bar in the lower right
- * corner fills while A is held; it is not drawn while nothing is held. */
-/* NFSU2 recomp_manual.c (hold A to skip a movie); a weak copy for other titles. */
-__attribute__((weak)) volatile float nfsu2_skip_progress;
-static void skip_indicator(id<MTLTexture> dst)
-{
-    float f = nfsu2_skip_progress, z = 0.0f;
-    MTLRenderPassDescriptor *rp;
-    id<MTLRenderCommandEncoder> e;
-    double W = dst.width, H = dst.height, bw = W * 0.16, bh = H * 0.012;
-    double x = W - bw - H * 0.05, y = H - bh - H * 0.05;
-    float track[4] = { 0.25f, 0.25f, 0.25f, 0.8f }, fill[4] = { 1.0f, 0.82f, 0.1f, 1.0f };
-    if (f <= 0.0f)
-        return;
-    if (f > 1.0f) f = 1.0f;
-    rp = [MTLRenderPassDescriptor renderPassDescriptor];
-    rp.colorAttachments[0].texture = dst;
-    rp.colorAttachments[0].loadAction = MTLLoadActionLoad;
-    rp.colorAttachments[0].storeAction = MTLStoreActionStore;
-    e = [s_cb renderCommandEncoderWithDescriptor:rp];
-    [e setRenderPipelineState:s_clear_pipe[1][0]];
-    [e setVertexBytes:&z length:sizeof z atIndex:0];
-    for (int k = 0; k < 2; k++) {
-        MTLScissorRect sc = { (NSUInteger)x, (NSUInteger)y, (NSUInteger)(k ? bw * f : bw), (NSUInteger)bh };
-        if (!sc.width) continue;
-        [e setScissorRect:sc];
-        [e setFragmentBytes:(k ? fill : track) length:sizeof fill atIndex:0];
-        [e drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
-    }
-    [e endEncoding];
-}
-
 /* FPS counter (owner 2026-11-09: Cmd+Option+F, off by default; the host flips
  * nv2a_mtl_fps_overlay). Top-left: frames in the last second, then the worst
  * frame of that second in ms, as 3x5 digits drawn with scissored clears. */
@@ -3765,68 +3555,6 @@ volatile int nv2a_mtl_fps_overlay;
 volatile int nv2a_mtl_blur_off = -1;     /* NFSU2_BLUR_OFF, or the overlay's Motion Blur row */
 /* The settings overlay (overlay/), drawn into the drawable after the frame. */
 void (*nv2a_mtl_overlay_hook)(void *command_buffer, void *texture);
-static void fps_overlay(id<MTLTexture> dst)
-{
-    static double last_t, win_t, worst, shown_worst;
-    static int frames, shown_fps;
-    static const uint16_t G[10] = { 0x7B6F, 0x2C97, 0x73E7, 0x73CF, 0x5BC9, 0x79CF, 0x79EF, 0x7249, 0x7BEF, 0x7BCF };
-    double now = CACurrentMediaTime(), H = dst.height, c = H / 120.0, x0 = H * 0.03, y0 = H * 0.03;
-    float z = 0.0f, bg[4] = { 0, 0, 0, 0.6f }, col[4] = { 0.2f, 1.0f, 0.3f, 1 }, col2[4] = { 1, 1, 1, 1 };
-    MTLRenderPassDescriptor *rp;
-    id<MTLRenderCommandEncoder> e;
-    char t[2][8];
-    static int env = -1;
-
-    if (env < 0) {
-        const char *ev = getenv("NFSU2_FPS_COUNTER");
-        env = ev && *ev == '1';
-        if (env) nv2a_mtl_fps_overlay = 1;
-    }
-    if (last_t > 0.0) {
-        double d = (now - last_t) * 1000.0;
-        if (d > worst) worst = d;
-        frames++;
-    }
-    last_t = now;
-    if (now - win_t >= 1.0) {
-        shown_fps = win_t > 0.0 ? (int)(frames / (now - win_t) + 0.5) : 0;
-        shown_worst = worst;
-        frames = 0; worst = 0; win_t = now;
-    }
-    if (!nv2a_mtl_fps_overlay)
-        return;
-    if (c < 2) c = 2;
-    snprintf(t[0], sizeof t[0], "%d", shown_fps > 999 ? 999 : shown_fps);
-    snprintf(t[1], sizeof t[1], "%d", shown_worst > 999 ? 999 : (int)(shown_worst + 0.5));
-    if (shown_fps < 58) { col[0] = 1.0f; col[1] = shown_fps < 45 ? 0.25f : 0.8f; col[2] = 0.2f; }
-    rp = [MTLRenderPassDescriptor renderPassDescriptor];
-    rp.colorAttachments[0].texture = dst;
-    rp.colorAttachments[0].loadAction = MTLLoadActionLoad;
-    rp.colorAttachments[0].storeAction = MTLStoreActionStore;
-    e = [s_cb renderCommandEncoderWithDescriptor:rp];
-    [e setRenderPipelineState:s_clear_pipe[1][0]];
-    [e setVertexBytes:&z length:sizeof z atIndex:0];
-    {
-        MTLScissorRect sc = { (NSUInteger)(x0 - c), (NSUInteger)(y0 - c), (NSUInteger)(c * 15), (NSUInteger)(c * 15) };
-        [e setScissorRect:sc];
-        [e setFragmentBytes:bg length:sizeof bg atIndex:0];
-        [e drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
-    }
-    for (int row = 0; row < 2; row++) {
-        [e setFragmentBytes:(row ? col2 : col) length:sizeof col atIndex:0];
-        for (int i = 0; t[row][i]; i++) {
-            uint16_t g = G[t[row][i] - '0'];
-            for (int b = 0; b < 15; b++) {
-                if (!(g >> (14 - b) & 1)) continue;
-                MTLScissorRect sc = { (NSUInteger)(x0 + (i * 4 + b % 3) * c),
-                                      (NSUInteger)(y0 + (row * 7 + b / 3) * c), (NSUInteger)c, (NSUInteger)c };
-                [e setScissorRect:sc];
-                [e drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
-            }
-        }
-    }
-    [e endEncoding];
-}
 
 static void present(MtSurf *s)
 {
@@ -3839,38 +3567,16 @@ static void present(MtSurf *s)
     drawable = [s_layer nextDrawable];
     if (!drawable)
         return;
-    s_copy_gamma = s_gamma_on;
-    s_copy_fxaa = fxaa_on();
+    s_copy_present = 1;
     if (s && s_drew_any) {
         /* The logical aspect (16:9 for a widescreen title), letterboxed. */
         double lw = (double)s->w / s->aa_sx, lh = (double)s->h / s->aa_sy;
-        double ww = ds.width, wh = ds.height, scale, dw, dh;
+        double ww = ds.width, wh = ds.height, scale, dw, dh, u0, u1;
         if (xbox_video_widescreen() && lw < lh * 1.5)
             lw = lh * 16.0 / 9.0;
-        static uint32_t movie_seen;
-        int movie = nfsu2_movie_draws != movie_seen;
-        movie_seen = nfsu2_movie_draws;
-        {
-            static int said;
-            static double lw0, lh0;
-            if ((ww != lw0 || wh != lh0) && said++ < 8 && ((lw0 = ww), (lh0 = wh), 1))
-                fprintf(stderr, "[metal] drawable %.0fx%.0f (%.3f)\n", ww, wh, ww / wh);
-        }
-        /* v1.0.1 (owner 2026-11-07 "чорні смуги"): the front end (1280x480, aa 2x1) is cut
-         * like the race buffer, its side elements moved in by hud_wide.c; movies stay whole. */
-        if (xbox_apple_screen_crop() && ww / wh < lw / lh - 0.01 &&
-            ((s->w == 640 && s->aa_sx <= 1) || (s->w == 1280 && s->aa_sx == 2 && !movie))) {
-            /* A screen narrower than the picture (16:10 Macs), the race
-             * buffer (640 wide, no AA: hud_wide.c's test): fill its
-             * height and cut the sides, which hold no HUD (hud_wide.c
-             * moves the HUD to the visible edges). The front end (1280x480,
-             * aa 2x1) too since v1.0.1, its side elements moved in. */
-            double vis = (ww / wh) / (lw / lh);
-            nfsu2_hud_visible = (float)vis;
-            draw_copy_uv(s->tex, s->pw, s->ph, drawable.texture, 0.5 - 0.5 * vis, 0.5 + 0.5 * vis,
-                         0, 0, ww, wh);
+        if (nv2a_post_crop(ww, wh, lw, lh, s->w, s->aa_sx, &u0, &u1)) {
+            draw_copy_uv(s->tex, s->pw, s->ph, drawable.texture, u0, u1, 0, 0, ww, wh);
         } else {
-            nfsu2_hud_visible = 1.0f;
             scale = ww / lw < wh / lh ? ww / lw : wh / lh;
             dw = (double)(int)(lw * scale); dh = (double)(int)(lh * scale);
             if (xbox_apple_screen_fill()) { dw = ww; dh = wh; }
@@ -3880,10 +3586,8 @@ static void present(MtSurf *s)
     } else {
         draw_copy(nil, 0, 0, drawable.texture, 0, 1, 0, 0, ds.width, ds.height);
     }
-    s_copy_gamma = 0;
-    s_copy_fxaa = 0;
-    skip_indicator(drawable.texture);
-    fps_overlay(drawable.texture);
+    s_copy_present = 0;
+    nv2a_post_fps_counter(s_cb, drawable.texture);
     if (nv2a_mtl_overlay_hook)
         nv2a_mtl_overlay_hook((__bridge void *)s_cb, (__bridge void *)drawable.texture);
     {
@@ -3892,11 +3596,11 @@ static void present(MtSurf *s)
             const char *e = getenv("RECOMP_FPS_LOG");
             timing = e && *e == '1';
         }
-        if (timing || pres_mode())
+        if (timing || nv2a_post_pace_mode())
             [drawable addPresentedHandler:^(id<MTLDrawable> d) {
                 CFTimeInterval t = d.presentedTime;
-                if (t > 0.0 && pres_mode())
-                    pres_lock(t);
+                if (t > 0.0 && nv2a_post_pace_mode())
+                    nv2a_post_pace_shown(t);
                 if (!timing)
                     return;
                 pthread_mutex_lock(&s_ft_lock);
@@ -3910,9 +3614,8 @@ static void present(MtSurf *s)
                 pthread_mutex_unlock(&s_ft_lock);
             }];
     }
-    if (pres_mode() == 2)
-        [s_cb presentDrawable:drawable afterMinimumDuration:
-              xbox_vblank_period_us() < 16000 ? 1.0 / 120.0 : 1.0 / 60.0];   /* 120 fps: hold one 120 Hz refresh */
+    if (nv2a_post_pace_mode() == 2 && nv2a_post_pace_hold() > 0.0)
+        [s_cb presentDrawable:drawable afterMinimumDuration:nv2a_post_pace_hold()];
     else
         [s_cb presentDrawable:drawable];
 }
@@ -4012,17 +3715,16 @@ static void mtl_flip_inner(void)
                         s_ft_gpu.over, ft_pct(&s_ft_ready, 0.99), s_ft_ready.max, s_ft_ready.missed);
                 if (s_ft_pres.n || s_pres_never) {
                     uint32_t fast = 0;
+                    double err_mean, err_max;
+                    nv2a_post_pace_error_take(&err_mean, &err_max);
                     for (int b = 0; b < 140; b++) fast += s_ft_pres.hist[b];
                     fprintf(stderr, "[present] %u shown (%.1f/s), p50 %.1f p99 %.1f max %.1f ms,"
                             " held > 25 ms %u, under 14 ms %u, never shown %u; vblank phase error"
                             " mean %.2f max %.2f ms\n",
                             s_ft_pres.n, s_ft_pres.n / dt, ft_pct(&s_ft_pres, 0.5),
                             ft_pct(&s_ft_pres, 0.99), s_ft_pres.max, s_ft_pres.missed, fast,
-                            s_pres_never, s_pres_err_n ? s_pres_err_sum / s_pres_err_n / 1000.0 : 0.0,
-                            s_pres_err_max / 1000.0);
+                            s_pres_never, err_mean, err_max);
                 }
-                s_pres_err_sum = s_pres_err_max = 0.0;
-                s_pres_err_n = 0;
                 memset(&s_ft_pres, 0, sizeof s_ft_pres);
                 s_pres_never = 0;
                 memset(&s_ft_gpu, 0, sizeof s_ft_gpu);
@@ -4057,18 +3759,9 @@ static void mtl_flip_inner(void)
     }
     end_pass();
     {
-        int pct = nv2a_vk_scale_pct;
-        double k = pct < 50 ? 0.0 : pct > 400 ? 4.0 : pct / 100.0;
-        if (k > 0.0)
-            s_scale_native = 0;
-        else if (s_scale_native && s_layer && s_layer.drawableSize.height >= 1.0)
-            k = native_scale(s_layer.drawableSize.height);
-        if (k > 0.0 && fabs(k - s_scale) > 0.01)
+        double k;
+        if (nv2a_post_scale_flip(s_scale, s_layer ? s_layer.drawableSize.height : 0.0, &k))
             rescale_surfaces(k);
-        else if (s_square_cur >= 0 && s_square_cur != !!nv2a_vk_square) {
-            s_square_cur = !!nv2a_vk_square;    /* Square Pixels changed: new stored sizes */
-            rescale_surfaces(s_scale);
-        }
     }
     {   /* RECOMP_GL_DUMP_AT=<secs>,<count>: <count> consecutive frames from <secs> after the
          * first flip (static-scene diffs: two frames of a still scene must match). */
@@ -4106,7 +3799,7 @@ static void mtl_flip_inner(void)
         snprintf(path, sizeof path, "%s%05u.bmp", dump_prefix, s_frame);
         dump_surface(s, path);
         s_ft_dumped = 1;
-        if (fxaa_on()) {
+        if (nv2a_post_fxaa_on()) {
             snprintf(path, sizeof path, "%s%05u_fxaa.bmp", dump_prefix, s_frame);
             dump_fxaa(s, path);
         }
@@ -4115,7 +3808,12 @@ static void mtl_flip_inner(void)
     s_end_depth_dc = 1;
     if (!s_headless)
         present(s);
-    post_frame(s);
+    if (s && s->tex) {
+        NvPostSurf ps = { s, s->tex, s->pw, s->ph, &s->gen };
+        nv2a_post_flip(&ps);
+    } else {
+        nv2a_post_flip(NULL);
+    }
     end_pass();
     end_blit();
     nv2a_mtl_host_gate();
