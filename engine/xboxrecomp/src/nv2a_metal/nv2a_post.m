@@ -29,7 +29,7 @@
 #include <time.h>
 #include "nv2a_post.h"
 
-/* Renderer and game owned values (weak definitions live in nv2a_metal.m). */
+/* Renderer and game owned values (weak definitions live in mtl_render.m). */
 extern volatile int nv2a_vk_scale_pct, nv2a_vk_fxaa, nv2a_vk_aniso, nv2a_vk_square;
 extern volatile int nv2a_mtl_fps_overlay;
 extern volatile float nfsu2_hud_visible;
@@ -673,10 +673,87 @@ void nv2a_post_flip(const NvPostSurf *presented)
  * FPS counter
  * ====================================================================== */
 
+/* 3x5 digits, one row of 3 bits per line, top line first (bit 2 = left column). */
+static const uint8_t kDigits[10][5] = {
+    { 7, 5, 5, 5, 7 }, { 2, 6, 2, 2, 7 }, { 7, 1, 7, 4, 7 }, { 7, 1, 7, 1, 7 }, { 5, 5, 7, 1, 1 },
+    { 7, 4, 7, 1, 7 }, { 7, 4, 7, 5, 7 }, { 7, 1, 1, 1, 1 }, { 7, 5, 7, 5, 7 }, { 7, 5, 7, 1, 7 },
+};
+
+static void counter_rect(id<MTLRenderCommandEncoder> e, float x, float y, float w, float h, const float *rgba)
+{
+    float r[4] = { x, y, w, h };
+    [e setVertexBytes:r length:sizeof r atIndex:0];
+    [e setFragmentBytes:rgba length:16 atIndex:0];
+    [e drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
+}
+
+/* One number (0..999) as digits from (x, y), cell c. */
+static void counter_number(id<MTLRenderCommandEncoder> e, unsigned v, float x, float y, float c, const float *rgba)
+{
+    char txt[8];
+    int n = snprintf(txt, sizeof txt, "%u", v > 999 ? 999 : v);
+    for (int i = 0; i < n; i++) {
+        const uint8_t *g = kDigits[txt[i] - '0'];
+        for (int row = 0; row < 5; row++)
+            for (int col = 0; col < 3; col++)
+                if (g[row] & (4 >> col))
+                    counter_rect(e, x + (4 * i + col) * c, y + row * c, c, c, rgba);
+    }
+}
+
+/* Measured at every present, shown or not: frames and the worst interval over windows of >= 1 s. */
+static struct {
+    double last, window_start, worst_ms;
+    unsigned frames, shown_fps, shown_worst;
+    int forced;                         /* NFSU2_FPS_COUNTER=1 */
+} s_counter = { .forced = -1 };
+
 void nv2a_post_fps_counter(id<MTLCommandBuffer> cb, id<MTLTexture> dst)
 {
-    /* TODO(rewrite): facts-effects.md section 8 and 15.10 (measure every present, draw the digits) */
-    (void)cb; (void)dst;
+    double now = CACurrentMediaTime();
+    if (s_counter.forced < 0) {
+        const char *e = getenv("NFSU2_FPS_COUNTER");
+        s_counter.forced = e && e[0] == '1';
+        s_counter.window_start = now;
+    }
+    if (s_counter.last > 0.0) {
+        double ms = (now - s_counter.last) * 1000.0;
+        if (ms > s_counter.worst_ms)
+            s_counter.worst_ms = ms;
+        s_counter.frames++;
+    }
+    s_counter.last = now;
+    if (now - s_counter.window_start >= 1.0) {
+        s_counter.shown_fps = (unsigned)lround(s_counter.frames / (now - s_counter.window_start));
+        s_counter.shown_worst = (unsigned)lround(s_counter.worst_ms);
+        s_counter.frames = 0;
+        s_counter.worst_ms = 0.0;
+        s_counter.window_start = now;
+    }
+    if (!(nv2a_mtl_fps_overlay || s_counter.forced) || !s_pipe.solid || !cb || !dst)
+        return;
+    {
+        MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
+        id<MTLRenderCommandEncoder> e;
+        float H = (float)dst.height, c = fmaxf(2.0f, floorf(H / 120.0f)), o = floorf(0.03f * H);
+        float vp[2] = { (float)dst.width, H };
+        static const float back[4] = { 0.0f, 0.0f, 0.0f, 0.6f }, white[4] = { 1.0f, 1.0f, 1.0f, 1.0f };
+        static const float good[4] = { 0.2f, 1.0f, 0.3f, 1.0f }, fair[4] = { 1.0f, 0.8f, 0.2f, 1.0f },
+                           poor[4] = { 1.0f, 0.25f, 0.2f, 1.0f };
+        unsigned fps = s_counter.shown_fps;
+        s_host.end_pass();
+        s_host.end_blit();
+        rp.colorAttachments[0].texture = dst;
+        rp.colorAttachments[0].loadAction = MTLLoadActionLoad;
+        rp.colorAttachments[0].storeAction = MTLStoreActionStore;
+        e = [cb renderCommandEncoderWithDescriptor:rp];
+        [e setRenderPipelineState:s_pipe.solid];
+        [e setVertexBytes:vp length:sizeof vp atIndex:1];
+        counter_rect(e, o - c, o - c, 15 * c, 15 * c, back);
+        counter_number(e, fps, o, o, c, fps >= 58 ? good : fps >= 45 ? fair : poor);
+        counter_number(e, s_counter.shown_worst, o, o + 7 * c, c, white);
+        [e endEncoding];
+    }
 }
 
 /* ======================================================================
@@ -822,6 +899,15 @@ double nv2a_post_pace_hold(void)
     return xbox_vblank_period_us() < 16000 ? 1.0 / 120.0 : 1.0 / 60.0;
 }
 
+/* |phase error| of every shown frame, for the [present] line (the presented
+ * handler adds, the frame-time report takes; different threads). */
+static struct {
+    pthread_mutex_t mu;
+    double sum_us;
+    unsigned count;
+    long long max_us;
+} s_pace_err = { PTHREAD_MUTEX_INITIALIZER, 0.0, 0, 0 };
+
 static long long monotonic_us(void)
 {
     struct timespec ts;
@@ -857,16 +943,25 @@ void nv2a_post_pace_shown(double presented_time)
     half = period / 2;
     if (err > half)
         err -= period;                  /* (-P/2, P/2]: positive = the vblank is late */
+    pthread_mutex_lock(&s_pace_err.mu);
+    s_pace_err.sum_us += (double)llabs(err);
+    s_pace_err.count++;
+    if (llabs(err) > s_pace_err.max_us)
+        s_pace_err.max_us = llabs(err);
+    pthread_mutex_unlock(&s_pace_err.mu);
     nudge = -err / 8;
     nudge = nudge < -250 ? -250 : nudge > 250 ? 250 : nudge;
     if (nudge)
         xbox_vblank_nudge(nudge);
-    /* TODO(rewrite): facts-effects.md 15.10: record |err| for nv2a_post_pace_error_take */
 }
 
 void nv2a_post_pace_error_take(double *mean_ms, double *max_ms)
 {
-    /* TODO(rewrite): facts-effects.md 15.10 */
-    *mean_ms = 0.0;
-    *max_ms = 0.0;
+    pthread_mutex_lock(&s_pace_err.mu);
+    *mean_ms = s_pace_err.count ? s_pace_err.sum_us / s_pace_err.count / 1000.0 : 0.0;
+    *max_ms = s_pace_err.max_us / 1000.0;
+    s_pace_err.sum_us = 0.0;
+    s_pace_err.count = 0;
+    s_pace_err.max_us = 0;
+    pthread_mutex_unlock(&s_pace_err.mu);
 }
