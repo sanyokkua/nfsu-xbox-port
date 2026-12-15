@@ -345,14 +345,14 @@ static void emit_common(XlText *t)
         "    float4 col0 [[user(xl_col0)]]; float4 col1 [[user(xl_col1)]];\n"
         "    float4 tc0 [[user(xl_tc0)]]; float4 tc1 [[user(xl_tc1)]];\n"
         "    float4 tc2 [[user(xl_tc2)]]; float4 tc3 [[user(xl_tc3)]];\n"
-        "    float fogv [[user(xl_fogv)]]; float zfrac [[user(xl_zfrac)]]; float wclip [[user(xl_wclip)]];\n"
+        "    float fogv [[user(xl_fogv)]]; float2 zw [[user(xl_zw)]];\n"
         "    float psize [[point_size]];\n"
         "};\n"
         "struct XlPixelIn {\n"
         "    float4 col0 [[user(xl_col0)]]; float4 col1 [[user(xl_col1)]];\n"
         "    float4 tc0 [[user(xl_tc0)]]; float4 tc1 [[user(xl_tc1)]];\n"
         "    float4 tc2 [[user(xl_tc2)]]; float4 tc3 [[user(xl_tc3)]];\n"
-        "    float fogv [[user(xl_fogv)]]; float zfrac [[user(xl_zfrac)]]; float wclip [[user(xl_wclip)]];\n"
+        "    float fogv [[user(xl_fogv)]]; float2 zw [[user(xl_zw)]];\n"
         "};\n");
 }
 
@@ -408,8 +408,10 @@ static void emit_vertex_helpers(XlText *t)
         "}\n"
         "static void xl_finish(thread XlVertexOut &o, float3 s, float w, constant XlVertexParams &P) {\n"
         "    o.clip = xl_place(s, w, P);\n"
-        "    o.zfrac = s.z * P.target.z;\n"
-        "    o.wclip = w;\n"
+        /* window depth times w, and w: both linear in clip space, so clipping and perspective-
+         * correct interpolation keep them right; their ratio per pixel is the window depth, linear
+         * in screen space as the NV2A's (interpolating z / w itself weights the near corners) */
+        "    o.zw = float2(s.z * P.target.z * w, w);\n"
         "    o.psize = 1.0;\n"
         "}\n"
         "static float xl_rcp(float x) { return x == 0.0 ? 1.884467e19 : 1.0 / x; }\n"
@@ -774,8 +776,10 @@ int xl_emit_pixel(XlText *out, const XlCombState *cs, int atest_round)
     }
     add(out,
         "    float4 c = xl_combine(st, in.col0, in.col1, in.fogv, P);\n"
-        "    if (P.test.z != 0.0 && in.wclip > 0.0 && (in.zfrac < P.zrange.x || in.zfrac > P.zrange.y))\n"
-        "        discard_fragment();\n"
+        "    if (P.test.z != 0.0 && in.zw.y > 0.0) {\n"
+        "        float z = in.zw.x / in.zw.y;\n"
+        "        if (z < P.zrange.x || z > P.zrange.y) discard_fragment();\n"
+        "    }\n"
         "    if (!xl_alpha_pass(c.a, P)) discard_fragment();\n"
         "    return c;\n"
         "}\n");

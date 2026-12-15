@@ -1124,6 +1124,7 @@ static int draw(const XlCombState *cs, const XlPixelParams *pp, id<MTLTexture> c
     cb = [queue commandBuffer];
     e = [cb renderCommandEncoderWithDescriptor:pass];
     [e setRenderPipelineState:ps];
+    [e setDepthClipMode:MTLDepthClipModeClamp];     /* as the renderer: no near/far clipping */
     for (int a = 0; a < 16; a++) {
         int off = a == 0 ? 0 : a == 3 ? 16 : (a >= 9 && a <= 12) ? 32 + 16 * (a - 9) : -1;
         if (off >= 0)
@@ -1286,6 +1287,26 @@ static void test_render(void)
     pp.zrange[1] = 0.6f;
     if (draw(&cs, &pp, tex, v, 4, MTLPrimitiveTypeTriangleStrip, px, 1, NULL, 0, NULL))
         EXPECT(px_is(px[5], 0xFFFF0000u));
+    /* clip-range cull of a big near triangle pair (a road under the camera): the test uses the
+     * window depth, which is linear in screen space. Top row far (w 100, z 0.9), bottom row past
+     * the near clip (w 0.5, z -0.5): per row centre the window depth is 0.725, 0.375, 0.025,
+     * -0.325, so with [0.05, 0.95] rows 0 and 1 draw and rows 2 and 3 are culled. Interpolated
+     * with perspective weights (the 0.2.0 bug) the near corners dominate and row 0 was culled. */
+    pp.zrange[0] = 0.05f;
+    pp.zrange[1] = 0.95f;
+    for (int i = 0; i < 4; i++) {
+        float rhw = i < 2 ? 0.01f : 2.0f;
+        v[i].pos[2] = (i < 2 ? 0.9f : -0.5f) * 0xFFFFFF;
+        v[i].pos[3] = rhw;
+    }
+    if (draw(&cs, &pp, tex, v, 4, MTLPrimitiveTypeTriangleStrip, px, 1, NULL, 0, NULL)) {
+        EXPECT(px_is(px[0 * 4 + 1], 0xFFFF0000u));
+        EXPECT(px_is(px[1 * 4 + 2], 0xFFFF0000u));
+        EXPECT(px_is(px[2 * 4 + 1], 0));
+        EXPECT(px_is(px[3 * 4 + 2], 0));
+    }
+    for (int i = 0; i < 4; i++)
+        v[i].pos[3] = 1;
     pp.test[2] = 0;
     /* a point draw through the same shaders (point size 1) lands on its pixel */
     {
