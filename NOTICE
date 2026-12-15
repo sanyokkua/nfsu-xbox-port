@@ -19,7 +19,7 @@ xboxrecomp code (MIT); the parts other ports had added to it were removed and wr
 2026-12 and are this project's own MIT code, as are nv2a_vsh.c/.h, nv2a_vtx.c/.h and src/d3d/d3d8_null.c.
 The guest kernel and timing code that nfsu1-sw added to
 engine/xboxrecomp (the guest CPU lock, IRQL and dispatch lock, kernel depth and safe suspend, guest threads and deferred
-start, guest-resident events, kernel timers, vblank and interrupt holds, the GPU register threads, the contiguous arena,
+start, guest-resident events, kernel timers, vblank pacing and interrupt holds, the GPU register threads, the contiguous arena,
 MMIO routing, the Win32 handle registry and the kernel file paths) was written again from behaviour descriptions on
 2026-12-15 and is this project's own MIT code (Copyright (c) 2026 sanyokkua and contributors); the rest of those files
 is sp00nz's MIT code.

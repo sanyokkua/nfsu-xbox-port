@@ -891,6 +891,11 @@ opt-in was not used.
 - AC'97 plain mode (the game's default) unmapped the APU's 512 KB registers for the Windows fault trap; the lifter's
   block copies then crashed on them. Plain mode now leaves them mapped and logs the baseline line.
 
+**Vblank pacing (2026-12-15).** The vblank period, the shared due time, the `RECOMP_VBLANK` switch, the timer thread's
+wait timeout and the final exact sleep were written again from a behaviour description, on the pure rules of
+`vblank_sched.h` (`vblank_switch_on` and `vblank_exact_gap_us` added, with tests). The exported `xbox_vblank_nudge`,
+`xbox_vblank_period_us` and `xbox_vblank_next_us` keep their names and behaviour.
+
 **Review fixes (2026-12-15).**
 - The NV2A interrupt words (PMC_INTR_0, PCRTC_INTR_0, PGRAPH_INTR) are changed only by atomic and/or: the vblank tick,
   the register threads and the executor's software-method traps set and clear different bits of the same words from
