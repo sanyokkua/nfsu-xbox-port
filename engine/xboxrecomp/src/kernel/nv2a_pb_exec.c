@@ -2216,7 +2216,8 @@ static int offscr_skip(uint32_t lo, uint32_t n)
     if (stats)
         t0 = now_ns();
     r = offscr_test(lo, n);
-    if (stats && r != CULL_NOT_TESTED) {
+    /* "tested": the corners were evaluated (a corner behind the eye counts) */
+    if (stats && r != CULL_NOT_TESTED && r != CULL_NO_PROGRAM && r != CULL_NO_ATTRIBUTE) {
         s_offscr.tested++;
         s_offscr.test_ns += now_ns() - t0;
         s_offscr.test_verts += n;
