@@ -271,7 +271,7 @@ static void ohci_write(void *dev, uint32_t off, uint64_t val, int size)
         if (*r & CS_HCR) {
             *r &= ~CS_HCR;
             hc->reg[HcControl / 4] &= ~0xC0u;    /* back to UsbReset state  */
-            hc->reg[HcInterruptStatus / 4] = 0;
+            __atomic_store_n(&hc->reg[HcInterruptStatus / 4], 0u, __ATOMIC_SEQ_CST);
             hc->reg[HcInterruptEnable / 4] = 0;
         }
         return;
@@ -293,7 +293,8 @@ static void ohci_write(void *dev, uint32_t off, uint64_t val, int size)
             /* HcDoneHead stays: it holds what completed while the driver
              * was busy, and the controller thread hands that over next. */
         }
-        *r &= ~v;                       /* write 1 to clear                 */
+        ohci_reg_clear(r, v);           /* write 1 to clear; the controller
+                                         * thread may be setting bits now    */
         hc->ack_seq++;
         return;
 
@@ -371,7 +372,7 @@ static void ohci_write(void *dev, uint32_t off, uint64_t val, int size)
                     if (s_pad[d].plugged && s_pad[d].port == (int)port)
                         pad_bus_reset(d);
             }
-            hc->reg[HcInterruptStatus / 4] |= INTR_RHSC;
+            ohci_reg_set(&hc->reg[HcInterruptStatus / 4], INTR_RHSC);
         }
         return;
     }
@@ -714,9 +715,9 @@ static void ohci_dump_td(OhciController *hc, uint32_t ed, uint32_t td, uint32_t 
     if (count++ >= 32)
         return;
     fprintf(stderr, "  [OHCI%d] TD %08X ep %u -> cc %u (ED %08X info %08X, TD info %08X, "
-                    "next %08X, ED tail %08X) | %08X %08X %08X %08X\n",
+                    "next %08X, ED tail %08X) | driver %08X %08X %08X %08X\n",
             hc->index, td, (rd32(ed) >> 7) & 0xFu, cc, ed, rd32(ed), rd32(td),
-            rd32(td + 8), tail, rd32(td), rd32(td + 4), rd32(td + 8), rd32(td + 12));
+            rd32(td + 8), tail, rd32(td + 16), rd32(td + 20), rd32(td + 24), rd32(td + 28));
     t = rd32(td + 8) & ED_PTR_MASK;
     for (i = 0; i < 10 && t && t != tail && bus_ok(t, 16); i++) {
         fprintf(stderr, "  [OHCI%d]   then TD %08X info %08X cbp %08X next %08X be %08X\n",
@@ -959,7 +960,7 @@ static void ohci_raise(OhciController *hc, uint32_t source)
     uint32_t enable = hc->reg[HcInterruptEnable / 4];
     int claimed;
 
-    hc->reg[HcInterruptStatus / 4] |= source;
+    ohci_reg_set(&hc->reg[HcInterruptStatus / 4], source);
 
     if (!(enable & INTR_MIE) || !(enable & source))
         return;
@@ -1062,7 +1063,7 @@ static void pad_plug(OhciController *hc, int pad, int connect)
         *ps &= ~(PORT_CCS | PORT_PES);
         *ps |= PORT_CSC;
     }
-    hc->reg[HcInterruptStatus / 4] |= INTR_RHSC;
+    ohci_reg_set(&hc->reg[HcInterruptStatus / 4], INTR_RHSC);
 }
 
 static DWORD WINAPI ohci_thread(LPVOID unused)
@@ -1187,7 +1188,7 @@ static DWORD WINAPI ohci_thread(LPVOID unused)
              * controller zeroes, so a dword write is what hardware does. */
             if (hcca)
                 wr32(hcca + 0x80, hc->reg[HcFmNumber / 4]);
-            hc->reg[HcInterruptStatus / 4] |= INTR_SF;
+            ohci_reg_set(&hc->reg[HcInterruptStatus / 4], INTR_SF);
         }
 
         /* Be the bus master. ControlListEnable in HcControl says the driver
@@ -1335,29 +1336,18 @@ void xbox_OhciInit(void)
             if (n >= 1 && n <= 4) s_ndp = (unsigned)n;
         }
     }
-    /* Where the pads sit. RECOMP_USB_PORT puts pad 1 on a root port of the
-     * device controller (0-based) -- the port decides the slot XAPI gives the
-     * pad. Pad 2 takes RECOMP_USB_PORT2, by default the other port; it is
-     * left out with RECOMP_USB_PADS=1, or when it has no port of its own. */
+    /* Root ports for the pads (RECOMP_USB_PORT, RECOMP_USB_PORT2,
+     * RECOMP_USB_PADS): the port decides the slot XAPI gives a pad. */
     {
-        const char *p1 = getenv("RECOMP_USB_PORT");
-        const char *p2 = getenv("RECOMP_USB_PORT2");
-        const char *np = getenv("RECOMP_USB_PADS");
-        int port1 = p1 ? atoi(p1) : 0;
-        int port2;
-        int d;
+        int plan[USB_GAMEPAD_MAX];
+        int k;
 
-        if (port1 < 0) port1 = 0;
-        if (port1 >= (int)s_ndp) port1 = (int)s_ndp - 1;
-        port2 = p2 ? atoi(p2) : (port1 != 0 ? 0 : 1);
-        s_npads = USB_GAMEPAD_MAX;
-        if ((np && atoi(np) == 1) || s_ndp < 2 || port2 < 0 || port2 >= (int)s_ndp
-                || port2 == port1)
-            s_npads = 1;
-        s_pad[0].port = port1;
-        s_pad[1].port = port2;
-        for (d = 0; d < USB_GAMEPAD_MAX; d++)
-            s_pad[d].ctrl_len = -1;
+        s_npads = ohci_plan_pad_ports(getenv("RECOMP_USB_PORT"), getenv("RECOMP_USB_PORT2"),
+                                      getenv("RECOMP_USB_PADS"), s_ndp, plan);
+        for (k = 0; k < USB_GAMEPAD_MAX; k++) {
+            s_pad[k].port = plan[k];
+            s_pad[k].ctrl_len = -1;
+        }
     }
     ohci_reset(&s_hc[0], XBOX_OHCI0_BASE, 0);
     ohci_reset(&s_hc[1], XBOX_OHCI1_BASE, 1);
