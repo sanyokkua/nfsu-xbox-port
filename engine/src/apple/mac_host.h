@@ -21,6 +21,7 @@ void apple_pads_background(void);
 void apple_window_full_panel(void *nswindow);
 int apple_window_notch_on(void);
 void apple_window_restore(void *nswindow);
+void apple_window_resize(void *nswindow, int width_pt, int height_pt);
 
 // mac_perf.m (main thread unless said otherwise)
 // Reads RECOMP_FPS_LOG, RECOMP_FRAME_CSV and the frame target (NFSU2_FPS_CAP, NFSU2_FPS_LIMIT): after the settings load.
