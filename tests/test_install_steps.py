@@ -156,6 +156,83 @@ class SwapApp(Base):
         self.assertTrue(os.path.exists(os.path.join(self.env["PORT_APP"], "old.txt")))
 
 
+class SwapSafety(Base):
+    def new_app(self):
+        write(os.path.join(self.env["PORT_WORK"], "app.new", "new.txt"), "n")
+        write(os.path.join(self.env["PORT_APP"], "old.txt"), "o")
+
+    def test_a_stop_signal_during_the_swap_is_ignored_and_the_new_app_lands(self):
+        self.new_app()
+        code = 'mv() { command mv "$@"; [ "$1" = "$PORT_APP" ] && kill -TERM $$; return 0; }; swap_app'
+        rc, out = bash(code, self.env)
+        self.assertEqual(rc, 0)
+        self.assertEqual(os.listdir(self.env["PORT_APP"]), ["new.txt"])
+        self.assertEqual(out, ["CREATED " + self.env["PORT_APP"]])
+
+    def test_a_failed_rename_puts_the_old_app_back_and_announces_nothing(self):
+        write(os.path.join(self.env["PORT_APP"], "old.txt"), "o")
+        os.makedirs(self.env["PORT_WORK"])                       # no app.new: the second move fails
+        rc, out = bash("swap_app", self.env)
+        self.assertEqual(rc, 1)
+        self.assertEqual(os.listdir(self.env["PORT_APP"]), ["old.txt"])
+        self.assertFalse([l for l in out if l.startswith("CREATED")])
+        self.assertTrue(any(l.startswith("ERROR ") for l in out))
+
+    def test_the_old_app_is_never_announced(self):
+        self.new_app()
+        _, out = bash("swap_app", self.env)
+        self.assertFalse([l for l in out if "app.old" in l])
+
+
+class StepApp(Base):
+    def test_a_leftover_app_new_does_not_block_the_step(self):
+        kit = os.path.join(self.t, "kit")
+        write(os.path.join(kit, "VERSION"), "1.0\n")
+        write(os.path.join(kit, "mac", "make_icon.sh"), "#!/bin/bash\nexit 0\n")
+        write(os.path.join(kit, "mac", "assemble_app.sh"), '#!/bin/bash\ntouch "$4/built"\n')
+        write(os.path.join(self.env["PORT_WORK"], "app.new", "stale.txt"), "s")
+        env = dict(self.env, PORT_KIT=kit, PORT_DATA=self.env["PORT_DATA"])
+        rc, out = bash("step_app", env)
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(os.listdir(os.path.join(self.env["PORT_WORK"], "app.new")), ["built"])
+
+
+class MigrateSavesMerge(Base):
+    def test_a_missing_file_is_copied_next_to_one_that_is_already_there(self):
+        write(os.path.join(self.env["PORT_DATA"], "UDATA/a/old.dat"), "old-a")
+        write(os.path.join(self.env["PORT_DATA"], "UDATA/b/only.dat"), "only")
+        write(os.path.join(self.env["PORT_SAVES"], "xboxrecomp/UDATA/a/old.dat"), "NEW-a")
+        rc, _ = bash("migrate_saves", self.env)
+        self.assertEqual(rc, 0)
+        base = os.path.join(self.env["PORT_SAVES"], "xboxrecomp", "UDATA")
+        self.assertEqual(read(os.path.join(base, "a/old.dat")), "NEW-a")      # never replaced
+        self.assertEqual(read(os.path.join(base, "b/only.dat")), "only")      # merged in
+        self.assertEqual(read(os.path.join(self.env["PORT_DATA"], "UDATA/a/old.dat")), "old-a")
+
+
+class SettingsWriteFailure(Base):
+    def test_a_failed_write_leaves_the_settings_as_they_were(self):
+        ini = os.path.join(self.t, "settings.ini")
+        write(ini, "gamma=modern\n")
+        rc, out = bash('printf() { return 1; }; migrate_settings "%s"' % ini, self.env)
+        self.assertEqual((rc, read(ini)), (0, "gamma=modern\n"))
+        self.assertFalse(os.path.exists(ini + ".part"))
+
+
+class FinishOrder(Base):
+    def test_the_migrations_run_after_the_swap_and_cannot_cost_the_app(self):
+        write(os.path.join(self.env["PORT_WORK"], "app.new", "new.txt"), "n")
+        write(os.path.join(self.env["PORT_DATA"], "UDATA/a.dat"), "x")
+        write(self.env["PORT_SAVES"], "not a folder")               # the saves copy cannot work
+        os.makedirs(os.path.dirname(self.env["PORT_APP"]))
+        rc, out = bash("step_finish", self.env)
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(read(os.path.join(self.env["PORT_APP"], "new.txt")), "n")
+        self.assertTrue(any(l.startswith("LOG Saves:") for l in out))
+        self.assertLess([i for i, l in enumerate(out) if l.startswith("CREATED")][0],
+                        [i for i, l in enumerate(out) if l.startswith("LOG Saves:")][0])
+
+
 class DiscStepOnRebuild(Base):
     def test_missing_program_is_a_plain_error(self):
         os.makedirs(self.env["PORT_DATA"])

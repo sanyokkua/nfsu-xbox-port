@@ -105,6 +105,8 @@ step_compile() {
 step_app() {
   # The folder PORT_APP sits in is made by the installer. PORT_APP itself is untouched until the swap in step_finish.
   make_dir "$PORT_WORK"
+  # a leftover from a run that died without a rollback must not block this one
+  rm -rf "$PORT_WORK/app.new"
   make_dir "$PORT_WORK/app.new"
   local icon="$PORT_WORK/nfsu1.icns"
   echo "PROGRESS 10 Making the icon from the disc's title image"
@@ -118,24 +120,27 @@ step_app() {
 }
 
 # The 0.1.x installers kept the game's saves in <data>/UDATA and <data>/TDATA; the game now reads and writes
-# <saves>/xboxrecomp/UDATA and TDATA. Copy, never move, and never over a save that is already there.
+# <saves>/xboxrecomp/UDATA and TDATA. Copy, never move, and merge file by file: a file that is already in the new place
+# is never replaced, so a save the player made there stays, and an interrupted copy is finished by the next run.
+# A copy that fails is only logged (this runs after the app swap, and the old files are still where they were).
 migrate_saves() {
-  local name from to
+  local name from to file rel copied skipped
   for name in UDATA TDATA; do
     from="$PORT_DATA/$name"
     to="$PORT_SAVES/xboxrecomp/$name"
     [ -d "$from" ] || continue
-    if [ -e "$to" ]; then
-      echo "LOG Saves: $name is already in $PORT_SAVES/xboxrecomp, left as it is."
-      continue
-    fi
-    mkdir -p "$PORT_SAVES/xboxrecomp" || fail "Could not create the saves folder $PORT_SAVES/xboxrecomp."
-    rm -rf "$to.part"
-    cp -Rp "$from" "$to.part" && mv "$to.part" "$to" || {
-      rm -rf "$to.part"
-      fail "Your saves in $from could not be copied to $to."
-    }
-    echo "LOG Saves: copied $from to $to (the old copy is kept)."
+    copied=0; skipped=0
+    while IFS= read -r -d '' file; do
+      rel="${file#"$from"/}"
+      if [ -e "$to/$rel" ]; then skipped=$((skipped + 1)); continue; fi
+      if mkdir -p "$(dirname "$to/$rel")" && cp -p "$file" "$to/$rel.part" && mv "$to/$rel.part" "$to/$rel"; then
+        copied=$((copied + 1))
+      else
+        rm -f "$to/$rel.part"
+        echo "LOG Saves: $file could not be copied to $to/$rel; the old copy is kept and the next Rebuild tries again."
+      fi
+    done < <(find "$from" -type f -print0)
+    echo "LOG Saves: $name: $copied copied to $PORT_SAVES/xboxrecomp, $skipped already there and left as they are (the old files are kept)."
   done
 }
 
@@ -181,34 +186,45 @@ migrate_settings() {
         line="$new=${line#*=}"
       fi
     fi
-    printf '%s\n' "$line" >>"$file.part"
+    printf '%s\n' "$line" >>"$file.part" || { rm -f "$file.part"; echo "LOG Settings: could not be written, left as they were."; return 0; }
   done <"$file"
-  if [ "$changed" = 1 ]; then mv "$file.part" "$file"; else rm -f "$file.part"; fi
+  if [ "$changed" = 1 ]; then
+    mv "$file.part" "$file" || { rm -f "$file.part"; echo "LOG Settings: could not be replaced, left as they were."; return 0; }
+  else
+    rm -f "$file.part"
+  fi
 }
 
 step_finish() {
-  migrate_saves
-  migrate_settings "$(player_dir)/player/settings.ini"
   # the build work goes; the new app waits in PORT_WORK/app.new for the swap
   find "$PORT_WORK" -mindepth 1 -maxdepth 1 ! -name app.new -exec rm -rf {} +
   [ -d "$PORT_WORK/app.new" ] || fail "The new app was not built."
   swap_app
+  # after the swap, so that nothing in them can cost the player the app
+  migrate_saves
+  migrate_settings "$(player_dir)/player/settings.ini"
 }
 
-# The last action of the script. The old app is moved aside inside PORT_WORK, the new one renamed into place, then the
-# old one deleted. Anything that fails before the rename leaves the old app where it was.
+# The old app is moved aside inside PORT_WORK, the new one renamed into place, then the old one deleted. Anything that
+# fails before the rename leaves the old app where it was. A Stop (TERM, INT) is ignored while the two moves run, and an
+# EXIT trap puts the old app back if the script ends with no app in place. app.old is not announced (a rollback must
+# never delete the only app), and PORT_APP is announced once the rename has worked.
+restore_old_app() {
+  if [ ! -e "$PORT_APP" ] && [ -e "$PORT_WORK/app.old" ]; then mv "$PORT_WORK/app.old" "$PORT_APP"; fi
+}
+
 swap_app() {
+  trap '' TERM INT
+  trap restore_old_app EXIT
   if [ -e "$PORT_APP" ]; then
     mv "$PORT_APP" "$PORT_WORK/app.old" || fail "The old app could not be moved aside: $PORT_APP"
-    created "$PORT_WORK/app.old"
   fi
+  mv "$PORT_WORK/app.new" "$PORT_APP" || fail "The new app could not be put in place: $PORT_APP"
   created "$PORT_APP"
-  if ! mv "$PORT_WORK/app.new" "$PORT_APP"; then
-    [ -e "$PORT_WORK/app.old" ] && mv "$PORT_WORK/app.old" "$PORT_APP"
-    fail "The new app could not be put in place: $PORT_APP"
-  fi
+  trap - EXIT
   rm -rf "$PORT_WORK/app.old"
   rmdir "$PORT_WORK" 2>/dev/null || true   # nothing is left in it
+  trap - TERM INT
 }
 
 # when sourced (by the tests), only the functions and the table are defined
