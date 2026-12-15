@@ -2700,8 +2700,11 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
                  * Enabled by the same variable, because neither half is any
                  * use without the other. */
                 DWORD old_protect;
-                if (VirtualProtect((char *)g_mcpx_memory, 0x00080000u,
-                                   PAGE_NOACCESS, &old_protect))
+                /* Not in plain mode: there the APU is reached through
+                 * xbox_mmio_read/write (lifted with --mmio-sections), and the
+                 * lifter's block copies still touch the backing memory. */
+                if (!plain && VirtualProtect((char *)g_mcpx_memory, 0x00080000u,
+                                             PAGE_NOACCESS, &old_protect))
                     g_apu_mmio_trapped = 1;
                 if (g_apu_mmio_trapped)
                     fprintf(stderr, "  APU: 0x%08X..0x%08X trapped for MMIO\n",
@@ -2715,9 +2718,10 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
                     g_ac97_plain_page = (char *)g_mcpx_memory + AC97_NABM_OFFSET;
                 else
                     ac97_arm_write_trap();
-                fprintf(stderr, "  AC97: codec reported ready at 0x%08X"
-                                " (DirectSound will initialise)\n",
-                        XBOX_MCPX_BASE + MCPX_AC97_CODEC_STATUS);
+                fprintf(stderr, "  AC97: codec reported ready at 0x%08X%s\n",
+                        XBOX_MCPX_BASE + MCPX_AC97_CODEC_STATUS,
+                        plain ? " (plain memory; reset bits polled)"
+                              : " (DirectSound will initialise)");
             }
             fprintf(stderr, "  MCPX device aperture: %u MB at Xbox VA "
                     "0x%08X (APU/AC97/USB/NIC, zeroed)\n",
