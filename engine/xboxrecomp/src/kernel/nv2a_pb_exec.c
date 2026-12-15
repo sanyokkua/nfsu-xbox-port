@@ -2045,6 +2045,55 @@ static const Nv2aVshSlice *slice_for_program(void)
     return &e->sl;
 }
 
+#define NV2A_REG_VA 0xFD000000u         /* the NV2A's register window in the guest */
+
+/* 1 if guest bytes [first, end) lie inside one mapped window: RAM and its
+ * mirror views from 0, the contiguous window, or the tiled aperture (which
+ * shows RAM again below the NV2A registers). */
+static int guest_span_ok(uint64_t first, uint64_t end)
+{
+    const uint64_t ram = xbox_GetMappedSize();
+    const uint64_t tiled = ram < (uint64_t)NV2A_REG_VA - XBOX_TILED_BASE
+                         ? ram : (uint64_t)NV2A_REG_VA - XBOX_TILED_BASE;
+
+    if (!ram || end < first)
+        return 0;
+    if (end <= ram * (1u + XBOX_NUM_MIRRORS))
+        return 1;
+    if (first >= XBOX_CONTIG_BASE && end <= (uint64_t)XBOX_CONTIG_BASE + XBOX_CONTIG_SIZE)
+        return 1;
+    return first >= XBOX_TILED_BASE && end <= (uint64_t)XBOX_TILED_BASE + tiled;
+}
+
+/* Every array the batch [lo, lo + n) reads lies in guest memory; else the
+ * batch is dropped (said once): a stale offset must not read past the map. */
+static int arrays_in_guest(uint32_t lo, uint32_t n)
+{
+    static int said;
+    uint32_t a;
+
+    if (s_gpu.inline_active)
+        return 1;                           /* bounded by the inline buffer */
+    for (a = 0; a < NV_VERTEX_ATTRS; a++) {
+        const VertexAttr *at = &s_gpu.attr[a];
+        uint64_t first, end;
+        if (!at->size || !at->stride || !at->offset)
+            continue;
+        first = (uint64_t)at->offset + (uint64_t)lo * at->stride;
+        end = first + (uint64_t)(n - 1) * at->stride + nv2a_attr_inline_bytes(at->type, at->size);
+        if (guest_span_ok(first, end))
+            continue;
+        if (!said) {
+            said = 1;
+            fprintf(stderr, "  [GPU] batch skipped: attribute %u reads 0x%llX..0x%llX, outside guest"
+                            " memory (said once)\n", a, (unsigned long long)first,
+                    (unsigned long long)end);
+        }
+        return 0;
+    }
+    return 1;
+}
+
 /* Where the position array of vertices [lo, lo + n) starts, or NULL. */
 static const uint8_t *pos_bytes(uint32_t lo, uint32_t n)
 {
@@ -2060,6 +2109,9 @@ static const uint8_t *pos_bytes(uint32_t lo, uint32_t n)
         return (const uint8_t *)s_gpu.inline_buf + first;
     }
     if (!a->offset)
+        return NULL;
+    if (!guest_span_ok(first, first + (uint64_t)(n - 1) * a->stride
+                                     + nv2a_attr_inline_bytes(a->type, a->size)))
         return NULL;
     return (const uint8_t *)xbox_GetMemoryOffset() + first;
 }
@@ -2312,6 +2364,8 @@ static void send_raw(void)
     n = hi - lo + 1;
     if (n > (1u << 20))
         return;                                 /* not a real batch */
+    if (!arrays_in_guest(lo, n))
+        return;
     if (offscr_skip(lo, n)) {
         s_gpu.drawn_offset = s_gpu.color_offset;
         s_gpu.drawn_pitch = s_gpu.pitch;
@@ -2960,7 +3014,7 @@ static int rs_capture(uint32_t method, uint32_t param)
 
 static volatile uint32_t *nv_reg(uint32_t off)
 {
-    return (volatile uint32_t *)((uint8_t *)xbox_GetMemoryOffset() + 0xFD000000u + off);
+    return (volatile uint32_t *)((uint8_t *)xbox_GetMemoryOffset() + NV2A_REG_VA + off);
 }
 
 static void nv_set(uint32_t off, uint32_t bits)   { *nv_reg(off) |= bits; }
