@@ -29,6 +29,9 @@
 - Graphics: when the per-frame staging memory and its spare buffers are full, the renderer now waits for the GPU and continues
   instead of leaving work out (a short hitch instead of a missing picture).
 - Graphics: repeated draws that differ only in their constants are batched again (instancing, `RECOMP_VK_INSTANCE=0` turns it off).
+- Graphics: the pushbuffer executor's parts that came from other ports (raw batches for the renderer, the vertex-program
+  interpreter, off-screen culling, flips and software methods) are now this project's own code. The picture should look the
+  same. `RECOMP_CULL=0` turns culling off, `RECOMP_CULL_CHECK=1` checks every culled batch.
 - Quitting waits until the game has finished writing its files (a save in progress), at most 5 s.
 - Performance overlay: with `NFSU2_FPS_COUNTER=1` the counter can again be turned off with Cmd+Option+F.
 - Shader cache file: new format (`NFSU1MTL` version 3), opened for appending and locked against a second copy of the game; a
