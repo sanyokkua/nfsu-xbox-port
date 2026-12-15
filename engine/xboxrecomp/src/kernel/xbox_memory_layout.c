@@ -509,6 +509,16 @@ int xbox_MmioRegister(uint32_t lo, uint32_t hi, xbox_mmio_read_fn rd,
     return 0;
 }
 
+/* Does a device model own va? */
+static int mmio_owned(uint32_t va)
+{
+    LONG i, n = s_mmio_count;
+    for (i = 0; i < n; i++)
+        if (va >= s_mmio[i].lo && va < s_mmio[i].hi)
+            return 1;
+    return 0;
+}
+
 uint32_t xbox_mmio_read(uint32_t va, unsigned size)
 {
     LONG i, n = s_mmio_count;
@@ -1027,8 +1037,8 @@ void xbox_Nv2aVblankTaken(void)
     volatile uint32_t *regs = (volatile uint32_t *)g_nv2a_memory;
     vblank_hold_cancel(&s_vblank_hold);
     if (regs) {
-        regs[NV2A_PMC_INTR_0 / 4] &= ~NV2A_PMC_PCRTC;
-        regs[NV2A_PCRTC_INTR_0 / 4] &= ~NV2A_PCRTC_VBLANK;
+        __atomic_fetch_and(&regs[NV2A_PMC_INTR_0 / 4], ~NV2A_PMC_PCRTC, __ATOMIC_SEQ_CST);
+        __atomic_fetch_and(&regs[NV2A_PCRTC_INTR_0 / 4], ~NV2A_PCRTC_VBLANK, __ATOMIC_SEQ_CST);
     }
 }
 
@@ -1088,15 +1098,17 @@ static void nv2a_ack_pass(volatile uint32_t *regs)
         } else if (NV2A_ACK[i].offset == NV2A_PCRTC_INTR_0 && vblank) {
             mask &= ~NV2A_PCRTC_VBLANK;
         }
-        if (*r & mask)
-            *r &= ~mask;
+        /* Atomic: the vblank tick and the executor set bits in these words
+         * from other threads, and a plain read-modify-write would lose them. */
+        if (__atomic_load_n(r, __ATOMIC_SEQ_CST) & mask)
+            __atomic_fetch_and(r, ~mask, __ATOMIC_SEQ_CST);
     }
     ack_guard_leave();
     for (size_t i = 0; i < sizeof(NV2A_IDLE) / sizeof(NV2A_IDLE[0]); i++) {
         volatile uint32_t *r =
             (volatile uint32_t *)((char *)regs + NV2A_IDLE[i].offset);
         if ((*r & NV2A_IDLE[i].idle_mask) != NV2A_IDLE[i].idle_mask) {
-            *r |= NV2A_IDLE[i].idle_mask;
+            __atomic_fetch_or(r, NV2A_IDLE[i].idle_mask, __ATOMIC_SEQ_CST);
         }
     }
 }
@@ -1138,7 +1150,7 @@ void recomp_spin_wake(void)
 
     if (regs && (regs[NV2A_PFB_WC_FLUSH / 4] & NV2A_PFB_WC_FLUSH_BIT)) {
         __atomic_thread_fence(__ATOMIC_SEQ_CST);
-        regs[NV2A_PFB_WC_FLUSH / 4] &= ~NV2A_PFB_WC_FLUSH_BIT;
+        __atomic_fetch_and(&regs[NV2A_PFB_WC_FLUSH / 4], ~NV2A_PFB_WC_FLUSH_BIT, __ATOMIC_SEQ_CST);
     }
     if (InterlockedCompareExchange(&s_regs_sleepers, 0, 0)) {
         EnterCriticalSection(&s_regs_cs);
@@ -1322,6 +1334,10 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
 
         if (g_mcpx_regs && !g_apu_mmio_trapped) {
             for (size_t i = 0; i < sizeof(MCPX_COUNTERS) / sizeof(MCPX_COUNTERS[0]); i++) {
+                /* A device model (the emulated APU, in plain mode) answers for
+                 * the register itself; its backing memory is not read. */
+                if (mmio_owned(XBOX_MCPX_BASE + MCPX_COUNTERS[i]))
+                    continue;
                 volatile uint32_t *c =
                     (volatile uint32_t *)((char *)g_mcpx_regs + MCPX_COUNTERS[i]);
                 *c += 1;

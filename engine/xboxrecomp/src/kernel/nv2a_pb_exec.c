@@ -3017,8 +3017,9 @@ static volatile uint32_t *nv_reg(uint32_t off)
     return (volatile uint32_t *)((uint8_t *)xbox_GetMemoryOffset() + NV2A_REG_VA + off);
 }
 
-static void nv_set(uint32_t off, uint32_t bits)   { *nv_reg(off) |= bits; }
-static void nv_clear(uint32_t off, uint32_t bits) { *nv_reg(off) &= ~bits; }
+/* Atomic: the GPU register threads and the vblank tick change other bits of the same words. */
+static void nv_set(uint32_t off, uint32_t bits)   { __atomic_fetch_or(nv_reg(off), bits, __ATOMIC_SEQ_CST); }
+static void nv_clear(uint32_t off, uint32_t bits) { __atomic_fetch_and(nv_reg(off), ~bits, __ATOMIC_SEQ_CST); }
 
 static volatile LONG s_swm_hooked;      /* a project wraps the PGRAPH handler */
 static volatile LONG s_swm_lock;
