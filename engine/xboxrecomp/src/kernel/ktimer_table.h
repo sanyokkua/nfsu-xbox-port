@@ -11,7 +11,7 @@
  *           and run the returned DPC after the lock is released.
  *
  * Signalling after the lock is released loses a one-shot that expires between
- * a set-timer's reset and its publish. engine/tests/test_ktimer.c checks this.
+ * a set-timer's reset and its publish. engine/tests/test_kernel_parts.c (test_timer_signal_order) checks this.
  */
 #ifndef KTIMER_TABLE_H
 #define KTIMER_TABLE_H

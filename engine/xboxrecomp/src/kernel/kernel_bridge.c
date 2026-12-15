@@ -1590,20 +1590,19 @@ static HANDLE bridge_resolve_handle(uint32_t token);
 
 static CRITICAL_SECTION   s_kobj_cs;
 static CONDITION_VARIABLE s_kobj_cv;
-static volatile LONG      s_kobj_state;   /* 0 not yet, 1 being set up, 2 ready */
+static INIT_ONCE          s_kobj_once = INIT_ONCE_STATIC_INIT;
+
+static BOOL CALLBACK kobj_init(PINIT_ONCE once, PVOID param, PVOID *ctx)
+{
+    (void)once; (void)param; (void)ctx;
+    InitializeCriticalSection(&s_kobj_cs);
+    InitializeConditionVariable(&s_kobj_cv);
+    return TRUE;
+}
 
 static void kobj_ready(void)
 {
-    if (InterlockedCompareExchange(&s_kobj_state, 0, 0) == 2)
-        return;
-    if (InterlockedCompareExchange(&s_kobj_state, 1, 0) == 0) {
-        InitializeCriticalSection(&s_kobj_cs);
-        InitializeConditionVariable(&s_kobj_cv);
-        InterlockedExchange(&s_kobj_state, 2);
-        return;
-    }
-    while (InterlockedCompareExchange(&s_kobj_state, 0, 0) != 2)
-        SwitchToThread();
+    InitOnceExecuteOnce(&s_kobj_once, kobj_init, NULL, NULL);
 }
 
 /* Is va a guest event or semaphore with no live shadow? The Size byte keeps a
@@ -1641,15 +1640,17 @@ static int kobj_is_guest(uint32_t va)
  * stays set. */
 static int kobj_try_locked(uint32_t va)
 {
-    LONG state = (LONG)BRIDGE_MEM32(va + 4);
-    uint8_t type = BRIDGE_MEM8(va);
+    volatile uint32_t *signal = &BRIDGE_MEM32(va + 4);
+    LONG left = (LONG)*signal;
 
-    if (state <= 0)
-        return 0;
-    if (type == KOBJ_SYNCHRONIZATION_EVENT)
-        BRIDGE_MEM32(va + 4) = 0;
-    else if (type == KOBJ_SEMAPHORE)
-        BRIDGE_MEM32(va + 4) = (uint32_t)(state - 1);
+    if (left <= 0)
+        return 0;                          /* not signalled: nothing taken */
+    switch (BRIDGE_MEM8(va)) {
+    case KOBJ_SYNCHRONIZATION_EVENT: left = 0; break;      /* one waiter takes it all */
+    case KOBJ_SEMAPHORE:             left -= 1; break;     /* one unit per waiter */
+    default:                         break;                /* notification: stays set */
+    }
+    *signal = (uint32_t)left;
     return 1;
 }
 
@@ -1711,8 +1712,14 @@ static uint32_t kobj_wait(const KobjWaitItem *it, uint32_t n, int all, DWORD ms)
 {
     ULONGLONG start = GetTickCount64();
     uint32_t status = 0x102;                  /* STATUS_TIMEOUT */
-    uint32_t i;
+    uint32_t i, host = 0;
 
+    /* Wait-all checks the host objects in one WaitForMultipleObjects, which
+     * takes at most 64. More is refused rather than some left out. */
+    for (i = 0; i < n; i++)
+        host += !it[i].va;
+    if (all && host > 64)
+        return 0xC000000Du;                   /* STATUS_INVALID_PARAMETER */
     kobj_ready();
     xbox_kernel_depth_add(-1);                /* blocked: holds nothing */
     EnterCriticalSection(&s_kobj_cs);
@@ -1728,7 +1735,7 @@ static uint32_t kobj_wait(const KobjWaitItem *it, uint32_t n, int all, DWORD ms)
             for (i = 0; i < n && ready; i++) {
                 if (it[i].va)
                     ready = (LONG)BRIDGE_MEM32(it[i].va + 4) > 0;
-                else if (nh < 64)
+                else
                     hs[nh++] = it[i].h;
             }
             if (ready && (nh == 0
@@ -2623,8 +2630,11 @@ static void kernel_vblank_tick(void)
     /* Held until D3D's vblank DPC has read them: the register thread
      * acknowledges interrupt bits about every millisecond. */
     xbox_Nv2aVblankArm();
-    BRIDGE_MEM32(XBOX_NV2A_REG_BASE + NV2A_PCRTC_INTR_0) |= NV2A_PCRTC_INTR_VBLANK;
-    BRIDGE_MEM32(XBOX_NV2A_REG_BASE + NV2A_PMC_INTR_0)   |= NV2A_PMC_INTR_PCRTC;
+    /* Atomic: the GPU register threads clear other bits of the same words. */
+    __atomic_fetch_or(&BRIDGE_MEM32(XBOX_NV2A_REG_BASE + NV2A_PCRTC_INTR_0), NV2A_PCRTC_INTR_VBLANK,
+                      __ATOMIC_SEQ_CST);
+    __atomic_fetch_or(&BRIDGE_MEM32(XBOX_NV2A_REG_BASE + NV2A_PMC_INTR_0), NV2A_PMC_INTR_PCRTC,
+                      __ATOMIC_SEQ_CST);
 
     {
         static unsigned n;
@@ -2915,7 +2925,29 @@ static void bridge_KeInitializeTimerEx(void)
  */
 static XboxTimer g_timers[XBOX_MAX_TIMERS];
 static CRITICAL_SECTION g_timer_lock;
-static int g_timer_started;
+static volatile LONG g_timer_started;      /* 1 once the lock exists and the thread is started */
+static INIT_ONCE g_timer_once = INIT_ONCE_STATIC_INIT;
+static DWORD WINAPI kernel_timer_thread(LPVOID unused);
+
+static BOOL CALLBACK timer_start_once(PINIT_ONCE once, PVOID param, PVOID *ctx)
+{
+    (void)once; (void)param; (void)ctx;
+    InitializeCriticalSection(&g_timer_lock);
+    InterlockedExchange(&g_timer_started, 1);
+    CloseHandle(CreateThread(NULL, 0, kernel_timer_thread, NULL, 0, NULL));
+    return TRUE;
+}
+
+/* The timer lock and thread, made once by whichever thread sets a timer first. */
+static void timer_start(void)
+{
+    InitOnceExecuteOnce(&g_timer_once, timer_start_once, NULL, NULL);
+}
+
+static int timer_running(void)
+{
+    return InterlockedCompareExchange(&g_timer_started, 0, 0) != 0;
+}
 
 /* RECOMP_TIMER_DROP_TEST=<s>: s seconds after the first expiry pass, drop one
  * firing of a one-shot timer with no DPC, to test the title's timer watchdog
@@ -3017,12 +3049,7 @@ static void kernel_set_timer(uint32_t timer_va, long long due_100ns,
     long long delay_ms = (due_100ns < 0) ? (-due_100ns) / 10000 : 0;
     int was_set = 0;
 
-    if (!g_timer_started) {
-        InitializeCriticalSection(&g_timer_lock);
-        g_timer_started = 1;
-        CloseHandle(CreateThread(NULL, 0, kernel_timer_thread, NULL, 0, NULL));
-    }
-
+    timer_start();
     EnterCriticalSection(&g_timer_lock);
     if (ktimer_find(g_timers, XBOX_MAX_TIMERS, timer_va)
             || ktimer_find(g_timers, XBOX_MAX_TIMERS, 0)) {
@@ -3064,7 +3091,7 @@ int xbox_kernel_cancel_timer(uint32_t timer_va)
 {
     int was_set;
 
-    if (!g_timer_started)
+    if (!timer_running())
         return 0;
     EnterCriticalSection(&g_timer_lock);
     was_set = ktimer_cancel(g_timers, XBOX_MAX_TIMERS, timer_va);
@@ -3075,6 +3102,16 @@ int xbox_kernel_cancel_timer(uint32_t timer_va)
 /* For the title's timer watchdog (nfsu1_host.c), once a second.
  * -1: no shadow event. Else 1 if armed (*due_in_ms = due - now) or 0, and
  * *signaled = the event is set (peeked; an auto-reset event is set again). */
+/* Is the timer's event set? A zero wait consumes an auto-reset (synchronization)
+ * timer's signal, so that one is set again. */
+static int timer_peek(HANDLE ev, uint32_t timer_va)
+{
+    int sig = WaitForSingleObject(ev, 0) == WAIT_OBJECT_0;
+    if (sig && BRIDGE_MEM8(timer_va) == 0x09)
+        SetEvent(ev);
+    return sig;
+}
+
 int xbox_kernel_timer_state(uint32_t timer_va, long long *due_in_ms, int *signaled)
 {
     HANDLE ev = ke_shadow_lookup(timer_va);
@@ -3082,9 +3119,13 @@ int xbox_kernel_timer_state(uint32_t timer_va, long long *due_in_ms, int *signal
 
     if (!ev)
         return -1;
-    if (g_timer_started) {
+    if (!timer_running()) {
+        sig = timer_peek(ev, timer_va);                      /* no timer thread: nothing races */
+    } else {
         long long now = (long long)GetTickCount64();
         const XboxTimer *t;
+        /* Peek and put back under the timer lock, so an expiry or a set-timer
+         * reset cannot fall between the two. */
         EnterCriticalSection(&g_timer_lock);
         t = ktimer_find(g_timers, XBOX_MAX_TIMERS, timer_va);
         if (t) {
@@ -3092,11 +3133,9 @@ int xbox_kernel_timer_state(uint32_t timer_va, long long *due_in_ms, int *signal
             if (due_in_ms)
                 *due_in_ms = t->due_ms - now;
         }
+        sig = timer_peek(ev, timer_va);
         LeaveCriticalSection(&g_timer_lock);
     }
-    sig = WaitForSingleObject(ev, 0) == WAIT_OBJECT_0;
-    if (sig && BRIDGE_MEM8(timer_va) == 0x09)   /* synchronization timer: put it back */
-        SetEvent(ev);
     if (signaled)
         *signaled = sig;
     return armed;
@@ -3108,7 +3147,7 @@ void xbox_kernel_timer_fire(uint32_t timer_va)
 {
     HANDLE ev = ke_shadow_lookup(timer_va);
 
-    if (!ev || !g_timer_started)
+    if (!ev || !timer_running())
         return;
     EnterCriticalSection(&g_timer_lock);
     ktimer_cancel(g_timers, XBOX_MAX_TIMERS, timer_va);
@@ -4665,13 +4704,15 @@ static void bridge_KeDisconnectInterrupt(void)
  * it to the host thread); 0 for a thread nobody registered. */
 static void bridge_KeQueryBasePriorityThread(void)
 {
-    HANDLE h = xbox_guest_thread_handle(STACK_ARG(0));
+    HANDLE h = xbox_guest_thread_open(STACK_ARG(0));
     g_eax = h ? (uint32_t)xbox_KeQueryBasePriorityThread(h) : 0;
+    if (h)
+        CloseHandle(h);
 }
 
 static void bridge_KeSetBasePriorityThread(void)
 {
-    HANDLE h = xbox_guest_thread_handle(STACK_ARG(0));
+    HANDLE h = xbox_guest_thread_open(STACK_ARG(0));
     static int said;
 
     if (said < 16) {
@@ -4680,6 +4721,8 @@ static void bridge_KeSetBasePriorityThread(void)
                 STACK_ARG(0), (int)STACK_ARG(1), h ? "" : " (unknown thread)");
     }
     g_eax = h ? (uint32_t)xbox_KeSetBasePriorityThread(h, (LONG)STACK_ARG(1)) : 0;
+    if (h)
+        CloseHandle(h);
 }
 
 /* ── KeStallExecutionProcessor (ordinal 151, 1 arg) */
@@ -7815,7 +7858,7 @@ static void bridge_KeSetPriorityProcess(void)
  * nearest Win32 level. Returns the previous priority, taken to be normal. */
 static void bridge_KeSetPriorityThread(void)
 {
-    HANDLE h = xbox_guest_thread_handle(STACK_ARG(0));
+    HANDLE h = xbox_guest_thread_open(STACK_ARG(0));
     LONG p = (LONG)STACK_ARG(1);
     int level = p >= 16 ? THREAD_PRIORITY_TIME_CRITICAL
               : p >= 13 ? THREAD_PRIORITY_HIGHEST
@@ -7824,8 +7867,10 @@ static void bridge_KeSetPriorityThread(void)
               : p >= 6  ? THREAD_PRIORITY_BELOW_NORMAL
               : p >= 1  ? THREAD_PRIORITY_LOWEST
               :           THREAD_PRIORITY_IDLE;
-    if (h)
+    if (h) {
         SetThreadPriority(h, level);
+        CloseHandle(h);
+    }
     g_eax = 8;
 }
 
