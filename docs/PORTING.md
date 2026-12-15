@@ -36,7 +36,7 @@ compared word by word (the Xbox step lock: 5365 and 10362 green steps identical,
 tests that can fail (CTest 15 to 18 tests, one more for each package), and a name gate against a blocklist kept outside the
 repository (0 hits per package, the one exception noted in "Own Mac host"). The installer's Swift tests: 101 tests in 17 suites
 pass (run 2026-12-15 for this documentation). **Not proven, as a whole:** a person's play with a real pad and the keyboard,
-Career, a clean install from the final 0.2.0 DMG, any timing figure of 0.2.0 (see "Performance"), and that the gates
+Career, Macs other than the M1 Pro (see "Performance"), and that the gates
 (identifier and structure checks) show no copying beyond what the reviews found.
 
 ## GPL and licence blockers
@@ -999,10 +999,43 @@ wait timeout and the final exact sleep were written again from a behaviour descr
 
 ## Performance
 
-Measured in 0.2.0 on M1 Pro: see table. (Not filled yet. Method: `tools/bench.sh <binary> <stage> <label>` on a quiet Mac, 1 discarded
-warm-up and 3 timed runs per stage, the host's `RECOMP_FRAME_CSV` for the frame figures, the race part only, the median row
-reported; GPU ms from the `[gpu]` line of `RECOMP_FPS_LOG=1`. Say the Mac, the macOS version, the display, the load and the
-power state next to the table. A forced run is not a measurement.)
+Measured on 2026-12-15 with 0.2.0 (binary sha1 `e5d8fd14af`), on a MacBook Pro M1 Pro, macOS 27.2.1,
+the built-in Liquid Retina XDR display, a window (not full screen), on AC power, thermal state nominal.
 
-| Stage | fps | p50 | p95 | p99 | stutters | GPU ms |
-|---|---|---|---|---|---|---|
+Method: `tools/bench.sh <binary> <stage> <label>`, the same scripted Quick Race route each run, 1 discarded warm-up and 3
+timed runs of 82 s per stage, the median row reported. Frame figures come from the host's `RECOMP_FRAME_CSV` (every
+presented frame), race part only: the loading window after the track opens is left out. A stutter is a presented frame
+over twice the target (66.7 ms at 30 fps, 33.3 ms at 60 fps). Each run starts with a fresh throwaway HOME, so the shader
+cache is empty: these are the figures of a first race, the worst case. A run starts only when the CPU is at least 75 % idle
+(the first 4 stages used the 1-minute load average below 1.5, the gate before `614eaaf`; same binary).
+
+| Stage | Frame rate | fps | p50 ms | p95 ms | p99 ms | max ms | stutters |
+|---|---|---|---|---|---|---|---|
+| Original: 4:3, 1x, no effects | 30 | 30.00 | 33.34 | 33.83 | 34.17 | 34.74 | 0 |
+| Picture 16:9 | 30 | 30.00 | 33.34 | 33.80 | 34.08 | 34.56 | 0 |
+| Picture 16:10 | 30 | 30.00 | 33.34 | 33.80 | 34.18 | 34.48 | 0 |
+| Picture 16:10, Fill | 30 | 30.00 | 33.33 | 33.81 | 34.16 | 34.59 | 0 |
+| Resolution Scale 1x | 30 | 30.00 | 33.34 | 33.47 | 33.56 | 33.81 | 0 |
+| Resolution Scale 2x | 30 | 30.00 | 33.33 | 33.79 | 34.18 | 34.53 | 0 |
+| Resolution Scale 3x | 30 | 30.00 | 33.34 | 33.77 | 34.16 | 34.45 | 0 |
+| Resolution Scale 4x | 30 | 30.00 | 33.33 | 33.77 | 34.17 | 34.57 | 0 |
+| Effects: bloom | 30 | 30.00 | 33.34 | 33.81 | 34.14 | 34.64 | 0 |
+| Effects: ambient occlusion | 30 | 30.00 | 33.33 | 33.81 | 34.20 | 34.68 | 0 |
+| Anti-Aliasing (FXAA) | 30 | 30.00 | 33.33 | 33.76 | 34.13 | 34.58 | 0 |
+| Anisotropic 16x | 30 | 30.00 | 33.33 | 33.82 | 34.22 | 34.56 | 0 |
+| Square Pixels | 30 | 30.00 | 33.33 | 33.78 | 34.18 | 34.45 | 0 |
+| 60 fps tweak, 1x | 60 | 60.00 | 16.67 | 17.33 | 17.64 | 17.95 | 0 |
+| 60 fps tweak, 2x | 60 | 60.00 | 16.67 | 17.28 | 17.62 | 17.92 | 0 |
+| 60 fps tweak, 4x | 60 | 60.00 | 16.67 | 17.38 | 17.64 | 18.07 | 0 |
+
+What it shows: at every stage the game holds its target exactly, with no presented frame more than 1.5 ms late. The frame
+rate is locked, so these figures show steadiness, not headroom: how much time the GPU has to spare is not measured
+(the bench does not record GPU time).
+
+The host also prints a `[hitch]` line for any frame over 50 ms. Its count starts when the track opens, so it includes the
+loading window that the frame figures leave out. About half the median rows show one such line (52 to 65 ms); no frame of
+the race part was over 34.7 ms at 30 fps or 18.1 ms at 60 fps. Which moment of the load the line comes from is not
+checked.
+
+Not measured: Macs other than the M1 Pro (base M1, M2 and later), full screen, external displays, and a warm shader cache.
+

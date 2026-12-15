@@ -19,7 +19,7 @@ the porting kit (https://github.com/sanyokkua/porting-kit): `docs/games/nfs-unde
 | Pause from the menu | in a driven race only; not before the green light, not in a drag race's last seconds |
 | Installer (kit) | built in this repo; Swift tests 101/101; a clean install from the 0.2.0 DMG is a release check |
 | Own code | renderer, effects, Mac host, kernel, executor, USB written again (clean room); hooks written from facts |
-| Not done | Career not fully played; only a PS4 pad tested; performance table of 0.2.0 to be filled (`docs/PORTING.md` "Performance"); remaining unlicensed upstream (below) |
+| Not done | Career not fully played; only a PS4 pad tested; performance measured on one M1 Pro only (`docs/PORTING.md` "Performance"); remaining unlicensed upstream (below) |
 
 ## Layout
 
