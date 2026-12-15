@@ -35,8 +35,8 @@ before each removal, one scripted route (a Quick Race of 95 s) compared by pixel
 compared word by word (the Xbox step lock: 5365 and 10362 green steps identical, also with host stalls of 150-300 ms), unit
 tests that can fail (CTest 15 to 18 tests, one more for each package), and a name gate against a blocklist kept outside the
 repository (0 hits per package, the one exception noted in "Own Mac host"). The installer's Swift tests: 101 tests in 17 suites
-pass (run 2026-12-15 for this documentation). **Not proven, as a whole:** a person's play with a real pad and the keyboard,
-Career, Macs other than the M1 Pro (see "Performance"), and that the gates
+pass (run 2026-12-15 for this documentation). **Played by the owner on 2026-12-15:** Quick Race in several modes and Career at 30 and 60 fps with a PS4 pad (vibration
+works). **Not proven, as a whole:** keyboard play by a person, Career to the end, Macs other than the M1 Pro (see "Performance"), and that the gates
 (identifier and structure checks) show no copying beyond what the reviews found.
 
 ## GPL and licence blockers

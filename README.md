@@ -27,13 +27,13 @@ overlay, the installer and the style with the other ports in this series
 [NFS Hot Pursuit 2](https://github.com/sanyokkua/nfs-hp2-ps2-port),
 [ProStreet](https://github.com/sanyokkua/speedbreaker-prostreet)).
 
-**Version 0.2.0** (2026-12-15). The menus and Quick Race work on an M1 Pro with a PS4 controller; races run at the Xbox's own
+**Version 0.2.0** (2026-12-15). The menus, Quick Race and Career work on an M1 Pro with a PS4 controller (a person played them, vibration included); races run at the Xbox's own
 30 fps and speed (60 fps is a Tweak that changes the game). Nothing here was measured on another Mac.
 
 | Area | Status |
 |---|---|
 | Boot, menus, movies, Quick Race | work (M1 Pro, macOS 27; a PS4 controller, scripted pads and posted keys) |
-| Career (Go Underground) and its saves | **not fully played** |
+| Career (Go Underground) and its saves | works (played by a person, not to the end) |
 | Speed | the Xbox's: 30 steps a second whatever the Mac does (proven by determinism runs, one drive per mode) |
 | Settings menu | every row proven in the running game, a few only partly: [docs/settings-audit.md](docs/settings-audit.md) |
 | Installer | the porting kit's; built from this version's sources, its tests pass; a clean install from the 0.2.0 DMG is checked before the release |
@@ -175,12 +175,12 @@ To remove the game, use **Remove** in the installer, or delete **NFS Underground
   results does not pause either. A circuit or sprint finish was not tried.
 - **The 60 fps tweak changes the physics** by about 1 to 3 %: cars handle a little differently and lap times can change.
   It is off by default and experimental. The default (30 fps) is the Xbox's own.
-- **Only a PS4 controller was tested** by a person. Other pads (Xbox, MFi) and keyboard play are checked with injected pad
+- **Only a PS4 controller was tested** by a person (buttons, sticks, triggers and vibration work). Other pads (Xbox, MFi) and keyboard play are checked with injected pad
   and key events only: **real-pad and keyboard play are not verified by a person yet.** The controls list is not checked
   against the game's own controller screen.
 - **F11** (full screen on and off) was not tried with a real key press; the same function works from the settings menu's Display mode.
-- **Career is not fully played**, and neither are replays or split screen. The speed lock and the 60 fps tweak were not run
-  in them.
+- **Career was played but not to the end**; replays and split screen were not tried. A person played races (several modes)
+  at 30 and at 60 fps and found the physics unchanged in feel.
 - **Frame times** were measured on one M1 Pro (see "Performance" in [docs/PORTING.md](docs/PORTING.md)). A 60 Hz display, an
   external display and older Macs were not measured. Frames appear about 9 ms later than in 0.1.x (the price of an even pace).
 - **4x scale and 16x filtering are on by default and are not the Xbox's look** (sharper, same scene). Original is 1x. The help
