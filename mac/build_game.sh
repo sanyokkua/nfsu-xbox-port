@@ -10,7 +10,8 @@
 # translate: the lifter turns the program into C files in <work>/gen. A finished run leaves <work>/gen/.done.
 # compile:   clang builds every C file into <work>/obj, then the runtime objects are linked in; the result is <out>.
 #            NFSU1_BUILD_JOBS sets the number of parallel compiles (default: the performance cores).
-# stdout:    "PROGRESS <0-100> <text>" lines for the current phase, "ERROR <plain message>" on failure.
+# stdout:    "PROGRESS <0-100> <text>" lines for the current phase (every 2 s while a tool runs), "LOG <text>" lines (the tools'
+#            own output, compile counts), "ERROR <plain message>" on failure.
 # Exit:      0 done, 1 failed (an ERROR line was printed), 2 wrong usage.
 set -uo pipefail
 
@@ -25,20 +26,93 @@ find_tools() {
   [ -d "$SDK" ] || die "The Command Line Tools have no macOS SDK. Open Terminal, type: xcode-select --install"
 }
 
+# One of the lifter's python tools, as the old driver ran it: clean PATH, the kit's capstone, low priority.
+lift_py() {
+  nice -n 10 env PATH=/usr/bin:/bin PYTHONPATH="$LIFT_KIT/py" PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 \
+      XBOXRECOMP_DIR="$LIFT_WORK/tk" /usr/bin/python3 "$@"
+}
+
+# Runs "$@" in the background with its output appended to $LIFT_LOG, and tells the installer it is alive: every 2 s a
+# PROGRESS line with the share of the phase done (from the tool's own output, see lift_share) mapped to <from>..<to>
+# percent, and the new lines of the tool's output as LOG lines (at most 3 per tick, long ones cut). Returns the exit code.
+phase() {
+  local label="$1" mode="$2" from="$3" to="$4" pid rc shown=0 total share pct
+  shift 4
+  "$@" >>"$LIFT_LOG" 2>&1 &
+  pid=$!
+  say "$from" "$label"
+  while kill -0 "$pid" 2>/dev/null; do
+    sleep 2
+    share="$(lift_share "$mode")"
+    pct=$((from + (to - from) * share / 100))
+    say "$pct" "$(lift_text "$label" "$mode" "$share")"
+    total="$(lift_lines | wc -l | tr -d ' ')"
+    if [ "$total" -gt "$shown" ]; then
+      lift_lines | sed -n "$((shown + 1)),$((shown + 3))p" | grep -v '\.\.\. [0-9]*%$' | cut -c1-160 | sed 's/^/LOG /'
+      shown=$total
+    fi
+  done
+  wait "$pid"; rc=$?
+  [ "$rc" = 0 ] && say "$to" "$label"
+  return "$rc"
+}
+
+# The tool output as lines (disasm updates a percent with a carriage return), without blank lines.
+lift_lines() { tr '\r' '\n' <"$LIFT_LOG" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' -e '/^$/d'; }
+
+# 0-100: how far the running tool is, as far as it says. disasm prints "Phase 3: Linear sweep" ... "Phase 7:";
+# recomp prints "[i/N] Translating" every 500 functions and, once all are translated, writes the files (stays at 99).
+lift_share() {
+  case "$1" in
+    disasm) lift_lines | awk '/^Phase [0-9]+:/ { n = $2 + 0 } END { printf "%d", (n > 0 ? (n - 1) * 100 / 7 : 0) }' ;;
+    recomp) lift_lines | awk '
+              match($0, /\[[0-9]+\/[0-9]+\]/) { split(substr($0, RSTART + 1, RLENGTH - 2), a, "/"); i = a[1]; t = a[2] }
+              /Split Translation Complete/ { done = 1 }
+              END { printf "%d", (t > 0 ? (done ? 100 : (i * 99 / t)) : 0) }' ;;
+    *) printf 0 ;;
+  esac
+}
+
+lift_text() {
+  local label="$1" mode="$2" share="$3" i t
+  if [ "$mode" = recomp ]; then
+    read -r i t < <(lift_lines | awk 'match($0, /\[[0-9]+\/[0-9]+\]/) { split(substr($0, RSTART + 1, RLENGTH - 2), a, "/"); i = a[1]; t = a[2] } END { print i + 0, t + 0 }')
+    [ "${t:-0}" -gt 0 ] && { echo "Translating the game's functions: $i of $t"; return; }
+    echo "Reading the translation plan"
+    return
+  fi
+  echo "$label"
+}
+
 translate() {
   local kit="$1" xbe="$2" work="$3"
   [ -f "$xbe" ] || die "The game's program (default.xbe) is missing."
   mkdir -p "$work"
   work="$(absolute "$work")"; kit="$(absolute "$kit")"; xbe="$(absolute "$xbe")"
   if [ ! -f "$work/gen/.done" ]; then
-    say 5 "Translating the game's program to C"
+    say 1 "Translating the game's program to C"
     rm -rf "$work/gen" "$work/tk"
     mkdir -p "$work/gen" "$work/tk"
     cp -R "$kit/lift/tools" "$kit/lift/templates" "$work/tk/"
-    env PATH=/usr/bin:/bin PYTHONPATH="$kit/py" PYTHONDONTWRITEBYTECODE=1 XBOXRECOMP_DIR="$work/tk" \
-        NFSU1_XBE="$xbe" NFSU1_GEN_DIR="$work/gen" \
-        nice -n 10 bash "$kit/lift/com/tools/regen.sh" >"$work/lift.log" 2>&1 ||
-      die "The game's program could not be translated. Details: $(tail -n 2 "$work/lift.log" | tr '\n' ' ')"
+    LIFT_LOG="$work/lift.log"; : >"$LIFT_LOG"
+    rm -f "$work/gen/recomp_types.h"
+    # The same five tools, in the same order and with the same arguments as the lifter's driver kit/lift/com/tools/regen.sh
+    # (engine/tools/regen.sh in the source tree), run here so that their output can be watched. Only -v is added where it
+    # makes the tool report its progress. Keep this in step with regen.sh.
+    LIFT_KIT="$kit"; LIFT_WORK="$work"
+    local com="$kit/lift/com" analysis="$work/tk/tools/disasm/output/default_analysis.json"
+    mkdir -p "$(dirname "$analysis")"
+    cd "$work/tk" || die "The work folder could not be entered."
+    phase "Reading the game's program" other 1 3 \
+        lift_py -m tools.xbe_parser "$xbe" --json "$analysis" --quiet &&
+    phase "Disassembling the game's program" disasm 3 25 \
+        lift_py -m tools.disasm "$xbe" --seed-functions "$com/config/seed_functions.json" --analysis-json "$analysis" -v &&
+    phase "Identifying the functions" other 25 28 lift_py -m tools.func_id "$xbe" &&
+    phase "Analysing the calling conventions" other 28 30 lift_py -m tools.abi_analysis "$xbe" &&
+    phase "Translating the game's functions" recomp 30 99 \
+        lift_py -m tools.recomp "$xbe" --game-name "NFS Underground" --all --split 250 --gen-dir "$work/gen" \
+          --exclude-manual "$com/src/nfsu1_hooks.c" --mmio-sections DSOUND,XPP -v ||
+      die "The game's program could not be translated. Details: $(lift_lines | tail -n 2 | tr '\n' ' ')"
     touch "$work/gen/.done"
   fi
   say 100 "Translated"
@@ -69,16 +143,26 @@ compile() {
   export -f compile_one
   printf '%s\0' "${sources[@]}" | xargs -0 -n 1 -P "$jobs" bash -c 'compile_one "$1"' _ &
   local pid=$!
+  echo "LOG Compiling $total files with $jobs jobs"
+  local n lastlog=0
   while kill -0 "$pid" 2>/dev/null; do
-    local n; n="$(objects_done)"
+    n="$(objects_done)"
     say $((95 * n / total)) "Compiling the game: $n of $total files"
+    # a LOG line at every 10 % (also printed when a tick skips one)
+    if [ $((10 * n / total)) -gt "$lastlog" ]; then
+      lastlog=$((10 * n / total))
+      echo "LOG Compiled $n of $total files"
+    fi
     sleep 2
   done
   wait "$pid"
+  n="$(objects_done)"
+  echo "LOG Compiled $n of $total files"
   [ "$(objects_done)" -eq "$total" ] ||
     die "The game code could not be compiled. Details: $(grep -m2 error "$work/compile.log" | tr '\n' ' ')"
 
   say 96 "Linking the game"
+  echo "LOG Linking the game"
   local args=() line
   while IFS= read -r line; do
     line="${line//@KIT@/$kit}"
