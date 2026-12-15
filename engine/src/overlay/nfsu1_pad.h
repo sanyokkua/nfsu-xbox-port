@@ -31,4 +31,44 @@ inline void nfsu1_gamepad(const ov::ConsoleValue *v, XBOX_GAMEPAD *g) {
   g->sThumbRY = v[ov::XB_RSTICK_Y].axis;
 }
 
+// The Back + Start chord opens the settings menu, so neither button may reach the game while a chord may still be
+// forming. Back or Start pressed alone reads up for its first `window_ms`; held longer it reads down as usual, and a
+// press let go inside the window reaches the game afterwards as a short press of `tap_reads` reads. Once both are down
+// (the chord) neither reaches the game until it is let go. `blocked`: the menu has the input; anything pending is
+// dropped. Changes only the Back and Start values of v.
+struct Nfsu1ChordGuard {
+  double since[2] = {-1.0, -1.0};   // when the press began (ms); -1: up
+  bool sent[2] = {}, swallowed[2] = {};
+  int tap[2] = {};                  // reads left of a short press being delivered
+};
+
+inline void nfsu1_chord_guard(Nfsu1ChordGuard &g, ov::ConsoleValue *v, double now_ms, double window_ms, int tap_reads,
+                              bool blocked) {
+  static const int ctl[2] = {ov::XB_BACK, ov::XB_START};
+  if (window_ms <= 0) return;
+  bool raw[2] = {v[ctl[0]].down != 0, v[ctl[1]].down != 0};
+  if (blocked) {
+    for (int b = 0; b < 2; b++) { g.since[b] = raw[b] ? now_ms : -1.0; g.sent[b] = false; g.swallowed[b] = raw[b]; g.tap[b] = 0; v[ctl[b]].down = 0; }
+    return;
+  }
+  if (raw[0] && raw[1]) {                                      // the chord: neither reaches the game
+    for (int b = 0; b < 2; b++) { if (g.since[b] < 0) g.since[b] = now_ms; g.swallowed[b] = true; g.tap[b] = 0; }
+  }
+  for (int b = 0; b < 2; b++) {
+    bool out;
+    if (raw[b]) {
+      if (g.since[b] < 0) { g.since[b] = now_ms; g.sent[b] = g.swallowed[b] = false; }
+      out = !g.swallowed[b] && (g.sent[b] || now_ms - g.since[b] >= window_ms);
+      if (out) g.sent[b] = true;
+    } else {
+      if (g.since[b] >= 0 && !g.sent[b] && !g.swallowed[b]) g.tap[b] = tap_reads;   // let go inside the window
+      g.since[b] = -1.0;
+      g.sent[b] = g.swallowed[b] = false;
+      out = g.tap[b] > 0;
+      if (out) g.tap[b]--;
+    }
+    v[ctl[b]].down = out ? 1 : 0;
+  }
+}
+
 #endif

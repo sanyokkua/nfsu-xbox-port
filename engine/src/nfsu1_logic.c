@@ -164,3 +164,41 @@ int nfsu1_lock_flip(Nfsu1Lock *s, long long now, int title_vblanks)
     }
     return title_vblanks;
 }
+
+/* ---- overlay pause -------------------------------------------------------------------------------------------- */
+
+/* Decided once per opening, at the first read after it: only while driving (a running race, not already paused), so
+ * a Start press can never un-pause the title's own pause, skip a results screen or act in a menu. Start is held for
+ * at most NFSU1_PAUSE_PRESS_READS reads and let go as soon as the pause is on; then the pause must show within
+ * NFSU1_PAUSE_CONFIRM_READS reads. Nothing is sent on close: the title's pause menu stays, as on the console. */
+unsigned nfsu1_pause_read(Nfsu1Pause *s, unsigned gen, int open, int driving, int paused, int *event)
+{
+    *event = NFSU1_PEV_NONE;
+    if (s->phase == 0) {
+        if (!open || gen == s->gen_done)
+            return 0;
+        s->gen_done = gen;
+        if (!driving || paused) {
+            *event = NFSU1_PEV_SKIPPED;
+            return 0;
+        }
+        s->phase = 1;
+        s->reads = 0;
+        *event = NFSU1_PEV_PRESSED;
+    }
+    if (s->phase == 1) {
+        if (!paused && s->reads < NFSU1_PAUSE_PRESS_READS) {
+            s->reads++;
+            return 0x10;
+        }
+        s->phase = 2;
+    }
+    if (paused) {
+        s->phase = 0;
+        *event = NFSU1_PEV_CONFIRMED;
+    } else if (++s->reads >= NFSU1_PAUSE_PRESS_READS + NFSU1_PAUSE_CONFIRM_READS) {
+        s->phase = 0;
+        *event = NFSU1_PEV_NOT_CONFIRMED;
+    }
+    return 0;
+}

@@ -1,8 +1,9 @@
 /* Copyright (c) 2026 sanyokkua and contributors. MIT License (see LICENSES/MIT.txt).
  *
  * Helpers that run on host threads and never execute guest code: the save search for NFSU1_AUTOLOAD, the thread
- * for the timer watchdog (the decision is in nfsu1_logic.c), and the optional R3 = next song button. They read and
- * write guest memory directly, in single aligned words or bytes. */
+ * for the timer watchdog (the decision is in nfsu1_logic.c), the optional R3 = next song button, and the settings
+ * menu's pause (overlay_host_pause; the decision is in nfsu1_logic.c). They read and write guest memory directly, in
+ * single aligned words or bytes. */
 #include "nfsu1_game.h"
 
 #include <pthread.h>
@@ -106,6 +107,69 @@ static void pad_report(int dev, uint8_t *digital)
     if (down && !s_r3_down)
         next_song();
     s_r3_down = down;
+}
+
+/* ---- the settings menu pauses a race ------------------------------------------------------------------------- */
+
+/* The race clock: [[0x273868]+0x14], 0 until the green light; it stops while the title's pause menu is up and after
+ * the finish (docs/PORTING.md "Pause"). It is read at every title pad read, once per game step. */
+#define FLOW_STATE       0x00283434u
+#define RACE_CLOCK_OWNER 0x00273868u
+
+static unsigned s_pause_gen;          /* menu openings (render thread writes, game thread reads) */
+static int s_pause_open;
+
+/* The kit overlay, render thread: 1 when the menu opens, 0 when it closes. Only records the request; the press is
+ * made on the game thread at the title's next pad read. Defining it also tells the overlay the game can pause (About). */
+void overlay_host_pause(int paused)
+{
+    if (paused)
+        __atomic_add_fetch(&s_pause_gen, 1, __ATOMIC_RELEASE);
+    __atomic_store_n(&s_pause_open, paused != 0, __ATOMIC_RELEASE);
+}
+
+/* Game thread, after the title's XInputGetState (sub_001ED1F7) filled the XINPUT_STATE at `state` (+0 packet number,
+ * +4 buttons). The title reads each connected port once per game step, port 0 first; only that first read of a step
+ * counts. With the menu never opened this only reads guest memory. */
+void nfsu1_pause_pad_state(uint32_t state)
+{
+    static Nfsu1Pause s;
+    static unsigned long long last_step = ~0ull;
+    static uint32_t last_rc;
+    static int have_rc;
+    unsigned long long step = nfsu1_steplock_steps();
+    uint32_t flow, owner, rc;
+    int in_race, driving, stopped, event;
+    unsigned add;
+
+    if (step == last_step)
+        return;
+    last_step = step;
+    flow = G32(FLOW_STATE);
+    owner = flow == 6 ? G32(RACE_CLOCK_OWNER) : 0;
+    rc = (owner >= 0x10000u && owner < 0x04000000u) || (owner >= 0x80000000u && owner < 0x84000000u) ? G32(owner + 0x14) : 0;
+    in_race = flow == 6 && owner != 0;
+    driving = in_race && have_rc && rc != 0 && rc != last_rc;
+    stopped = in_race && have_rc && rc != 0 && rc == last_rc;
+    add = nfsu1_pause_read(&s, __atomic_load_n(&s_pause_gen, __ATOMIC_ACQUIRE),
+                           __atomic_load_n(&s_pause_open, __ATOMIC_ACQUIRE), driving, stopped, &event);
+    last_rc = rc;
+    have_rc = in_race;
+    if (add && state) {
+        G16(state + 4) |= (uint16_t)add;
+        G32(state) ^= 0x80000000u;     /* a packet number the title has not seen, so it never skips this read */
+    }
+    if (event == NFSU1_PEV_PRESSED)
+        fprintf(stderr, "[pause] menu opened while driving (race clock %u, race step %ld): Start sent\n", rc,
+                nfsu1_steplock_race_step());
+    else if (event == NFSU1_PEV_SKIPPED)
+        fprintf(stderr, "[pause] menu opened, no Start: not driving (flow %u, race clock %u%s)\n", flow, rc,
+                stopped ? ", stopped: paused or finished" : in_race && rc == 0 ? ", not started" : "");
+    else if (event == NFSU1_PEV_CONFIRMED)
+        fprintf(stderr, "[pause] the game is paused (race clock stopped at %u, race step %ld)\n", rc,
+                nfsu1_steplock_race_step());
+    else if (event == NFSU1_PEV_NOT_CONFIRMED)
+        fprintf(stderr, "[pause] not confirmed: the race clock kept running (%u); not retried\n", rc);
 }
 
 void nfsu1_host_init(void)

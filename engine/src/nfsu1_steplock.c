@@ -346,6 +346,16 @@ void nfsu1_steplock_probe(int kind, uint32_t ret, uint32_t ret2)
     pthread_mutex_unlock(&mu);
 }
 
+long nfsu1_steplock_race_step(void)
+{
+    return s_race_step;
+}
+
+unsigned long long nfsu1_steplock_steps(void)
+{
+    return s_steps;
+}
+
 static void stall(void)
 {
     static long at = -2, ms;
@@ -383,6 +393,7 @@ void nfsu1_steplock_after_step(void)
     if (s_race_step >= 0) {
         memdump();
         stall();
+        nfsu1_overlay_test_step(s_race_step);
     }
     if (!s_log)
         return;

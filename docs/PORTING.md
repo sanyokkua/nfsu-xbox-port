@@ -776,3 +776,74 @@ the game's hooks (this game hooks both); `RECOMP_TRACE_FLIP` traces only compare
 Deliberate small differences from the description: a NaN or infinite position makes a batch not eligible for culling
 (keeps it, safer than dropping the value); RCC denominators above 1e18 in the slice are not culled; the trap and flip hook
 flags are kept apart; `d3d8_GetDevice` (declared nowhere) and the unused resolve/hook entry points were not brought back.
+
+## Pause: the settings menu pauses a race (2026-12-15)
+
+**What.** Opening the settings menu (F1, Cmd+, or Back + Start) while driving in a race makes the game show its own pause
+menu, so the race timer stops. On close nothing is sent: the game's pause menu stays and the player drives on with Start,
+as on the console. Outside a running race (the game's menus, before the green light, its own pause, after the finish) no
+press is sent and the game keeps running behind the menu.
+
+**Method** (`engine/src/nfsu1_host.c` `overlay_host_pause` and `nfsu1_pause_pad_state`, decision `nfsu1_pause_read` in
+`nfsu1_logic.c`, hook in `nfsu1_hooks.c` `sub_001ED1F7`):
+- The overlay calls `overlay_host_pause(1)` on its render thread; it only counts the opening (atomic).
+- On the game thread, after the title's own `XInputGetState` (`sub_001ED1F7`, once per game step; only the first
+  successful read of a step counts), the first read after an opening decides once: **driving** = flow `[0x283434]` is 6
+  and the race clock `[[0x273868]+0x14]` is non-zero and changed since the previous step's read. Only then is Start
+  (`0x10`) ORed into the returned `XINPUT_STATE` buttons (+4) with an unseen packet number (+0 xor `0x80000000`), for at
+  most 3 reads, let go as soon as the clock stops. The clock must stop within 30 more reads (`[pause] the game is
+  paused`), else `[pause] not confirmed` and no retry.
+- The press goes in after the menu's input block (the block is applied to the host pad, upstream of the title's read), so
+  it reaches the game while the menu holds the input.
+- Not already paused: a stopped clock is not "driving", so a Start can never un-pause the game's own pause or act on the
+  finish. Before the green light the clock is 0; a button there skips the race intro (seen in a run where the route's
+  presses reached the countdown: green light at race step 194 instead of 391), so no press is sent.
+- The chord: Back or Start alone reaches the game 120 ms late (at once, as a 2-read press, when let go sooner); once both are
+  down neither reaches the game until let go (`nfsu1_chord_guard`, `engine/src/overlay/nfsu1_pad.h`, port 0). Before, the
+  first button of a Back + Start chord reached the game. The kit core does not have this guard (design B.8); it is in the
+  port's pad glue.
+
+**Game facts** (found with the step-lock tools: `NFSU1_SEED`, `NFSU1_PAD_STEPS` with `start`, `NFSU1_STEP_LOG`):
+- `[[0x273868]+0x14]`, the race clock (0 until the green light), advances 120 or 160 every step while driving and stops
+  while the game's pause menu is up; the game clock `[0x2CA448]` and the 60 Hz counter `[0x253144]` keep running in the
+  pause. The random state `[0x2503E8]` does not change while paused.
+- Start pressed for 3 steps while driving: the clock stops 3-4 steps after the press; Start in the pause menu: it runs
+  again 9 steps later (the menu's closing animation).
+
+**Evidence** (2026-12-15, M1 Pro, shared machine; Quick Race Olympic Square; `NFSU1_SEED=1234ABCD`; a step-indexed pad
+script; the menu opened and closed by race step with the proof tool `NFSU1_PAUSE_TEST="<race step>:open|close|shot"`
+(F1 through the overlay's own key path), the front end by `NFSU1_OVERLAY_SCRIPT`; green light at race step 391; every
+opening 300 steps = 10 s; shots 10 steps before, 150 in, 20 after the close, and 130 after):
+
+| Case (race step of the opening) | Runs | Start sent | Race clock | After the close |
+|---|---|---|---|---|
+| Front end (wall 24-34 s, flow 3) | 9 | no | - | route went on |
+| Before the green light (r200, the intro) | 3 | no | ran on from 0 (race started behind the menu) | - |
+| Straight driving (r491) | 3 | yes | stopped at r495 (3-4 steps, 81-102 ms after the opening step), held at 14080 for the whole 10 s | game's pause menu stayed; runs again only after the scripted Start (r840) |
+| Mid-drift (r556, steering at 18 m/s) | 3 | yes | stopped at r560, held at 22920 | same, runs again r905 |
+| Crash (r570, the step the car hits: 19.6 -> 11.8 m/s) | 3 | yes | stopped at r574, held at 24800 | same, runs again r919 |
+| The game's own pause already open (Start at g600, menu at r1050) | 3 | no (`stopped: paused`) | held at 35120 | still paused; runs again only after the scripted Start (r1399) |
+| Drag, the last 2 s: the engine blows (throttle and nitrous held, no shifts, speed 0 from r680), the clock runs on until r754, then the results; menu at r694 | 3 | yes | ran on to 49240 and stopped at r754 (the race end); `[pause] not confirmed` | the results; every step r391-r1029 identical to the runs without the Start (race clock, all 8 cars, random state) |
+| Drag results (menu at r800, 46 steps after the end) | 3 | no (`stopped: paused or finished`) | stays 49240 | the results, unchanged |
+
+All three runs of each case gave the same steps and clock values. Nothing leaked on close: in every paused case the clock
+stayed stopped until the scripted Start 40 steps after the close (no press from the menu, no Start from the chord).
+
+The drag route: Quick Race, Drag, the first unlocked track (`NFSU1_OVERLAY_SCRIPT` presses), pad `rt` (throttle) and `b`
+(nitrous) held. The car blows its engine (the game shows "Blown Engine"): in the last 2 s of that race the clock still
+runs, so the Start is sent, but the game does not open its pause menu there; the press had no effect at all (step logs
+compared with the menu-never-opened run). So the menu does not pause in that short window; the game runs on behind it,
+as before the green light.
+
+**No change without the menu** (the gameplay rule): the same full route with the menu never opened, the build of this
+change against the build before it (`NFSU1_SEED=1234ABCD`, 240 s, 5758 race steps): the step logs are identical in every
+field before `|` (race clock, positions, velocities, angles, all cars, random state), with the step index, the frame
+time `in=` and the clocks taken relative to the race start. No `[pause]` line in that run.
+
+**Not proven:**
+- The last 2 s of a race that ends at the finish line (a scripted circuit or sprint finish was not reached); only the drag
+  race's blown-engine end was run. If the game ignores Start there too, the result is the same as above (no pause, no
+  effect); if it took the Start after the finish the clock is already stopped then, so no press is sent.
+- No manual play with a real pad; the chord guard is proven by unit tests (`engine/tests/nfsu1_pad_test.cpp`), not live.
+- Port 0 only: the press goes into the first pad read of each step, which is port 0's in every log here.
+

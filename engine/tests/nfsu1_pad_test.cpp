@@ -30,6 +30,7 @@ void xa2_set_master_volume(float) {}
 volatile int nv2a_mtl_fps_overlay;
 int nfsu1_kit_pad_read(unsigned port, XBOX_GAMEPAD *pad);
 void nfsu1_pad_setup(void);
+void nfsu1_pad_set_chord_window(double ms);
 }
 
 // ---- what SDL gave the old code: the buttons by SDL's names, and the axes ----
@@ -96,6 +97,7 @@ static void fresh(int keys_mode) {
   core_init(0);
   nfsu1_pad_setup();
   overlay_set_keys_mode(keys_mode);
+  nfsu1_pad_set_chord_window(0);       // the equivalence tests compare with the old code, which had no chord guard
 }
 
 // a read as the game does it, through the bridge
@@ -311,6 +313,77 @@ static void test_latch_equivalence() {
   }
 }
 
+// The Back + Start chord guard (nfsu1_pad.h), on a fake clock: reads every 33 ms, a window of 120 ms, taps of 2 reads.
+struct GuardRun {
+  Nfsu1ChordGuard g;
+  double t = 0;
+  // one read with Back and Start as given; returns the bits the game sees (1 Back, 2 Start)
+  int read(bool back, bool start, bool blocked = false) {
+    ConsoleValue v[XB_COUNT] = {};
+    v[XB_BACK].down = back; v[XB_START].down = start;
+    v[XB_A].down = 1;                                     // anything else passes through
+    nfsu1_chord_guard(g, v, t, 120.0, 2, blocked);
+    CHECK(v[XB_A].down == 1);
+    t += 33.0;
+    return (v[XB_BACK].down ? 1 : 0) | (v[XB_START].down ? 2 : 0);
+  }
+};
+
+static void test_chord_guard() {
+  {  // Start held alone: up for the window, then down while held
+    GuardRun r;
+    int seen[8];
+    for (int i = 0; i < 8; i++) seen[i] = r.read(false, true);
+    CHECK(seen[0] == 0 && seen[1] == 0 && seen[2] == 0 && seen[3] == 0);   // 0, 33, 66, 99 ms
+    CHECK(seen[4] == 2 && seen[7] == 2);                                    // 132 ms on
+    CHECK(r.read(false, false) == 0);                                       // let go: nothing more
+  }
+  {  // a Start tap of 60 ms reaches the game once, for 2 reads, after it was let go
+    GuardRun r;
+    CHECK(r.read(false, true) == 0);
+    CHECK(r.read(false, true) == 0);
+    CHECK(r.read(false, false) == 2);
+    CHECK(r.read(false, false) == 2);
+    CHECK(r.read(false, false) == 0);
+  }
+  {  // Back, then Start 33 ms later: the chord; the game never sees either, also when let go one by one
+    GuardRun r;
+    CHECK(r.read(true, false) == 0);
+    for (int i = 0; i < 10; i++) CHECK(r.read(true, true) == 0);
+    CHECK(r.read(true, false) == 0);
+    CHECK(r.read(false, false) == 0);
+    CHECK(r.read(false, false) == 0);
+  }
+  {  // both in the same read, Start let go first, Back held on: Back stays swallowed until let go
+    GuardRun r;
+    CHECK(r.read(true, true) == 0);
+    for (int i = 0; i < 10; i++) CHECK(r.read(true, false) == 0);
+    CHECK(r.read(false, false) == 0);
+    for (int i = 0; i < 4; i++) r.read(true, false);
+    CHECK(r.read(true, false) == 1);                    // a new Back press afterwards works again
+  }
+  {  // the menu takes the input while Start is pending: nothing arrives later
+    GuardRun r;
+    CHECK(r.read(false, true) == 0);
+    CHECK(r.read(false, false, true) == 0);
+    CHECK(r.read(false, false) == 0);
+    CHECK(r.read(false, false) == 0);
+  }
+  {  // a button still held when the menu gives the input back does not reach the game
+    GuardRun r;
+    CHECK(r.read(false, true, true) == 0);
+    for (int i = 0; i < 10; i++) CHECK(r.read(false, true) == 0);
+    CHECK(r.read(false, false) == 0);
+  }
+  {  // window 0: off, values pass through
+    Nfsu1ChordGuard g;
+    ConsoleValue v[XB_COUNT] = {};
+    v[XB_BACK].down = v[XB_START].down = 1;
+    nfsu1_chord_guard(g, v, 0, 0, 2, false);
+    CHECK(v[XB_BACK].down && v[XB_START].down);
+  }
+}
+
 int main() {
   char tmpl[] = "/tmp/nfsu1_pad_test_XXXXXX";
   if (!mkdtemp(tmpl)) return 2;
@@ -321,6 +394,7 @@ int main() {
   test_sticks_and_triggers_exhaustive();
   test_old_keyboard();
   test_latch_equivalence();
+  test_chord_guard();
   std::string c = std::string("rm -rf '") + tmpl + "'";
   if (system(c.c_str())) {}
   return TEST_RESULT();

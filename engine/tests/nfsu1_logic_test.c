@@ -197,12 +197,48 @@ static void test_step_lock(void)
     CHECK(nfsu1_lock_flip(&s, 50, 1) == 1 && s.due == 51);
 }
 
+static void test_pause(void)
+{
+    Nfsu1Pause s = { 0, 0, 0 };
+    int ev, i;
+    unsigned b;
+
+    /* nothing open: nothing pressed */
+    CHECK(nfsu1_pause_read(&s, 0, 0, 1, 0, &ev) == 0 && ev == NFSU1_PEV_NONE);
+    /* opened while driving: Start at once, until the title pauses, then confirmed */
+    CHECK(nfsu1_pause_read(&s, 1, 1, 1, 0, &ev) == 0x10 && ev == NFSU1_PEV_PRESSED);
+    CHECK(nfsu1_pause_read(&s, 1, 1, 1, 0, &ev) == 0x10 && ev == NFSU1_PEV_NONE);
+    CHECK(nfsu1_pause_read(&s, 1, 1, 0, 1, &ev) == 0 && ev == NFSU1_PEV_CONFIRMED);
+    /* still open, already decided: nothing more */
+    for (i = 0; i < 50; i++)
+        CHECK(nfsu1_pause_read(&s, 1, 1, 0, 1, &ev) == 0 && ev == NFSU1_PEV_NONE);
+    /* closed and opened again while the title's own pause is on: no press (never un-pause) */
+    CHECK(nfsu1_pause_read(&s, 1, 0, 0, 1, &ev) == 0);
+    CHECK(nfsu1_pause_read(&s, 2, 1, 0, 1, &ev) == 0 && ev == NFSU1_PEV_SKIPPED);
+    /* opened outside a running race (front end, countdown, results): no press */
+    CHECK(nfsu1_pause_read(&s, 3, 1, 0, 0, &ev) == 0 && ev == NFSU1_PEV_SKIPPED);
+    /* Start held at most 3 reads; no pause within 30 more: not confirmed, no retry */
+    CHECK(nfsu1_pause_read(&s, 4, 1, 1, 0, &ev) == 0x10 && ev == NFSU1_PEV_PRESSED);
+    CHECK(nfsu1_pause_read(&s, 4, 1, 1, 0, &ev) == 0x10);
+    CHECK(nfsu1_pause_read(&s, 4, 1, 1, 0, &ev) == 0x10);
+    for (i = 0, b = 0; i < 29; i++) {
+        b |= nfsu1_pause_read(&s, 4, 1, 1, 0, &ev);
+        CHECK(ev == NFSU1_PEV_NONE);
+    }
+    CHECK(b == 0);
+    CHECK(nfsu1_pause_read(&s, 4, 1, 1, 0, &ev) == 0 && ev == NFSU1_PEV_NOT_CONFIRMED);
+    CHECK(nfsu1_pause_read(&s, 4, 1, 1, 0, &ev) == 0 && ev == NFSU1_PEV_NONE);
+    /* closed before the game thread read: the open is never acted on */
+    CHECK(nfsu1_pause_read(&s, 5, 0, 1, 0, &ev) == 0 && ev == NFSU1_PEV_NONE);
+}
+
 int main(void)
 {
     test_saves();
     test_watchdog();
     test_hud();
     test_step_lock();
+    test_pause();
     puts(s_failed ? "nfsu1_logic_test: FAILED" : "nfsu1_logic_test: ok");
     return s_failed;
 }
