@@ -6,6 +6,11 @@ The port moves to the porting kit's installer and settings menu, runs races at t
 that came from other ports is now written again as this project's own. Installed an earlier version? Open the new installer
 and choose **Rebuild**: it does not ask for the disc again, and your saves and settings stay (see "Installer").
 
+### Documentation
+
+- A new README: the game, the port, screenshots of races, drift, drag, the installer and the settings menu, what you need
+  (Mac, macOS, Command Line Tools, disk, memory), measured performance, and how the port works.
+
 ### Installer
 
 - New installer app (the porting kit's, the same in every port of this series): drop the disc image or the game's folder on
