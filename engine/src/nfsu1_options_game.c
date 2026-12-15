@@ -89,7 +89,7 @@ static void log_state(void)
 
 static void save_file(void)
 {
-    FILE *f = fopen(OPTIONS_FILE, "w");
+    FILE *f = fopen(OPTIONS_FILE ".tmp", "w");   // written whole, then renamed: a crash never leaves half a file
     if (!f) {
         fprintf(stderr, "[options] cannot write " OPTIONS_FILE "\n");
         return;
@@ -98,7 +98,10 @@ static void save_file(void)
     if (s_scale_saved)
         fprintf(f, "scale=%d\n", value_of(ROW_SCALE));
     fprintf(f, "fxaa=%d\naniso=%d\nsquare=%d\n", s_choice[ROW_AA], value_of(ROW_ANISO), s_choice[ROW_SQUARE]);
-    fclose(f);
+    if (fclose(f) != 0 || rename(OPTIONS_FILE ".tmp", OPTIONS_FILE) != 0) {
+        fprintf(stderr, "[options] cannot write " OPTIONS_FILE "\n");
+        remove(OPTIONS_FILE ".tmp");
+    }
 }
 
 static int choice_for_value(int row, int value)
