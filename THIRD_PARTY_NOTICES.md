@@ -1,7 +1,9 @@
 # Third-party notices
 
-NFS Underground for Mac (GPL-3.0-or-later, `LICENSE`) is built on the work below. The installer ships each one's license text in
-`Contents/Resources/kit/licenses/`.
+NFS Underground for Mac (GPL-3.0-or-later, `LICENSE`) is built on the work below. The installer ships the license text of each project that has a license
+file in `Contents/Resources/kit/licenses/`. nfsu1-sw and nfsu2-ios have none upstream, so there is nothing to ship
+for them (see the table). Nothing of reUndr-ps5 is copied: only the public section digests were used, so there is
+no text to ship for it either.
 
 | Project | What it gives | Where | License |
 |---|---|---|---|
