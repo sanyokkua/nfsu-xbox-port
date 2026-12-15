@@ -518,3 +518,60 @@ Not proven: the FPS counter toggle on screen (no key press in the scripted run),
 the real game (only the unit test and a quit with no open writer), instancing's picture against non-instanced in a moving frame
 (frames move between runs), the 16:10 crop and the counter on the drawable, the polygon offset (not on the route), and any
 timing claim. Intermediate commits of this rewrite do not build on their own (the renderer commit completes them).
+
+## Own pushbuffer executor (2026-12-15)
+
+### What was removed
+
+The pushbuffer executor is sp00nz's xboxrecomp code (MIT): `nv2a_pb_exec.c`, `nv2a_pb_scan.c`, `nv2a_backend.h`. Other ports
+had added to it (raw batches for the Metal renderer, the vertex-program interpreter, culling, the driver side of flips and
+software methods, near-plane clipping, statistics), and `src/d3d/d3d8_null.c` came with them. Those hunks were removed
+(`45bd945`) and written again by a writer who never saw them: only the behaviour description (37 points), sp00nz's own
+code, the worktree at that commit and NV2A hardware documentation.
+
+### How it was rewritten
+
+| File | What (ours, MIT) |
+|---|---|
+| `kernel/nv2a_backend.h` | `Nv2aRawBatch` (field order and meaning kept, the renderer is unchanged), `draw_raw`, `NV2A_BACKEND_RAW_DIRECT`, surface clip origin, `nv2a_pb_reg_dirty()` |
+| `kernel/nv2a_vsh.c/.h` (new) | vertex-program decode and CPU interpreter (MAC and ILU units, `a0`, constant writes, the fixed precision rules); the position slice of a program for culling (backward liveness, forward typing of `oPos.x/y/w`, the XDK fast form) and its evaluator; the program hash |
+| `kernel/nv2a_vtx.c/.h` (new) | attribute formats (D3DCOLOR, S1, F, UB, S32K, CMP), `SET_VERTEX_DATA*` current values, the position box, fixed-function screen position, the off-screen test with a 2-pixel margin, near-plane clipping |
+| `kernel/nv2a_pb_exec.c` | register shadow and dirty blocks, vertex epoch, transform-program and constant upload with generations, raw batches (attributes as stored), the software-method trap (hooked and unhooked), flip retire and stall, the pattern-colour fence, bulk method runs, culling with its check mode and statistics, the CPU back-end path |
+| `kernel/nv2a_pb_scan.c` | `DMA_GET` follows the walk; bulk runs handed to the executor |
+| `d3d/d3d8_null.c` | the D3D8 entry points return no device (the game draws through the pushbuffer) |
+
+sp00nz code taken: none beyond what these files already held. sp00nz's `nv2a_vsh_interp.c` was read but not used: the
+culling check needs our slice and the precision rules of the description, so the interpreter was written for them.
+
+Test: `nv2a_exec` (CTest, 96 checks): decode fields, every MAC and ILU opcode with the edge values (RCP 0, RCC clamp, LOG 0,
+LIT, ARL rounding), paired MAC+ILU writes, constant writes, the XDK slice (fast form equals the general evaluator bit for
+bit on 300 random cameras; every random vertex inside a box lands inside the corner bound), programs that must not be culled
+(constant writes, no FINAL, quadratic `oPos`, skinning input, input-indexed `a0`), attribute formats, `SET_VERTEX_DATA*`,
+the position box (NaN, infinity, w != 1 not eligible), the margin, the fixed-function bound (2,000 random matrices: a culled
+box never holds a visible point), near-plane clipping.
+
+### Evidence (2026-12-15, shared machine: no timing claims)
+
+Route `scratch/nfsu-migrate/bin/route.sh` (95 s), baselines `b2_r1`/`b2_r2`, baseline binary `base85` run the same way.
+Dumps compared on pixels (`cmp -i 54`): the renderer's BMP writer now fills `biSizeImage`, the `b2_*` dumps have 0 there;
+the baseline binary differs in the same two bytes.
+
+| Check | Result |
+|---|---|
+| Build, CTest | `tools/build_release.sh` clean; CTest 16/16 (new `nv2a_exec`) |
+| Smoke | `tools/smoke.sh` OK (75 s, last frame mean 16) |
+| Gate | `clean-room-gate.sh` on `src/d3d`: 0 hits. On the package's files (`nv2a_pb_exec.c`, `nv2a_pb_scan.c`, `nv2a_backend.h`, `nv2a_vsh.*`, `nv2a_vtx.*`, the test): 0 hits. The whole `src/kernel` still has hits, all in files outside this package (`kernel_bridge.c`, `xbox_memory_layout.c`, `guest_vmem.c`, `kernel_*.c`, `xbox_devbus.c`) |
+| f01200 | pixel-identical to `b2_r1` and `b2_r2` in all 6 runs of the new code (default, check mode, `RECOMP_CULL=0`) and in the baseline binary's run |
+| f00900 | pixel-identical to both baselines in the first run (also its `_fxaa`); the intro movie at another frame in the other runs, as in the baseline binary's own run (15.6 dB from `b2_r1`): boot timing |
+| f02100, f02400 | not identical in any run, the baseline binary's included (18.5 / 15.9 dB from `b2_r1`, one menu step off). The new binary's first run shows the same screen as `b2_r1` (39.2 dB, animated detail) |
+| Race frames, `RECOMP_CULL=0` | same scene, all geometry, the car stopped at another place (race clock 13.47 / 10.65 / 10.44 s at f03600 in default, `CULL=0` and baseline runs); the real-time pad script meets another frame timing, so no bit comparison is possible |
+| `RECOMP_SURF_LOG=1` | 13 surfaces, list identical to the baseline binary's |
+| `RECOMP_DRAW_STATS=1`, in race | new: 2461-2593 draws -> 1319-1434 calls, 1130-1167 instances appended per frame; baseline binary: 2447-2531 -> 1293-1384, 1144-1153. Executor: about 4-8 batches per frame off screen and skipped, 8 not tested (program), 85-94 behind the eye, tested = draws - 8; baseline binary 6, 8, 88, the same tested count |
+| `RECOMP_CULL_CHECK=1` | 0 mismatches over three whole routes |
+| Cull statistics | `program lookups 167,754` / `168,156`, `analysed 5` (totals over the route) against the baseline binary's 167,510 and 5 |
+
+Not proven: the CPU back-end path (not on the Mac picture path, never run here); the software-method and flip paths without
+the game's hooks (this game hooks both); `RECOMP_TRACE_FLIP` traces only compared by reading; any timing claim.
+Deliberate small differences from the description: a NaN or infinite position makes a batch not eligible for culling
+(keeps it, safer than dropping the value); RCC denominators above 1e18 in the slice are not culled; the trap and flip hook
+flags are kept apart; `d3d8_GetDevice` (declared nowhere) and the unused resolve/hook entry points were not brought back.
