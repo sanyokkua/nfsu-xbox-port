@@ -69,7 +69,7 @@ You need:
    are missing, it tells you to run `xcode-select --install` and press Try again.
 6. **NFS Underground** opens when it is ready. You can delete the disc image and the installer afterwards. Opening the
    installer again offers Play, Rebuild (after an update; it does not ask for the disc again and keeps your saves and
-   settings) or Remove (it keeps your saves unless you tick the box).
+   settings) or Remove (it keeps your saves and settings unless you tick the box; the shader cache always goes).
 
 The app's icon is made from the game's own title image on your disc.
 

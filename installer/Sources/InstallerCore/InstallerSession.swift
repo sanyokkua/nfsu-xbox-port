@@ -261,13 +261,19 @@ public final class InstallerSession {
     /// Removes everything in the manifest. Saves go only when asked. install.json goes last.
     /// Returns what was left (for example a saves folder that is not empty).
     public func remove(_ m: Manifest, deleteSaves: Bool) -> [String] {
-        let legacy = !FileManager.default.fileExists(atPath: manifestURL.path)
-        // a game of the old installer: its app and data, and the saves only when asked; logs and the rest stay
-        let list = legacy ? m.created + (deleteSaves ? [m.targets.saves] : []) : m.created
+        // The game writes its saves after the install, so they are never in the record: with the tick the saves
+        // folder is added here (legacy or not). Logs and other files of the player stay.
+        let list = m.created + (deleteSaves ? [m.targets.saves] : [])
         let r = Rollback.perform(created: list, targets: m.targets, work: m.targets.work,
                                  saves: deleteSaves ? .delete : .keep, keep: config.keepPaths(data: m.targets.data))
-        try? FileManager.default.removeItem(at: pathsIniURL)
-        try? FileManager.default.removeItem(at: manifestURL)
+        // The game's own folders in the player folder (docs/project-structure.md): the shader cache always goes,
+        // settings (player/) only with the tick. Fixed names, never a target the player chose.
+        let fm = FileManager.default
+        for name in ["cache"] + (deleteSaves ? ["player"] : []) {
+            try? fm.removeItem(at: playerFolder.appendingPathComponent(name))
+        }
+        try? fm.removeItem(at: pathsIniURL)
+        try? fm.removeItem(at: manifestURL)
         return r.kept + r.refused
     }
 

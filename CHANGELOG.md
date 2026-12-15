@@ -13,7 +13,7 @@ and choose **Rebuild**: it does not ask for the disc again, and your saves and s
   change where the app, the game's files, the saves and the logs go, and it shows each step. You can stop at any moment;
   it then removes what it wrote. Opening it again offers Rebuild, Remove or information about the installed game.
 - The installer keeps a list of what it made (`install.json`) and where things are (`paths.ini`) in the game's folder, so
-  Remove takes away exactly that and keeps your saves unless you tick the box.
+  Remove takes away exactly that and the shader cache, and keeps your saves and settings unless you tick the box.
 - Saves: the game's saves are now in `saves/xboxrecomp/UDATA` (and `TDATA`) next to the other save data. An update copies
   your old ones there (copies, never moves, never over a save that is already there).
 - Settings from earlier versions are carried over; the old frame-rate line is dropped (see "Game clock").
