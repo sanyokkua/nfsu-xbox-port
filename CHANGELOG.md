@@ -1,55 +1,88 @@
 # Changelog
 
-## Unreleased
+## 0.2.0 (2026-12-15)
 
-- Settings: Master Volume now starts at 100 %, the game's own level (it was 50 %); a value you saved stays. Display mode:
-  going back to a window from full screen gives the window its normal size again (it stayed nearly as big as the
-  screen). Help texts corrected for Square Pixels (the scene does not change, only the sharpness), Gamma (Warm is also
-  darker) and Show FPS. Every row is proven or marked in `docs/settings-audit.md`.
-- Smooth picture: every frame now stays on screen for the same time, 4 refreshes of a 120 Hz display at 30 fps and 2
-  at 60 fps. Before, 1 frame in 5 at 30 fps was shown a refresh early or late (a light judder). Frames appear about
-  9 ms later than before.
-- Settings menu: opening it while driving in a race pauses the game. The menu sends the game one Start press, so the game
-  shows its own pause menu and the race timer stops; that pause menu stays when the settings menu closes (Start drives on).
-  No press is sent when the race clock is not running (before the green light, the game's own pause, the results) or
-  outside a race, so it can never un-pause the game or skip a screen.
-- Controls: the Back + Start chord that opens the settings menu no longer reaches the game (before, the first of the two
-  buttons could reach it). Back or Start alone now reaches the game 0.12 s late, or at
-  once when let go sooner.
-- Game speed: races now run exactly like the Xbox, at any Mac speed. Every game step gets the Xbox's frame time (two
-  NTSC vblanks, 1001/30000 s) and the picture changes every two display refreshes, so the step sequence, the game's
-  speed against the clock and the race timer match a console that never misses a frame. Before, each step took the
-  Mac's measured frame time, so the physics changed with the frame rate and with every hitch. A late frame is caught up
-  with whole steps; a stall of more than four steps pauses the game instead of speeding up afterwards. With a fixed
-  seed, two races are bit-identical in every car, also with the Mac stalling (`docs/PORTING.md`, "Game clock").
-- Game speed: the game's clock reads during a race follow the steps too, so wall time cannot change a race through
-  effect seeds or timers.
-- Settings: the Frame Rate row is gone (races always run at the Xbox's 30 fps). New Tweak **60 fps** (off): races at 60 fps
-  with a constant shorter step (61/3600 s); this changes the game (cars handle about 1-3 % differently), experimental.
-  An old `fps=60` / `NFSU2_FPS_CAP=60` line in `settings.ini` is dropped on update: the old 60 was not the original game.
+The port moves to the porting kit's installer and settings menu, runs races at the Xbox's own speed, and most of the code
+that came from other ports is now written again as this project's own. Installed an earlier version? Open the new installer
+and choose **Rebuild**: it does not ask for the disc again, and your saves and settings stay (see "Installer").
 
-- Mac host: the app's main loop, window, quit and performance report are now this project's own code. Quitting saves the
-  settings, stops the sound, waits for a save in progress and for the GPU, as before. With `RECOMP_FPS_LOG=1` a new
-  `[perf] frames:` line gives frame-time percentiles and stutters every 10 s; `RECOMP_FRAME_CSV=<path>` writes every frame's time.
-- Going back from full screen to a window no longer leaves the window floating above other apps.
-- Graphics: the Metal renderer, its shader translator and the picture effects are now this project's own code, written from
-  behaviour descriptions. The picture should look the same.
-- Graphics: on the first start (no shader cache yet) draws now wait for their new shaders instead of being left out, within a
-  budget of 200 ms per frame, so nothing goes missing while shaders are built. `RECOMP_MTL_COMPILE_WAIT=<ms>` changes the
-  budget; `0` brings back skipping.
-- Graphics: when the per-frame staging memory and its spare buffers are full, the renderer now waits for the GPU and continues
-  instead of leaving work out (a short hitch instead of a missing picture).
-- Graphics: repeated draws that differ only in their constants are batched again (instancing, `RECOMP_VK_INSTANCE=0` turns it off).
-- Graphics: the pushbuffer executor's parts that came from other ports (raw batches for the renderer, the vertex-program
-  interpreter, off-screen culling, flips and software methods) are now this project's own code. The picture should look the
-  same. `RECOMP_CULL=0` turns culling off, `RECOMP_CULL_CHECK=1` checks every culled batch.
-- Quitting waits until the game has finished writing its files (a save in progress), at most 5 s.
+### Installer
+
+- New installer app (the porting kit's, the same in every port of this series): drop the disc image or the game's folder on
+  its window, it shows what it found (game, region, whether this port can use it) before anything is written, you can
+  change where the app, the game's files, the saves and the logs go, and it shows each step. You can stop at any moment;
+  it then removes what it wrote. Opening it again offers Rebuild, Remove or information about the installed game.
+- The installer keeps a list of what it made (`install.json`) and where things are (`paths.ini`) in the game's folder, so
+  Remove takes away exactly that and keeps your saves unless you tick the box.
+- Saves: the game's saves are now in `saves/xboxrecomp/UDATA` (and `TDATA`) next to the other save data. An update copies
+  your old ones there (copies, never moves, never over a save that is already there).
+- Settings from earlier versions are carried over; the old frame-rate line is dropped (see "Game clock").
+
+### Settings menu
+
+- New settings menu over the game (the kit's, drawn on Metal): Graphics, Sound, Controls, Tweaks, Other and About, a pad and
+  keyboard diagram, a test for the controller and the keys, and **Exit Game** / **Close Menu** at the bottom. It opens with
+  Back + Start, F1 (fn+F1 on a MacBook) or Cmd+,.
+- Master Volume now starts at 100 %, the game's own level (it was 50 %); a value you saved stays.
+- Display mode: going back to a window from full screen gives the window its normal size again (it stayed nearly as big as
+  the screen).
+- Help texts corrected for Square Pixels (the scene does not change, only the sharpness), Gamma (Warm is also darker) and
+  Show FPS (the number is red at 30 fps). Every row is proven or marked in `docs/settings-audit.md`.
+- Controls: the Back + Start chord that opens the menu no longer reaches the game (before, the first of the two buttons
+  could). Back or Start alone reaches the game 0.12 s late, or at once when let go sooner.
+
+### Pause
+
+- Opening the settings menu while driving in a race pauses the game: the menu sends one Start press, so the game shows
+  its own pause menu and the race timer stops. That pause menu stays when the settings menu closes; press Start to drive on.
+- No press is sent when the race clock is not running (before the green light, the game's own pause, the results) or outside
+  a race, so it can never un-pause the game or skip a screen. **Limits:** the game keeps running behind the menu before the
+  green light and in the last seconds of a drag race (the game ignores the press there).
+
+### Game clock
+
+- Races now run exactly like the Xbox, at any Mac speed. Every game step gets the Xbox's frame time (two NTSC vblanks,
+  1001/30000 s) and the picture changes every two display refreshes, so the step sequence, the game's speed against the
+  clock and the race timer match a console that never misses a frame. Before, each step took the Mac's measured frame time,
+  so the physics changed with the frame rate and with every hitch. A late frame is caught up with whole steps; a stall of
+  more than four steps pauses the game instead of speeding up afterwards. With a fixed seed, two races are bit-identical in
+  every car, also with the Mac stalling (`docs/PORTING.md`, "Game clock").
+- The game's clock reads during a race follow the steps too, so wall time cannot change a race through effect seeds or timers.
+- The Frame Rate row is gone (races always run at the Xbox's 30 fps). New Tweak **60 fps** (off): races at 60 fps with a
+  constant shorter step; this changes the game (cars handle about 1 to 3 % differently), experimental. An old
+  `fps=60` / `NFSU2_FPS_CAP=60` line in `settings.ini` is dropped on update: the old 60 was not the original game.
+
+### Smoother picture
+
+- Every frame now stays on screen for the same time: 4 refreshes of a 120 Hz display at 30 fps and 2 at 60 fps. Before, 1
+  frame in 5 at 30 fps was shown a refresh early or late (a light judder). Frames appear about 9 ms later than before.
+- On the first start (no shader cache yet) draws now wait for their new shaders instead of being left out, within a budget of
+  200 ms per frame, so nothing goes missing while shaders are built. When the renderer's per-frame memory is full it waits
+  for the GPU and continues (a short hitch instead of a missing picture). Repeated draws are batched again (instancing).
+- The shader cache file has a new format: the first start after the update builds the shaders again.
+
+### Own code
+
+The parts that came from other ports were removed and written again from descriptions of what they do, by someone who had not
+seen the old code. The picture, the speed and the controls should be the same. How, with the checks: `docs/PORTING.md`.
+
+- **Renderer and picture effects:** the Metal renderer, its shader translator, gamma, FXAA, bloom and ambient occlusion.
+- **Mac host:** the app's main loop, window, full screen, quit and performance report. Quitting saves the settings, stops the
+  sound, waits for a save in progress (at most 5 s) and for the GPU. With `RECOMP_FPS_LOG=1` a `[perf] frames:` line gives
+  frame-time percentiles and stutters every 10 s; `RECOMP_FRAME_CSV=<path>` writes every frame's time.
+- **Kernel:** the guest kernel and timing code (locks, threads, events, timers, vblank pacing, interrupts, memory, files).
+- **Executor:** the part that reads the game's graphics commands (raw batches for the renderer, the vertex-program
+  interpreter, off-screen culling, flips). `RECOMP_CULL=0` turns culling off, `RECOMP_CULL_CHECK=1` checks every culled batch.
+- **USB and pad:** the controller model, with two pads, hotplug and the pad script.
+- Credits: none of NFSU2Deadware's code is left, so its license file and credit row are removed; the README still thanks
+  LeoDeadware for starting the Mac work and for the idea of building the game on the player's Mac. The old patch folder
+  `docs/upstream-patches/` is gone; `docs/PORTING.md` tells how `engine/` was made.
+
+### Fixes
+
 - Performance overlay: with `NFSU2_FPS_COUNTER=1` the counter can again be turned off with Cmd+Option+F.
-- Shader cache file: new format (`NFSU1MTL` version 3), opened for appending and locked against a second copy of the game; a
-  damaged end is cut off. The first start after the update builds the shaders again.
-- Credits: none of NFSU2Deadware's code is left (its Metal patches were replaced by our own renderer and effects), so its license
-  file and credit row are removed; the README still thanks LeoDeadware for starting the Mac work and for the idea of building the
-  game on the player's Mac. The old patch folder `docs/upstream-patches/` is gone; `docs/PORTING.md` tells how `engine/` was made.
+- Going back from full screen to a window no longer leaves the window floating above other apps.
+- Quitting waits until the game has finished writing its files (a save in progress), at most 5 s.
 
 ## 0.1.4 (2026-11-28)
 
