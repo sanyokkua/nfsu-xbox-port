@@ -54,6 +54,10 @@ static size_t host_free_run(uintptr_t host, size_t limit)
         MEMORY_BASIC_INFORMATION mbi;
         if (!VirtualQuery((void *)cur, &mbi, sizeof mbi) || mbi.State != MEM_FREE)
             break;
+        /* The POSIX shim knows only what it mapped and reports other memory
+         * free with no size; the fixed-address reservation then decides. */
+        if (mbi.RegionSize == 0)
+            return limit;
         cur = (uintptr_t)mbi.BaseAddress + mbi.RegionSize;
     }
     return cur - host < limit ? cur - host : limit;
@@ -140,13 +144,6 @@ static int range_is_free(uint32_t start, uint32_t end)
     for (p = page_index(start); p < page_index(end); ++p) {
         if (s_pages[p].state != 0)
             return 0;
-    }
-    {   /* Once, so a run says whether the title used the space above RAM at all. */
-        static int said;
-        if (!said) {
-            said = 1;
-            fprintf(stderr, "  Extended VMA: first guest page above RAM mapped at 0x%08X\n", start);
-        }
     }
     return 1;
 }
