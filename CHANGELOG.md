@@ -17,6 +17,11 @@ and choose **Rebuild**: it does not ask for the disc again, and your saves and s
 - Saves: the game's saves are now in `saves/xboxrecomp/UDATA` (and `TDATA`) next to the other save data. An update copies
   your old ones there (copies, never moves, never over a save that is already there).
 - Settings from earlier versions are carried over; the old frame-rate line is dropped (see "Game clock").
+- Long steps show that they are working: each step shows its own bar and percent and how long it has been running (a
+  clock that ticks every second), and the overall bar moves inside the step. "Translate the game code to C" reports the
+  phase it is in and the functions done of the total, "Compile" the files compiled of the total.
+- **Show details** now opens a live list of what the installer is doing (step starts and ends, the translator's and the
+  compiler's messages), also after Done or after a failure.
 
 ### Settings menu
 
