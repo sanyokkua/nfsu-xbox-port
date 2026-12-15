@@ -94,6 +94,9 @@ struct HeadlessEndToEndTests {
         #expect(code == 0)
         #expect(lines.contains("state: done"))
         #expect(lines.contains("done: finish"))
+        // the script's PROGRESS and LOG lines are shown with the step, the percents and the elapsed time
+        #expect(lines.contains { $0.hasPrefix("progress: translate 50% overall ") && $0.hasSuffix(" half of translate") && $0.contains(" elapsed ") })
+        #expect(lines.contains("log: translated 1 file"))
         #expect(r.d.exists(r.apps + "/Sample Racer (PS2).app/run"))
         let m = try Manifest.read(from: URL(fileURLWithPath: r.player + "/install.json"))
         #expect(m.portVersion == "0.4.0")

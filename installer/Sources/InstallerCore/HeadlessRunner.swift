@@ -4,6 +4,7 @@
 import Foundation
 
 /// `<PREFIX>_NO_UI=1`: the same model and session without a window (docs/release-and-installer.md section 2.6).
+/// It prints `state:`, `step:`, `done:`, `error:`, `failed:`, `progress:` and `log:` lines, one per event.
 /// Exit codes: 0 done, 2 the probe said no, 3 failed and rolled back, 4 stopped and rolled back.
 public enum HeadlessRunner {
     public static func isRequested(config: PortConfig, env: [String: String]) -> Bool {
@@ -81,6 +82,12 @@ public enum HeadlessRunner {
                     out("done: \(id)")
                     if id == stopAfter { model.askStop(); model.confirmStop(); session.requestStop() }
                 case .error(let m): out("error: \(m)")
+                case .progress(let n, let text):
+                    // what the window shows: the step's own percent and text, its elapsed time, the overall percent
+                    let step = model.steps.first { $0.state == .running }?.id ?? "-"
+                    let elapsed = model.stepElapsed().map { InstallerModel.clock($0) } ?? "-"
+                    out("progress: \(step) \(n)% overall \(Int(model.overall * 100))% elapsed \(elapsed) \(text ?? "")")
+                case .log(let text): out("log: \(text)")
                 default: break
                 }
             case .ended(let o):
