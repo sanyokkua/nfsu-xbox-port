@@ -46,7 +46,7 @@ Default `=` original means the default is what the Xbox game did. `Order` is "le
 | Square Pixels (`square=`) | Off, **On**; rising | `apply_sampling` -> `nv2a_vk_square`; `nv2a_post.m: nv2a_post_surface_dims` | Off: diff 0.89 / 1.4 %, edge 4.617; the crop shows the same scene, softer across. The help said "More of the scene at the sides": **wrong**, the view is the same; only the width of the render surface changes (2560 -> 3413 at 4x). Help corrected | not the original: slightly sharper. GPU 7.67 against 7.59 | proven (help fixed) |
 | Car Reflections (`reflections=`) | Off, **On**; rising | `apply_reflections` -> `nv2a_vk_cube_maps`; `nfsu1_hooks.c: sub_00016050` switches the six environment-map views off | Off: car area (x 36-64 %, y 59-78 %) diff 5.72 / 21 %, the rest of the frame 0.02; whole frame bright -0.62 | = original (the game draws them). Off is the cheaper choice; no GPU gain measured in the paused scene (7.63) | proven (race only; garage and menus not shot) |
 | Gamma (`NFSU2_GAMMA`) | **Original**, Modern, Warm; Original first | `apply_gamma` -> `nv2a_mtl_post_reload`; `nv2a_post.m: load_settings` (curves) | Modern: bright +8.05, diff 8.07; Warm: bright -9.63, diff 9.63 / 58 %, R-B +0.29 -> +7.15; `[post] gamma modern` / `warm`. The help said Warm is "a little yellower": it is yellower **and 17 % darker** (the curve is 2.5/2.2). Help corrected | = original | proven (help fixed). "Movies change too" not checked |
-| Effects (`NFSU2_EFFECTS`) | Off, **Bloom**, Bloom + AO; rising | `apply_fx` sets `NFSU2_AO`, `NFSU2_BLOOM`; `nv2a_post.m: load_settings` | `[post] ... bloom 0.00` (Off), `ambient occlusion on` (AO); Off: bright -1.81, diff 1.84 / 7.3 %; AO: bright -1.29 against Bloom, diff 1.34 / 2.7 % | **not the original**: the default adds the bloom glow (Off is the original look). GPU: Off 8.67, Bloom 8.66, AO 13.42 (about +5 ms for AO) | proven. The default is the owner's choice, see section 6 |
+| Effects (`NFSU2_EFFECTS`) | **Off**, Bloom, Bloom + AO; rising | `apply_fx` sets `NFSU2_AO`, `NFSU2_BLOOM`; `nv2a_post.m: load_settings` | `[post] ... bloom 0.00` (Off), `ambient occlusion on` (AO); Off: bright -1.81, diff 1.84 / 7.3 %; AO: bright -1.29 against Bloom, diff 1.34 / 2.7 % | the default (Off) is the original look. GPU: Off 8.67, Bloom 8.66, AO 13.42 (about +5 ms for AO) | proven. The default is the owner's choice, see section 6 |
 
 ### Sound
 
@@ -74,7 +74,7 @@ Default `=` original means the default is what the Xbox game did. `Order` is "le
 |---|---|---|---|
 | Game files, Saves, Logs: Open | `do_open_game/saves/logs` -> `overlay_request(OPEN_FOLDER)` -> the host's `open` on the main thread | the "Where" line shows the real folder (the throwaway game folder in the run); the Finder window itself was not opened in this audit | partly |
 | About | `build_builtin` | shot: title, "v0.1.4", the credits line | proven |
-| All settings: Reset to default | `do_reset` | after Gamma Warm, Effects Off, Aniso 2x: Reset gave one `[overlay]` line per row (Display mode = Full Screen, Resolution Scale = 4x, Picture = Fit, Show FPS = Off, AA On, Aniso 16x, Square On, Reflections On, Gamma Original, Effects Bloom, Master Volume, 60 fps Off, Keyboard Without a controller), the frame equals the control (diff 0.07), settings.ini and `nfsu1x_options.txt` hold the defaults | proven |
+| All settings: Reset to default | `do_reset` | after Gamma Warm, Effects Off, Aniso 2x: Reset gave one `[overlay]` line per row (Display mode = Full Screen, Resolution Scale = 4x, Picture = Fit, Show FPS = Off, AA On, Aniso 16x, Square On, Reflections On, Gamma Original, Effects Off, Master Volume, 60 fps Off, Keyboard Without a controller), the frame equals the control (diff 0.07), settings.ini and `nfsu1x_options.txt` hold the defaults | proven |
 
 ## 3. The 60 fps tweak
 
@@ -122,8 +122,8 @@ constant 61 at 60 (PORTING, "Game clock: Xbox step lock").
 
 ## 6. Not proven, and decisions left to the owner
 
-- **Effects default Bloom** is not the original look (Off is). It adds a glow (+1.8 brightness); the README and the
-  screenshots present it as part of the port. If the default must be the original, change `def` of Effects to 0.
+- **Effects default:** changed from Bloom to Off (the original look) on 2026-12-15 after the final review: Bloom is a
+  matter of taste (+1.8 brightness), so it cannot be proven "better" and stays one step to the right.
   Resolution Scale 4x, Anti-Aliasing, Anisotropic 16x and Square Pixels are also on by default and are not the
   original; each was shown to look sharper and costs at most 3 ms of GPU time on this Mac.
 - Movies (Resolution Scale, Gamma, Effects help claims), the garage and menus for Reflections, F11, the Finder windows

@@ -91,7 +91,7 @@ The app's icon is made from the game's own title image on your disc.
 | Tab / P | Back / Start | |
 | I J K L | right stick | |
 
-The keys can't be changed yet. The controller's buttons are the game's own Xbox layout. A modern pad's bumpers stand in for the
+Keys can be changed in the settings menu (Controls: pick a control, press Accept, then the new key; "Keyboard keys: Reset" restores the defaults). The controller's buttons are the game's own Xbox layout. A modern pad's bumpers stand in for the
 original controller's White and Black buttons: **LB is White, RB is Black** (as in xemu). A press shorter than one of the
 game's frames is still seen once.
 
@@ -125,7 +125,7 @@ The sections, in order (the choices rise from left to right; the first one is th
 | | Square Pixels | Off, **On** | at once |
 | | Car Reflections | Off, **On** | at once |
 | | Gamma | **Original**, Modern (brighter), Warm | at once |
-| | Effects | Off, **Bloom**, Bloom + AO (ambient occlusion) | at once |
+| | Effects | **Off**, Bloom, Bloom + AO (ambient occlusion) | at once |
 | Sound | Master Volume | 0% to 100% in tens, **100%** | at once |
 | Controls | Keyboard as Controller | Off, **Without a controller**, Always | at once |
 | | Pad and keyboard diagram, Test controller and keys, Keyboard keys: Reset to default | | |
@@ -134,7 +134,7 @@ The sections, in order (the choices rise from left to right; the first one is th
 | | About | version, credits, the pause note | |
 | | All settings | Reset to default | |
 
-Effects defaults to Bloom, which is not the Xbox's own look (Off is). How each row was proven:
+Effects is Off by default, the Xbox's own look; Bloom adds a glow to bright lights. How each row was proven:
 [docs/settings-audit.md](docs/settings-audit.md).
 
 Resolution Scale, Anti-Aliasing, Anisotropic Filtering, Square Pixels and Car Reflections are the same settings as the game's own
@@ -181,7 +181,7 @@ To remove the game, use **Remove** in the installer, or delete **NFS Underground
   in them.
 - **Frame times** were measured on one M1 Pro (see "Performance" in [docs/PORTING.md](docs/PORTING.md)). A 60 Hz display, an
   external display and older Macs were not measured. Frames appear about 9 ms later than in 0.1.x (the price of an even pace).
-- **The Effects default (Bloom), 4x scale and 16x filtering are not the Xbox's look.** Original is Effects Off, 1x. The help
+- **4x scale and 16x filtering are on by default and are not the Xbox's look** (sharper, same scene). Original is 1x. The help
   texts "movies stay as they were" and "movies change too" (Resolution Scale, Gamma) are not checked.
 - **Picture: Fill** cuts the sides of the 16:9 picture and hides the corners of the race display; Fit (the default) shows
   bars on a 16:10 screen. There is no 120 fps, draw distance or 16:10 HUD (they need NFSU1's own addresses).

@@ -145,7 +145,7 @@ static const OverlayRow g_rows[] = {
    "Adds a glow to bright lights, and optionally soft shadows in corners and under objects.",
    "Races and the garage look softer and deeper. The 2D menus and movies do not change.",
    "Bloom + AO costs the most speed, mostly at big scales.",
-   k_fx, COUNT(k_fx), 1, 0, 0, "NFSU2_EFFECTS", k_fx_v, apply_fx, 0, 0, 0, 0, 0},
+   k_fx, COUNT(k_fx), 0, 0, 0, "NFSU2_EFFECTS", k_fx_v, apply_fx, 0, 0, 0, 0, 0},
 
   // Sound
   {OV_SOUND, 0, "Master Volume",

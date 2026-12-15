@@ -103,7 +103,7 @@ int main() {
   // rows do what they say
   const OverlayRow *fx = find("Effects");
   CHECK(fx != nullptr);
-  CHECK(fx->def == 1 && std::string(fx->values[fx->def]) == "bloom");   // the default stays Bloom
+  CHECK(fx->def == 0 && std::string(fx->values[fx->def]) == "off");   // the default is the original look
   row_choose(fx, 2);
   CHECK(std::string(getenv("NFSU2_AO")) == "1" && std::string(getenv("NFSU2_EFFECTS")) == "ssao" && g_reload == 1);
   row_choose(fx, 0);
@@ -139,7 +139,7 @@ int main() {
   static const char *const defaults[][2] = {
     {"Display mode", "Full Screen"}, {"Resolution Scale", "4x"}, {"Picture", "Fit"}, {"Show FPS", "Off"},
     {"Anti-Aliasing", "On"}, {"Anisotropic Filtering", "16x"}, {"Square Pixels", "On"}, {"Car Reflections", "On"},
-    {"Gamma", "Original"}, {"Effects", "Bloom"}, {"Master Volume", "100%"}, {"60 fps", "Off"},
+    {"Gamma", "Original"}, {"Effects", "Off"}, {"Master Volume", "100%"}, {"60 fps", "Off"},
     {"Keyboard as Controller", "Without a controller"}};
   for (const auto &d : defaults) {
     const OverlayRow *r = find(d[0]);

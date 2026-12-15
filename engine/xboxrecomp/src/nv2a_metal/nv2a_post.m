@@ -367,7 +367,7 @@ static void load_settings(void)
         { "warm", { 2.5f / 2.2f, 1.0f, 0.97f, 0.90f } },
     };
     const char *gamma_env = getenv("NFSU2_GAMMA"), *bloom_env = getenv("NFSU2_BLOOM");
-    float amount = bloom_env ? (float)strtod(bloom_env, NULL) : 0.35f;
+    float amount = bloom_env ? (float)strtod(bloom_env, NULL) : 0.0f;   /* unset: no glow, the original look */
     size_t look = 0;                    /* unset or unknown: original */
 
     for (size_t i = 1; gamma_env && i < sizeof looks / sizeof looks[0]; i++)

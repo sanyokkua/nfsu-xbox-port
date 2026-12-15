@@ -20,6 +20,8 @@ and choose **Rebuild**: it does not ask for the disc again, and your saves and s
 
 ### Settings menu
 
+- Effects now start Off, the Xbox's own look; Bloom (the glow on bright lights) is one step to the right. A value you
+  saved earlier stays.
 - New settings menu over the game (the kit's, drawn on Metal): Graphics, Sound, Controls, Tweaks, Other and About, a pad and
   keyboard diagram, a test for the controller and the keys, and **Exit Game** / **Close Menu** at the bottom. It opens with
   Back + Start, F1 (fn+F1 on a MacBook) or Cmd+,.
