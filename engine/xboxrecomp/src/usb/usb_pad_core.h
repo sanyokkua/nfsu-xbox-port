@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: MIT */
+/* Copyright (c) 2026 sanyokkua and contributors */
 /*
  * usb_pad_core.h -- the pure parts of the emulated Xbox pad: the 20-byte input
  * report, the 6-byte rumble report, and the scripted-button format of

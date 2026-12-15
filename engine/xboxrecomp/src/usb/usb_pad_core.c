@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: MIT */
+/* Copyright (c) 2026 sanyokkua and contributors */
 /* usb_pad_core.c -- see usb_pad_core.h. */
 #include "usb_pad_core.h"
 
