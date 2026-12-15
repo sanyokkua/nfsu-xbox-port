@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: MIT */
+/* Copyright (c) 2026 sanyokkua and contributors */
 /*
  * ohci_core.h -- the pure parts of the OHCI model in ohci.c: where a bus
  * address lives in guest memory, the done queue the controller holds until the
@@ -41,5 +42,20 @@ int ohci_done_publish(uint32_t *held, uint32_t *intr_status, uint32_t hcca, ohci
  * Address 0 is thus the pad being enumerated. -1 = nobody answers. */
 int ohci_pick_pad(int npads, const int *live, const uint8_t *address,
                   const uint32_t *reset_seq, uint8_t fa);
+
+/* Set or clear bits of a register the guest and the controller thread both
+ * write (HcInterruptStatus), as one atomic step each. */
+void ohci_reg_set(uint32_t *reg, uint32_t bits);
+void ohci_reg_clear(uint32_t *reg, uint32_t bits);
+
+/* Where the pads go on the device controller's root hub. `port1_env`,
+ * `port2_env` and `pads_env` are RECOMP_USB_PORT, RECOMP_USB_PORT2 and
+ * RECOMP_USB_PADS (NULL when unset); `nports` is the root hub's port count.
+ * The first pad's port is clamped into range (default 0). The second pad takes
+ * its own port (default: the first port not used by the first pad) and is left
+ * out when RECOMP_USB_PADS is 1 or no distinct valid port exists. Fills
+ * `ports_out[0..1]`; returns how many pads go on the bus (1 or 2). */
+int ohci_plan_pad_ports(const char *port1_env, const char *port2_env, const char *pads_env,
+                        unsigned nports, int ports_out[2]);
 
 #endif /* XBOX_OHCI_CORE_H */

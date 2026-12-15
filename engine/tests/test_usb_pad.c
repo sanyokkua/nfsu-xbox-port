@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: MIT */
+/* Copyright (c) 2026 sanyokkua and contributors */
 /* The pure parts of the USB pad model: the input and rumble reports, the
  * RECOMP_PAD_SCRIPT / RECOMP_PAD_CMD formats (usb_pad_core.c), the bus-address
  * mapping, the held done queue and the pad lookup (ohci_core.c). */
@@ -182,6 +183,32 @@ static void test_pick_pad(void)
     check(ohci_pick_pad(2, live, addr, seq, 0) == -1, "no live pad");
 }
 
+static void test_plan_ports(void)
+{
+    int p[2];
+
+    check(ohci_plan_pad_ports(NULL, NULL, NULL, 2, p) == 2 && p[0] == 0 && p[1] == 1, "default: ports 1 and 2");
+    check(ohci_plan_pad_ports("1", NULL, NULL, 2, p) == 2 && p[0] == 1 && p[1] == 0, "pad 1 on port 2, pad 2 on port 1");
+    check(ohci_plan_pad_ports("7", NULL, NULL, 2, p) == 2 && p[0] == 1 && p[1] == 0, "pad 1 port clamped high");
+    check(ohci_plan_pad_ports("-3", NULL, NULL, 2, p) == 2 && p[0] == 0, "pad 1 port clamped low");
+    check(ohci_plan_pad_ports(NULL, NULL, "1", 2, p) == 1 && p[0] == 0, "RECOMP_USB_PADS=1");
+    check(ohci_plan_pad_ports(NULL, NULL, NULL, 1, p) == 1 && p[0] == 0, "one-port hub");
+    check(ohci_plan_pad_ports("0", "0", NULL, 2, p) == 1, "same port: pad 2 out");
+    check(ohci_plan_pad_ports(NULL, "5", NULL, 2, p) == 1, "pad 2 port out of range");
+    check(ohci_plan_pad_ports(NULL, "3", NULL, 4, p) == 2 && p[1] == 3, "pad 2 on port 4 of 4");
+    check(ohci_plan_pad_ports("x", NULL, NULL, 2, p) == 2 && p[0] == 0, "not a number");
+}
+
+static void test_reg_bits(void)
+{
+    uint32_t r = 0x42;
+
+    ohci_reg_set(&r, 0x05);
+    check(r == 0x47, "atomic set");
+    ohci_reg_clear(&r, 0x42);
+    check(r == 0x05, "atomic clear");
+}
+
 int main(void)
 {
     test_report();
@@ -192,6 +219,8 @@ int main(void)
     test_bus();
     test_done_queue();
     test_pick_pad();
+    test_plan_ports();
+    test_reg_bits();
     if (fails) {
         printf("%d failure(s)\n", fails);
         return 1;
