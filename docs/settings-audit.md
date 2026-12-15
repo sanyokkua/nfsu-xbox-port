@@ -3,8 +3,8 @@
 One line per row of the settings menu (`engine/src/overlay/nfsu1_options.cpp`, plus the rows the kit's core adds). The
 rule it is checked against: a setting may only make the game better, never worse; what cannot be proven is off by
 default and marked experimental or hidden; the original stays; choices rise from left to right, the original, off or
-lowest first. Status words: `proven`, `partly` (what is missing is named), `not proven`. Audited 2026-12-15, port 0.1.4
-plus the fixes listed in section 5, Apple M1 Pro (3456 x 2234 panel), macOS 27.
+lowest first. Status words: `proven`, `partly` (what is missing is named), `not proven`. Audited 2026-12-15 on the build that became 0.2.0 (About still showed v0.1.4 then),
+with the fixes listed in section 5, Apple M1 Pro (3456 x 2234 panel), macOS 27.
 
 ## 1. Method
 

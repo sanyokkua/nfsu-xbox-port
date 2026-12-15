@@ -1,19 +1,26 @@
 NFS Underground for Mac
 =======================
 
-You need: an Apple Silicon Mac (M1 or newer) with macOS 15 or later, and your own disc image (.iso) of
-Need for Speed: Underground for the original Xbox, USA.
+You need: an Apple Silicon Mac (M1 or newer) with macOS 15 or later, about 2.5 GB of free disk space, and your own disc
+image (.iso) of Need for Speed: Underground for the original Xbox, USA.
 
 1. Drag "NFS Underground Installer" to Applications and open it.
    The first time, macOS blocks it (it isn't signed by Apple): open System Settings > Privacy & Security,
    scroll down and click "Open Anyway" next to the installer, then confirm.
 2. Drop your disc image (or a folder with the game's files) on the installer window, or click to choose it.
-   Check the places it shows, then press Install. If it says Apple's Command Line Tools are missing, open
-   Terminal, type xcode-select --install, wait until it finishes and press Try again.
-   The installer copies the game's files (1.8 GB) to ~/Library/Application Support/NFS Underground,
-   translates the game's program to C and compiles it on your Mac (a few minutes, once).
-3. "NFS Underground" is put in Applications. Press Play, or open it from there from now on.
-   Update from an older version: open the new installer and choose Rebuild. Your saves stay.
+   The installer shows what it found before it writes anything. Check where the app, the game's files, the saves
+   and the logs go (you can change each place), then press Install.
+   It copies the game's files (1.8 GB), translates the game's program to C and compiles it on your Mac, step by step
+   (a few minutes, once). You can stop at any moment: it then removes what it wrote.
+   If it says Apple's Command Line Tools are missing, open Terminal, type xcode-select --install, wait until it
+   finishes and press Try again.
+3. "NFS Underground" is put in Applications and opens when it is ready. You can delete the disc image and the
+   installer afterwards. Open the installer again for Play, Rebuild or Remove.
+   Update from an older version: open the new installer and choose Rebuild. It does not ask for the disc again, and
+   your saves and settings stay. Remove keeps your saves unless you tick the box.
    Settings menu: Back + Start on a controller, F1 (fn+F1 on a MacBook) or Cmd+,. Full screen on/off: F11.
+   In a race, opening the menu pauses the game.
+
+Your files: ~/Library/Application Support/NFS Underground (the game's saves are in saves/xboxrecomp/UDATA).
 
 This DMG holds no game code and no game data. Details, credits and the source: https://github.com/sanyokkua/nfsu-xbox-port
