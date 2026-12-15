@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- Races and the front end: the road in front of and beside the car, and the garage floor at the bottom of the main menu,
+  the Quick Race menu and car select, were missing near the camera (a flat dark blue area, a mirror image of the street,
+  or nothing). The new renderer of 0.2.0 tested the wrong depth when it dropped pixels outside the game's depth range.
+
 ## 0.2.0 (2026-12-15)
 
 The port moves to the porting kit's installer and settings menu, runs races at the Xbox's own speed, and most of the code
