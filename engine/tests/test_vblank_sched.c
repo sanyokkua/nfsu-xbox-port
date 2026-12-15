@@ -34,6 +34,21 @@ int main(void)
     CHECK(vblank_wait_ms(1000000, 1000000 - 16667, 1) == 10);           /* capped */
     CHECK(vblank_wait_ms(1000000, 1000000 - 100000, 1) == 10);
 
+    /* RECOMP_VBLANK: on only when set and not exactly "0" */
+    CHECK(!vblank_switch_on(NULL));
+    CHECK(!vblank_switch_on("0"));
+    CHECK(vblank_switch_on("1"));
+    CHECK(vblank_switch_on(""));
+    CHECK(vblank_switch_on("00"));
+
+    /* the exact sleep: the gap only inside the last 1500 us */
+    CHECK(vblank_exact_gap_us(0, 5) == 0);                              /* not scheduled */
+    CHECK(vblank_exact_gap_us(1000000, 1000000) == 0);                  /* due now */
+    CHECK(vblank_exact_gap_us(1000000, 1000100) == 0);                  /* late */
+    CHECK(vblank_exact_gap_us(1000000, 1000000 - 1) == 1);
+    CHECK(vblank_exact_gap_us(1000000, 1000000 - 1500) == 1500);        /* edge of the window */
+    CHECK(vblank_exact_gap_us(1000000, 1000000 - 1501) == 0);           /* the wait's job */
+
     /* wait without it (Windows) */
     CHECK(vblank_wait_ms(0, 99, 0) == 10);
     CHECK(vblank_wait_ms(1000000, 1000000 + 1, 0) == 1);                /* late */

@@ -50,4 +50,20 @@ static inline unsigned long vblank_wait_ms(long long due_us, long long now_us, i
     return (unsigned long)(left < 10 ? left : 10);
 }
 
+/* RECOMP_VBLANK: delivery is on when the variable is set to anything but exactly "0". */
+static inline int vblank_switch_on(const char *v)
+{
+    return v != NULL && strcmp(v, "0") != 0;
+}
+
+/* How long the exact sleep waits, in microseconds, before a vblank due at due_us: the whole gap when it is
+ * inside the last VBLANK_EXACT_SLEEP_US, else 0 (not scheduled, already due, or still far off). */
+static inline long long vblank_exact_gap_us(long long due_us, long long now_us)
+{
+    long long gap = due_us - now_us;
+    if (!due_us || gap <= 0 || gap > VBLANK_EXACT_SLEEP_US)
+        return 0;
+    return gap;
+}
+
 #endif

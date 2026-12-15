@@ -2526,7 +2526,21 @@ static long long vblank_clock_us(void)
                        + (now.QuadPart % freq.QuadPart) * 1000000 / freq.QuadPart);
 }
 
-/* clean-room: V1 (vblank period) */
+/* The vblank period in microseconds: chosen once from the environment
+ * (vblank_pick_period_us), then fixed for the process. 0 = not chosen yet;
+ * two threads racing to choose compute the same value. */
+static long long s_vbl_step;
+
+static long long vbl_step_us(void)
+{
+    long long p = __atomic_load_n(&s_vbl_step, __ATOMIC_RELAXED);
+    if (!p) {
+        p = vblank_pick_period_us(getenv("NFSU2_PRESENT"), getenv("RECOMP_VBLANK_HZ"),
+                                  getenv("RECOMP_VBLANK_US"));
+        __atomic_store_n(&s_vbl_step, p, __ATOMIC_RELAXED);
+    }
+    return p;
+}
 
 /* Vblanks delivered, and the rate since the last report (mtl_render.m). */
 static volatile LONG s_vblank_count;
@@ -2546,29 +2560,89 @@ static int vblank_display_locked(void)
     return 0;
 }
 
-/* clean-room: V2 (due time state and the exported nudge/period/next functions) */
+/* When the next vblank is due, on vblank_clock_us; 0 until the first tick.
+ * The timer thread's tick moves it on by a period, and the presenter moves it
+ * by a few microseconds to keep the vblank in phase with the display. Both
+ * use relaxed atomics; there is no lock. */
+static long long s_vbl_next_due;
 
-/* clean-room: V3 (enable switch, timer wait timeout, exact sleep: facts-vblank-pacing.md) */
+void xbox_vblank_nudge(long long us)
+{
+    __atomic_add_fetch(&s_vbl_next_due, us, __ATOMIC_RELAXED);
+}
+
+long long xbox_vblank_period_us(void)
+{
+    return vbl_step_us();
+}
+
+long long xbox_vblank_next_us(void)
+{
+    return __atomic_load_n(&s_vbl_next_due, __ATOMIC_RELAXED);
+}
+
+/* RECOMP_VBLANK, read once: 0 not read, 1 off, 2 on. */
+static int vbl_on(void)
+{
+    static volatile int state;
+    if (!state)
+        state = vblank_switch_on(getenv("RECOMP_VBLANK")) ? 2 : 1;
+    return state == 2;
+}
+
+#ifdef _WIN32
+#define VBL_EXACT_TAIL 0      /* no exact sleep: the wait itself ends at the vblank */
+#else
+#define VBL_EXACT_TAIL 1      /* the wait stops short; vbl_sleep_to_due does the rest */
+#endif
+
+/* The timer thread's wait timeout for its next loop. Off, the due time stays
+ * 0 and this is 10 ms, so the thread never spins. */
+static DWORD vbl_timer_wait_ms(void)
+{
+    return (DWORD)vblank_wait_ms(__atomic_load_n(&s_vbl_next_due, __ATOMIC_RELAXED),
+                                 vblank_clock_us(), VBL_EXACT_TAIL);
+}
+
+/* Sleep the last stretch up to a vblank due within VBLANK_EXACT_SLEEP_US, to
+ * the microsecond; a millisecond timeout can wake up to a millisecond late.
+ * The timer thread calls this before it raises, so no lock is held. */
+static void vbl_sleep_to_due(void)
+{
+#if VBL_EXACT_TAIL
+    long long gap;
+    struct timespec ts;
+
+    if (!vbl_on() || vblank_display_locked())
+        return;
+    gap = vblank_exact_gap_us(__atomic_load_n(&s_vbl_next_due, __ATOMIC_RELAXED), vblank_clock_us());
+    if (!gap)
+        return;
+    ts.tv_sec = (time_t)(gap / 1000000);
+    ts.tv_nsec = (long)(gap % 1000000) * 1000;
+    nanosleep(&ts, NULL);
+#endif
+}
 
 static void kernel_vblank_tick(void)
 {
     long long now;
 
-    if (!vblank_enabled() || vblank_display_locked())
+    if (!vbl_on() || vblank_display_locked())
         return;
     now = vblank_clock_us();
     {
-        long long due = __atomic_load_n(&s_vblank_due_us, __ATOMIC_RELAXED);
+        long long due = __atomic_load_n(&s_vbl_next_due, __ATOMIC_RELAXED);
         if (!due) {
             due = now;
-            __atomic_store_n(&s_vblank_due_us, due, __ATOMIC_RELAXED);
+            __atomic_store_n(&s_vbl_next_due, due, __ATOMIC_RELAXED);
         }
         if (now < due)
             return;
-        if (now - due > VBLANK_PERIOD_US / 2)
-            __atomic_store_n(&s_vblank_due_us, now + VBLANK_PERIOD_US, __ATOMIC_RELAXED);   /* far behind: restart here */
+        if (now - due > vbl_step_us() / 2)
+            __atomic_store_n(&s_vbl_next_due, now + vbl_step_us(), __ATOMIC_RELAXED);   /* far behind: restart here */
         else
-            __atomic_add_fetch(&s_vblank_due_us, VBLANK_PERIOD_US, __ATOMIC_RELAXED);       /* on time: no drift */
+            __atomic_add_fetch(&s_vbl_next_due, vbl_step_us(), __ATOMIC_RELAXED);       /* on time: no drift */
     }
 
     InterlockedIncrement(&s_vblank_count);
@@ -2951,9 +3025,9 @@ static DWORD WINAPI kernel_timer_thread(LPVOID unused)
         int i;
 
         /* Woken at once by a raised interrupt line, else by the vblank due. */
-        WaitForSingleObject(xbox_irq_wake_event(), kernel_vblank_wait_ms());
+        WaitForSingleObject(xbox_irq_wake_event(), vbl_timer_wait_ms());
         xbox_deferred_start_older_than(5);
-        kernel_vblank_exact_sleep();   /* before raising: sleeping must not hold the dispatch lock */
+        vbl_sleep_to_due();            /* before raising: sleeping must not hold the dispatch lock */
         old_irql = xbox_KfRaiseIrql(DISPATCH_LEVEL);   /* no guest thread is raised meanwhile */
         kernel_vblank_tick();  /* the GPU's frame clock */
         kernel_service_irq_lines();
