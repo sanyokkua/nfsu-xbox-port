@@ -23,23 +23,34 @@ class LiftProgress(unittest.TestCase):
         self.addCleanup(self._tmp.cleanup)
         self.log = os.path.join(self._tmp.name, "lift.log")
 
-    def share(self, mode, text):
+    def status(self, mode, text, secs=7):
         with open(self.log, "w") as f:
             f.write(text)
-        code, out = bash(f'LIFT_LOG="{self.log}"; lift_share {mode}')
+        code, out = bash(f'LIFT_LOG="{self.log}"; lift_status {mode} "Label" {secs}')
         self.assertEqual(code, 0)
-        return int(out[0])
+        share, _, label = out[0].partition(" ")
+        return int(share), label
 
-    def test_recomp_share_follows_the_function_counter(self):
-        self.assertEqual(self.share("recomp", "Loading data files...\n"), 0)
-        self.assertEqual(self.share("recomp", "  [1/8000] Translating a...\n  [4001/8000] Translating b...\n"), 49)
-        self.assertEqual(self.share("recomp", "  [8000/8000] Translating z...\n"), 99)
-        self.assertEqual(self.share("recomp", "  [8000/8000] x\n\n=== Split Translation Complete (50.0s) ===\n"), 100)
+    def test_recomp_status_follows_the_tool_output(self):
+        self.assertEqual(self.status("recomp", "Loading data files...\n"), (0, "Loading the game's data (7 s)"))
+        self.assertEqual(self.status("recomp", "Loaded 13019 functions, 5 labels\nTranslating 13016 functions...\n")[1],
+                         "Preparing the translation (13016 functions)")
+        head = "Translating 13016 functions...\n"
+        self.assertEqual(self.status("recomp", head + "  [1/13016] Translating a...\n  [6501/13016] Translating b...\n"),
+                         (42, "Translating the game's functions: 6501 of 13016"))
+        self.assertEqual(self.status("recomp", head + "  [13016/13016] Translating z...\n")[0], 85)
+        wrote = head + "  [13016/13016] z\n" + "".join(f"  Wrote /w/gen/recomp_{k:04d}.c (250 functions)\n" for k in range(10))
+        self.assertEqual(self.status("recomp", wrote), (87, "Writing the C files: 10 of 53"))
+        self.assertEqual(self.status("recomp", wrote + "\n=== Split Translation Complete (50.0s) ===\n"), (100, "Translated"))
 
-    def test_disasm_share_follows_the_phase_number(self):
-        self.assertEqual(self.share("disasm", "Phase 1: Loading binary image...\n"), 0)
-        self.assertEqual(self.share("disasm", "Phase 4: Building cross-references...\n  .text... 40%\r  .text... 80%"), 42)
-        self.assertEqual(self.share("disasm", "Phase 7: Writing output\n"), 85)
+    def test_disasm_status_follows_the_phase_number(self):
+        self.assertEqual(self.status("disasm", "Phase 1: Loading binary image...\n")[0], 0)
+        share, text = self.status("disasm", "Phase 3: Linear sweep disassembly...\n  .text... 40%\r  .text... 80%\nPhase 4: Building cross-references...\n")
+        self.assertEqual((share, text), (42, "Building cross-references (step 4 of 7)"))
+        self.assertEqual(self.status("disasm", "Phase 7: Writing output\n")[0], 85)
+
+    def test_a_tool_that_says_nothing_shows_its_label_and_seconds(self):
+        self.assertEqual(self.status("other", "", 12), (0, "Label (12 s)"))
 
     def test_a_running_tool_reports_progress_and_log_lines_that_advance(self):
         fake = ('fake() { echo "Loading"; sleep 2.5; echo "  [1/100] Translating a"; sleep 2.5;'
@@ -53,8 +64,10 @@ class LiftProgress(unittest.TestCase):
         self.assertGreater(pct[-2], pct[0])                 # it moved inside the phase
         self.assertEqual(pct[-1], 99)
         self.assertTrue(any("60 of 100" in l or "1 of 100" in l for l in progress))
+        self.assertTrue(any("Translating the game's functions: " in l for l in progress))
         logs = [l for l in out if l.startswith("LOG ")]
         self.assertIn("LOG [1/100] Translating a", logs)    # the tool's own lines come through
+        self.assertEqual(len(logs), len(set(logs)))         # each line once
 
     def test_a_failing_tool_returns_its_exit_code(self):
         code, out = bash(f'LIFT_LOG="{self.log}"; : >"$LIFT_LOG"; bad() {{ echo oops; exit 3; }}; phase x other 1 3 bad; echo "rc=$?"')

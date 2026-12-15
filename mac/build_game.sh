@@ -36,19 +36,20 @@ lift_py() {
 # PROGRESS line with the share of the phase done (from the tool's own output, see lift_share) mapped to <from>..<to>
 # percent, and the new lines of the tool's output as LOG lines (at most 3 per tick, long ones cut). Returns the exit code.
 phase() {
-  local label="$1" mode="$2" from="$3" to="$4" pid rc shown=0 total share pct
+  local label="$1" mode="$2" from="$3" to="$4" pid rc total share text status t0=$SECONDS
   shift 4
+  local shown; shown="$(lift_lines | wc -l | tr -d ' ')"
   "$@" >>"$LIFT_LOG" 2>&1 &
   pid=$!
   say "$from" "$label"
   while kill -0 "$pid" 2>/dev/null; do
     sleep 2
-    share="$(lift_share "$mode")"
-    pct=$((from + (to - from) * share / 100))
-    say "$pct" "$(lift_text "$label" "$mode" "$share")"
+    status="$(lift_status "$mode" "$label" $((SECONDS - t0)))"
+    share="${status%% *}"; text="${status#* }"
+    say $((from + (to - from) * share / 100)) "$text"
     total="$(lift_lines | wc -l | tr -d ' ')"
     if [ "$total" -gt "$shown" ]; then
-      lift_lines | sed -n "$((shown + 1)),$((shown + 3))p" | grep -v '\.\.\. [0-9]*%$' | cut -c1-160 | sed 's/^/LOG /'
+      lift_lines | sed -n "$((shown + 1)),${total}p" | grep -v '\.\.\. [0-9]*%$' | tail -n 3 | cut -c1-160 | sed 's/^/LOG /'
       shown=$total
     fi
   done
@@ -60,28 +61,30 @@ phase() {
 # The tool output as lines (disasm updates a percent with a carriage return), without blank lines.
 lift_lines() { tr '\r' '\n' <"$LIFT_LOG" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' -e '/^$/d'; }
 
-# 0-100: how far the running tool is, as far as it says. disasm prints "Phase 3: Linear sweep" ... "Phase 7:";
-# recomp prints "[i/N] Translating" every 500 functions and, once all are translated, writes the files (stays at 99).
-lift_share() {
-  case "$1" in
-    disasm) lift_lines | awk '/^Phase [0-9]+:/ { n = $2 + 0 } END { printf "%d", (n > 0 ? (n - 1) * 100 / 7 : 0) }' ;;
-    recomp) lift_lines | awk '
-              match($0, /\[[0-9]+\/[0-9]+\]/) { split(substr($0, RSTART + 1, RLENGTH - 2), a, "/"); i = a[1]; t = a[2] }
-              /Split Translation Complete/ { done = 1 }
-              END { printf "%d", (t > 0 ? (done ? 100 : (i * 99 / t)) : 0) }' ;;
-    *) printf 0 ;;
-  esac
-}
-
-lift_text() {
-  local label="$1" mode="$2" share="$3" i t
-  if [ "$mode" = recomp ]; then
-    read -r i t < <(lift_lines | awk 'match($0, /\[[0-9]+\/[0-9]+\]/) { split(substr($0, RSTART + 1, RLENGTH - 2), a, "/"); i = a[1]; t = a[2] } END { print i + 0, t + 0 }')
-    [ "${t:-0}" -gt 0 ] && { echo "Translating the game's functions: $i of $t"; return; }
-    echo "Reading the translation plan"
-    return
-  fi
-  echo "$label"
+# "<share 0-100> <text>": how far the running tool is, as far as its own output says (nothing is guessed: a phase that
+# reports nothing stays at 0 and shows its name and the seconds it has been running).
+#   disasm: "Phase 3: Linear sweep disassembly..." of 7 phases.
+#   recomp: "Loaded N functions", then "[i/N] Translating ..." every 500 functions (0-85), then one "Wrote ...recomp_NNNN.c"
+#           line per file of 250 functions (85-99); "Split Translation Complete" is 100.
+lift_status() {
+  local mode="$1" label="$2" secs="$3"
+  lift_lines | awk -v mode="$mode" -v label="$label" -v secs="$secs" '
+    /^Phase [0-9]+:/ { n = $2 + 0; sub(/^Phase [0-9]+: */, ""); sub(/\.\.\.$/, ""); phase = $0 }
+    match($0, /^\[[0-9]+\/[0-9]+\]/) { split(substr($0, RSTART + 1, RLENGTH - 2), a, "/"); i = a[1]; t = a[2] }
+    /^Translating [0-9]+ functions/ { total = $2 + 0 }
+    /^Loaded [0-9]+ functions/ { loaded = 1 }
+    /^Wrote .*recomp_[0-9]+\.c/ { wrote++ }
+    /Split Translation Complete/ { done = 1 }
+    END {
+      if (mode == "disasm" && n > 0) printf "%d %s (step %d of 7)\n", (n - 1) * 100 / 7, phase, n
+      else if (mode == "recomp" && done) print "100 Translated"
+      else if (mode == "recomp" && wrote > 0) { c = int((total + 249) / 250); w = (c > 0 ? wrote / c : 0); if (w > 1) w = 1
+                                                printf "%d Writing the C files: %d of %d\n", 85 + 14 * w, wrote, c }
+      else if (mode == "recomp" && t > 0) printf "%d Translating the game'"'"'s functions: %d of %d\n", (i >= t ? 85 : i * 85 / t), i, t
+      else if (mode == "recomp" && loaded) printf "0 Preparing the translation (%d functions)\n", total
+      else if (mode == "recomp") printf "0 Loading the game'"'"'s data (%d s)\n", secs
+      else printf "0 %s (%d s)\n", label, secs
+    }'
 }
 
 translate() {
