@@ -25,6 +25,7 @@
  * <prefix>NNN.bmp, so the result can be looked at without a display.
  */
 #include <math.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -636,19 +637,16 @@ static int xfp_method(uint32_t method, uint32_t param)
     return 1;
 }
 
-/* Attribute current values start as (0, 0, 0, 1), diffuse as opaque white. */
-static void cur_values_ready(void)
-{
-    uint32_t a;
-    if (s_gpu.attr_const_gen)
-        return;
-    for (a = 0; a < NV_VERTEX_ATTRS; a++) {
-        s_gpu.attr_const[a][0] = s_gpu.attr_const[a][1] = s_gpu.attr_const[a][2] = 0.0f;
-        s_gpu.attr_const[a][3] = 1.0f;
-    }
-    s_gpu.attr_const[3][0] = s_gpu.attr_const[3][1] = s_gpu.attr_const[3][2] = 1.0f;
-    s_gpu.attr_const_gen = 1;
-}
+/* Power-on current values of the 16 vertex attributes: slot 3 (diffuse) is
+ * opaque white, every other slot (0, 0, 0, 1). Copied in by gpu_power_on(). */
+#define CV_ZW { 0.0f, 0.0f, 0.0f, 1.0f }
+#define CV_WHITE { 1.0f, 1.0f, 1.0f, 1.0f }
+static const float k_current_value_reset[NV_VERTEX_ATTRS][4] = {
+    CV_ZW, CV_ZW, CV_ZW, CV_WHITE, CV_ZW, CV_ZW, CV_ZW, CV_ZW,
+    CV_ZW, CV_ZW, CV_ZW, CV_ZW, CV_ZW, CV_ZW, CV_ZW, CV_ZW,
+};
+#undef CV_ZW
+#undef CV_WHITE
 
 /* Does the batch run the vertex program? (RECOMP_VP=0: treat it as not
  * transformable.) */
@@ -696,7 +694,6 @@ static const Nv2aVshResult *interp_vertex(uint32_t index)
             r = &e->r;
         }
     }
-    cur_values_ready();
     for (a = 0; a < NV_VERTEX_ATTRS; a++)
         if (!fetch_attr(&s_gpu.attr[a], index, in[a]))
             memcpy(in[a], s_gpu.attr_const[a], sizeof in[a]);
@@ -709,34 +706,41 @@ static const Nv2aVshResult *interp_vertex(uint32_t index)
 /* Where vertex `index` lands: x, y in real surface pixels, z, rhw. 0 when it
  * has no image (w = 0, or the position cannot be read). w < 0 is kept: the
  * near-plane clip deals with it. */
+static void to_surface(float x, float y, float z, float w, float out[4])
+{
+    out[0] = x * s_gpu.aa_sx;
+    out[1] = y * s_gpu.aa_sy;
+    out[2] = z;
+    out[3] = 1.0f / w;
+}
+
 static int vertex_position(uint32_t index, float out[4])
 {
-    float p[4], c[4];
+    const Nv2aVshResult *r;
+    float in[4], clip[4];
 
-    if (uses_program()) {
-        const Nv2aVshResult *r = interp_vertex(index);
+    switch (xform_kind()) {
+    case 2:                                 /* the program leaves screen x, y and clip w */
+        r = interp_vertex(index);
         if (!r->usable)
             return 0;
-        out[0] = r->pos[0] * s_gpu.aa_sx;
-        out[1] = r->pos[1] * s_gpu.aa_sy;
-        out[2] = r->pos[2];
-        out[3] = 1.0f / r->pos[3];
+        to_surface(r->pos[0], r->pos[1], r->pos[2], r->pos[3], out);
+        return 1;
+    case 1:                                 /* fixed function: project here */
+        if (!fetch_attr(&s_gpu.attr[0], index, in))
+            return 0;
+        nv2a_ff_clip(s_gpu.composite, in, clip);
+        if (fabsf(clip[3]) <= 1e-6f)
+            return 0;
+        to_surface(clip[0] / clip[3] + s_gpu.vp_offset[0], clip[1] / clip[3] + s_gpu.vp_offset[1],
+                   clip[2] / clip[3] + s_gpu.vp_offset[2], clip[3], out);
+        return 1;
+    default:                                /* pre-transformed */
+        if (!fetch_attr(&s_gpu.attr[0], index, in))
+            return 0;
+        memcpy(out, in, sizeof in);
         return 1;
     }
-    if (!fetch_attr(&s_gpu.attr[0], index, p))
-        return 0;
-    if (!uses_fixed_function()) {
-        memcpy(out, p, sizeof p);
-        return 1;
-    }
-    nv2a_ff_clip(s_gpu.composite, p, c);
-    if (fabsf(c[3]) <= 1e-6f)
-        return 0;
-    out[0] = (c[0] / c[3] + s_gpu.vp_offset[0]) * s_gpu.aa_sx;
-    out[1] = (c[1] / c[3] + s_gpu.vp_offset[1]) * s_gpu.aa_sy;
-    out[2] = c[2] / c[3] + s_gpu.vp_offset[2];
-    out[3] = 1.0f / c[3];
-    return 1;
 }
 
 static uint32_t surface_bpp(void)
@@ -1820,48 +1824,49 @@ static uint32_t prim_min_vertices(void)
     return s_gpu.prim == NV_PRIM_POINTS ? 1u : s_gpu.prim <= NV_PRIM_LINE_STRIP ? 2u : 3u;
 }
 
-/* The batch as a triangle list, by vertex index. Strips alternate their
- * winding so every triangle faces the same way; fans and (convex) polygons
- * share the first vertex; points and lines give nothing here. */
-typedef void (*TriVisit)(uint32_t a, uint32_t b, uint32_t c);
-
-static void walk_triangles(TriVisit fn)
+/* Triangle t of a primitive as three positions in its index list (n
+ * indices); 0 past the last one. Strips swap the first two corners of odd
+ * triangles so all face the same way; fans and convex polygons pivot on the
+ * first index; quads are two triangles each (0 1 2, 0 2 3), quad strips two
+ * per pair (0 1 3, 0 3 2). Points and lines have no triangles. */
+static int tri_corners(uint32_t prim, uint32_t n, uint32_t t, uint32_t k[3])
 {
-    const uint32_t *x = s_gpu.idx;
-    uint32_t n = s_gpu.idx_count, i;
+    uint32_t base, odd = t & 1u;
 
-    switch (s_gpu.prim) {
+    switch (prim) {
     case NV_PRIM_TRIANGLES:
-        for (i = 0; i + 2 < n; i += 3)
-            fn(x[i], x[i + 1], x[i + 2]);
-        break;
+        base = 3u * t;
+        k[0] = base; k[1] = base + 1u; k[2] = base + 2u;
+        return base + 2u < n;
     case NV_PRIM_TRIANGLE_STRIP:
-        for (i = 0; i + 2 < n; i++)
-            if (i & 1)
-                fn(x[i + 1], x[i], x[i + 2]);
-            else
-                fn(x[i], x[i + 1], x[i + 2]);
-        break;
+        k[0] = t + odd; k[1] = t + 1u - odd; k[2] = t + 2u;
+        return t + 2u < n;
     case NV_PRIM_TRIANGLE_FAN:
     case NV_PRIM_POLYGON:
-        for (i = 1; i + 1 < n; i++)
-            fn(x[0], x[i], x[i + 1]);
-        break;
+        k[0] = 0; k[1] = t + 1u; k[2] = t + 2u;
+        return t + 2u < n;
     case NV_PRIM_QUADS:
-        for (i = 0; i + 3 < n; i += 4) {
-            fn(x[i], x[i + 1], x[i + 2]);
-            fn(x[i], x[i + 2], x[i + 3]);
-        }
-        break;
+        base = 4u * (t >> 1);
+        k[0] = base; k[1] = base + 1u + odd; k[2] = base + 2u + odd;
+        return base + 3u < n;
     case NV_PRIM_QUAD_STRIP:
-        for (i = 0; i + 3 < n; i += 2) {
-            fn(x[i], x[i + 1], x[i + 3]);
-            fn(x[i], x[i + 3], x[i + 2]);
-        }
-        break;
+        base = 2u * (t >> 1);
+        k[0] = base; k[1] = odd ? base + 3u : base + 1u; k[2] = odd ? base + 2u : base + 3u;
+        return base + 3u < n;
     default:
-        break;
+        return 0;
     }
+}
+
+typedef void (*TriVisit)(uint32_t a, uint32_t b, uint32_t c);
+
+/* Every triangle of the batch, by vertex index, in submission order. */
+static void walk_triangles(TriVisit fn)
+{
+    uint32_t t, k[3];
+
+    for (t = 0; tri_corners(s_gpu.prim, s_gpu.idx_count, t, k); t++)
+        fn(s_gpu.idx[k[0]], s_gpu.idx[k[1]], s_gpu.idx[k[2]]);
 }
 
 static void raster_flat(uint32_t a, uint32_t b, uint32_t c)
@@ -1981,16 +1986,31 @@ static SliceSlot *s_slice_tab;
 static const Nv2aVshSlice *s_slice_mru;
 static uint32_t s_slice_mru_gen;
 
+/* "K" constant, "A" affine, "/3" over kept reciprocal 3, "?" not provable. */
+static void vtype_label(Nv2aVshType t, char *buf, size_t size)
+{
+    if (t.any)
+        snprintf(buf, size, "?");
+    else if (t.has_den)
+        snprintf(buf, size, "%s/%u", t.deg ? "A" : "K", t.den);
+    else
+        snprintf(buf, size, "%s", t.deg ? "A" : "K");
+}
+
 static void offscr_trace(const Nv2aVshSlice *sl)
 {
     static int shown;
     uint32_t i;
+    char tx[16], ty[16], tw[16];
     if (!sw_cull_trace() || shown >= 40)
         return;
     shown++;
-    fprintf(stderr, "  [cull] program at %u: %s%s%s, slice %u, oPos types x %d y %d w %d, den %d%s\n",
+    vtype_label(sl->tx, tx, sizeof tx);
+    vtype_label(sl->ty, ty, sizeof ty);
+    vtype_label(sl->tw, tw, sizeof tw);
+    fprintf(stderr, "  [cull] program at %u: %s%s%s, slice %u, oPos types x %s y %s w %s, den %d%s\n",
             s_xfp.start, sl->eligible ? "eligible" : "not eligible", sl->eligible ? "" : ": ",
-            sl->eligible ? "" : sl->why, sl->n, sl->tx, sl->ty, sl->tw, sl->den,
+            sl->eligible ? "" : sl->why, sl->n, tx, ty, tw, sl->den,
             sl->fast ? ", fast form" : "");
     for (i = 0; i < sl->n; i++) {
         const Nv2aVshIns *in = &sl->ins[i];
@@ -2025,6 +2045,55 @@ static const Nv2aVshSlice *slice_for_program(void)
     return &e->sl;
 }
 
+#define NV2A_REG_VA 0xFD000000u         /* the NV2A's register window in the guest */
+
+/* 1 if guest bytes [first, end) lie inside one mapped window: RAM and its
+ * mirror views from 0, the contiguous window, or the tiled aperture (which
+ * shows RAM again below the NV2A registers). */
+static int guest_span_ok(uint64_t first, uint64_t end)
+{
+    const uint64_t ram = xbox_GetMappedSize();
+    const uint64_t tiled = ram < (uint64_t)NV2A_REG_VA - XBOX_TILED_BASE
+                         ? ram : (uint64_t)NV2A_REG_VA - XBOX_TILED_BASE;
+
+    if (!ram || end < first)
+        return 0;
+    if (end <= ram * (1u + XBOX_NUM_MIRRORS))
+        return 1;
+    if (first >= XBOX_CONTIG_BASE && end <= (uint64_t)XBOX_CONTIG_BASE + XBOX_CONTIG_SIZE)
+        return 1;
+    return first >= XBOX_TILED_BASE && end <= (uint64_t)XBOX_TILED_BASE + tiled;
+}
+
+/* Every array the batch [lo, lo + n) reads lies in guest memory; else the
+ * batch is dropped (said once): a stale offset must not read past the map. */
+static int arrays_in_guest(uint32_t lo, uint32_t n)
+{
+    static int said;
+    uint32_t a;
+
+    if (s_gpu.inline_active)
+        return 1;                           /* bounded by the inline buffer */
+    for (a = 0; a < NV_VERTEX_ATTRS; a++) {
+        const VertexAttr *at = &s_gpu.attr[a];
+        uint64_t first, end;
+        if (!at->size || !at->stride || !at->offset)
+            continue;
+        first = (uint64_t)at->offset + (uint64_t)lo * at->stride;
+        end = first + (uint64_t)(n - 1) * at->stride + nv2a_attr_inline_bytes(at->type, at->size);
+        if (guest_span_ok(first, end))
+            continue;
+        if (!said) {
+            said = 1;
+            fprintf(stderr, "  [GPU] batch skipped: attribute %u reads 0x%llX..0x%llX, outside guest"
+                            " memory (said once)\n", a, (unsigned long long)first,
+                    (unsigned long long)end);
+        }
+        return 0;
+    }
+    return 1;
+}
+
 /* Where the position array of vertices [lo, lo + n) starts, or NULL. */
 static const uint8_t *pos_bytes(uint32_t lo, uint32_t n)
 {
@@ -2040,6 +2109,9 @@ static const uint8_t *pos_bytes(uint32_t lo, uint32_t n)
         return (const uint8_t *)s_gpu.inline_buf + first;
     }
     if (!a->offset)
+        return NULL;
+    if (!guest_span_ok(first, first + (uint64_t)(n - 1) * a->stride
+                                     + nv2a_attr_inline_bytes(a->type, a->size)))
         return NULL;
     return (const uint8_t *)xbox_GetMemoryOffset() + first;
 }
@@ -2284,7 +2356,6 @@ static void send_raw(void)
     uint16_t present = 0, direct = 0;
     int is_inline = s_gpu.inline_active;
 
-    cur_values_ready();
     lo = hi = s_gpu.idx[0];
     for (i = 1; i < s_gpu.idx_count; i++) {
         if (s_gpu.idx[i] < lo) lo = s_gpu.idx[i];
@@ -2293,6 +2364,8 @@ static void send_raw(void)
     n = hi - lo + 1;
     if (n > (1u << 20))
         return;                                 /* not a real batch */
+    if (!arrays_in_guest(lo, n))
+        return;
     if (offscr_skip(lo, n)) {
         s_gpu.drawn_offset = s_gpu.color_offset;
         s_gpu.drawn_pitch = s_gpu.pitch;
@@ -2821,7 +2894,6 @@ static int imm_vertex_method(uint32_t method, uint32_t param)
 
     /* Every SET_VERTEX_DATA* write sets the attribute's current value first;
      * the immediate-vertex handling below reads it. */
-    cur_values_ready();
     if (nv2a_vertex_data(method, param, s_gpu.attr_const))
         s_gpu.attr_const_gen = gen_next(s_gpu.attr_const_gen);
 
@@ -2942,7 +3014,7 @@ static int rs_capture(uint32_t method, uint32_t param)
 
 static volatile uint32_t *nv_reg(uint32_t off)
 {
-    return (volatile uint32_t *)((uint8_t *)xbox_GetMemoryOffset() + 0xFD000000u + off);
+    return (volatile uint32_t *)((uint8_t *)xbox_GetMemoryOffset() + NV2A_REG_VA + off);
 }
 
 static void nv_set(uint32_t off, uint32_t bits)   { *nv_reg(off) |= bits; }
@@ -2956,20 +3028,26 @@ static volatile LONG s_retire_pending;
 static HANDLE        s_drv_wake;     /* trap taken / flip retired */
 static uint32_t      s_swm_count;
 
-static HANDLE drv_wake_event(void)
+static pthread_once_t s_drv_wake_once = PTHREAD_ONCE_INIT;
+
+static void drv_wake_create(void)
 {
-    if (!s_drv_wake) {
-        HANDLE e = CreateEventA(NULL, FALSE, FALSE, NULL);
-        if (InterlockedCompareExchangePointer((PVOID volatile *)&s_drv_wake, e, NULL))
-            CloseHandle(e);
-    }
-    return s_drv_wake;
+    s_drv_wake = CreateEventA(NULL, FALSE, FALSE, NULL);   /* auto-reset, unsignalled */
+}
+
+/* The game's hooks may signal from their own threads before the first method,
+ * so the event is made on first use by whichever thread gets there. */
+static void drv_wake_signal(void)
+{
+    pthread_once(&s_drv_wake_once, drv_wake_create);
+    SetEvent(s_drv_wake);
 }
 
 /* Up to 1 ms: a missed signal costs no more than that. */
 static void drv_wake_wait(void)
 {
-    WaitForSingleObject(drv_wake_event(), 1);
+    pthread_once(&s_drv_wake_once, drv_wake_create);
+    WaitForSingleObject(s_drv_wake, 1);
 }
 
 static int swm_try_lock(void)
@@ -2996,7 +3074,7 @@ void nv2a_pb_trap_taken(void)
     nv_clear(NV_PGRAPH_INTR, 1);
     nv_clear(NV_PMC_INTR_0, NV_PMC_PGRAPH);
     InterlockedExchange(&s_swm_done, 1);
-    SetEvent(drv_wake_event());
+    drv_wake_signal();
 }
 
 static void swm_post(uint32_t method, uint32_t param)
@@ -3105,7 +3183,7 @@ void nv2a_pb_flip_retired(unsigned n)
     InterlockedExchange(&s_retire_hooked, 1);
     if (n > 0 && n < 0x10000u) {
         InterlockedExchangeAdd(&s_retire_pending, (LONG)n);
-        SetEvent(drv_wake_event());
+        drv_wake_signal();
     }
 }
 
@@ -3154,6 +3232,16 @@ static void stall_for_retire(void)
 
 void nv2a_pb_exec_report(void);
 
+/* State the first method finds: empty dirty-rectangle bounds and the
+ * attributes' reset current values (generation 1: never 0 once set up). */
+static void gpu_power_on(void)
+{
+    s_gpu.min_x = s_gpu.min_y = 1e30f;
+    s_gpu.max_x = s_gpu.max_y = -1e30f;
+    memcpy(s_gpu.attr_const, k_current_value_reset, sizeof s_gpu.attr_const);
+    s_gpu.attr_const_gen = 1;
+}
+
 void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
 {
     static int inited;
@@ -3192,8 +3280,7 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
     }
     if (!inited) {
         inited = 1;
-        s_gpu.min_x = s_gpu.min_y = 1e30f;
-        s_gpu.max_x = s_gpu.max_y = -1e30f;
+        gpu_power_on();
     }
     /* Bring-up: the first parameters each surface method carries. A wrong
      * pitch or clip is indistinguishable from a method never arriving unless

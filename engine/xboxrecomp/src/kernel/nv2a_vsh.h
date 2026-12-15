@@ -72,13 +72,20 @@ int nv2a_vsh_run(const uint32_t (*prog)[4], uint32_t start, const float (*in)[4]
 
 #define NV2A_VSH_SLICE_MAX 64
 
+/* What a value is as a function of the position: any = not provable; else a
+ * numerator of degree deg (0 constant, 1 affine), over the denominator of kept
+ * RCP/RCC number den when has_den. */
+typedef struct {
+    uint8_t any, deg, has_den, den;
+} Nv2aVshType;
+
 typedef struct {
     int eligible;
     const char *why;                /* reason when not eligible */
     uint32_t n;                     /* kept instructions */
     Nv2aVshIns ins[NV2A_VSH_SLICE_MAX];
     int den;                        /* kept index of the RCP/RCC that divides, -1 none */
-    int tx, ty, tw;                 /* oPos types (see nv2a_vsh.c), for traces */
+    Nv2aVshType tx, ty, tw;         /* oPos types, for traces */
     /* XDK fast form: constants of the rows for x, y, w, the scale and offset */
     int fast, fast_rcc;
     uint32_t c_x, c_y, c_w, c_scale, c_off;

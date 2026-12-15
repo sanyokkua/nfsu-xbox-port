@@ -258,16 +258,14 @@ int nv2a_vsh_run(const uint32_t (*prog)[4], uint32_t start, const float (*in)[4]
 
 #define LIVE_A0 (1ull << 52)
 
+/* A write mask has x in bit 3 and w in bit 0; liveness has x in the low bit. */
+static const uint8_t k_mask_to_comps[16] = {
+    0x0, 0x8, 0x4, 0xC, 0x2, 0xA, 0x6, 0xE, 0x1, 0x9, 0x5, 0xD, 0x3, 0xB, 0x7, 0xF
+};
+
 static uint64_t mask_bits(uint32_t reg, uint32_t mask)
 {
-    uint64_t b = 0;
-    int k;
-    if (reg >= NV2A_VSH_TEMPS)
-        return 0;
-    for (k = 0; k < 4; k++)
-        if (mask & (8u >> k))
-            b |= 1ull << (4 * reg + k);
-    return b;
+    return reg < NV2A_VSH_TEMPS ? (uint64_t)k_mask_to_comps[mask & 15u] << (4u * reg) : 0;
 }
 
 static uint64_t mac_writes(const Nv2aVshIns *in)
@@ -349,111 +347,120 @@ static uint64_t ilu_reads(const Nv2aVshIns *in, uint32_t need)
     }
 }
 
-/* Types of a value over a batch, as a function of the position p:
- * K constant, A affine in p, KD(d) constant / D, AD(d) affine / D, where D is
- * the (affine) input of kept RCP/RCC number d; X anything else. */
-#define T_K 0
-#define T_A 1
-#define T_X 2
-#define T_KD(d) (16 + 2 * (d))
-#define T_AD(d) (17 + 2 * (d))
-#define T_DEN(t) ((t) >= 16)
-#define T_DIDX(t) (((t) - 16) / 2)
-#define T_NUMA(t) (((t) - 16) & 1)
+/* The type of a value over a batch, as a function of the position p: a
+ * numerator that is constant (deg 0) or affine (deg 1) in p, optionally over
+ * the denominator D of one kept RCP/RCC (D itself affine in p), or `any`.
+ * All-zero is "constant", the state of every temp before the program runs. */
+typedef Nv2aVshType VType;
 
-static int t_add(int a, int b)
+static const VType VT_ANY = { 1, 0, 0, 0 };
+static const VType VT_AFFINE = { 0, 1, 0, 0 };
+
+static int vt_const(VType t) { return !t.any && !t.deg && !t.has_den; }
+static int vt_affine(VType t) { return !t.any && t.deg == 1 && !t.has_den; }
+
+static VType vt_over(uint32_t den)
 {
-    if (a == T_X || b == T_X)
-        return T_X;
-    if (a == T_K)
-        return T_DEN(b) ? T_AD(T_DIDX(b)) : b;
-    if (b == T_K)
-        return T_DEN(a) ? T_AD(T_DIDX(a)) : a;
-    if (a == T_A && b == T_A)
-        return T_A;
-    if (T_DEN(a) && T_DEN(b) && T_DIDX(a) == T_DIDX(b))
-        return (T_NUMA(a) || T_NUMA(b)) ? T_AD(T_DIDX(a)) : T_KD(T_DIDX(a));
-    return T_X;
+    VType t = { 0, 0, 1, (uint8_t)den };
+    return t;
 }
 
-static int t_mul(int a, int b)
+/* a + b: bring both over the shared denominator first. */
+static VType vt_add(VType a, VType b)
 {
-    if (a == T_X || b == T_X)
-        return T_X;
-    if (a == T_K)
-        return b;
-    if (b == T_K)
-        return a;
-    if (a == T_A && T_DEN(b) && !T_NUMA(b))
-        return T_AD(T_DIDX(b));
-    if (b == T_A && T_DEN(a) && !T_NUMA(a))
-        return T_AD(T_DIDX(a));
-    return T_X;
+    VType r = { 0, 0, 0, 0 };
+    unsigned da = a.deg, db = b.deg;
+
+    if (a.any || b.any || (a.has_den && b.has_den && a.den != b.den))
+        return VT_ANY;
+    if (a.has_den != b.has_den) {        /* x + n/D = (x*D + n)/D */
+        if (a.has_den) db++; else da++;
+        r.has_den = 1;
+        r.den = a.has_den ? a.den : b.den;
+    } else if (a.has_den) {
+        r.has_den = 1;
+        r.den = a.den;
+    }
+    r.deg = (uint8_t)(da > db ? da : db);
+    return r.deg > 1 ? VT_ANY : r;
+}
+
+/* a * b: degrees add; a second denominator is never linear-fractional. */
+static VType vt_mul(VType a, VType b)
+{
+    VType r = { 0, 0, 0, 0 };
+
+    if (a.any || b.any || (a.has_den && b.has_den))
+        return VT_ANY;
+    r.deg = (uint8_t)(a.deg + b.deg);
+    r.has_den = (uint8_t)(a.has_den | b.has_den);
+    r.den = a.has_den ? a.den : b.den;
+    return r.deg > 1 ? VT_ANY : r;
+}
+
+static VType vt_const_or_any(int is_const)
+{
+    VType k = { 0, 0, 0, 0 };
+    return is_const ? k : VT_ANY;
 }
 
 typedef struct {
-    int r[NV2A_VSH_TEMPS][4];
-    int a0;
+    VType r[NV2A_VSH_TEMPS][4];
+    int a0_const;
 } Types;
 
-static void src_types(const Nv2aVshIns *in, int k, const Types *T, int out[4])
+static void src_types(const Nv2aVshIns *in, int k, const Types *T, VType out[4])
 {
     const Nv2aVshSrc *s = &in->s[k];
     int j;
     for (j = 0; j < 4; j++) {
         if (s->mux == 1)
-            out[j] = s->temp < NV2A_VSH_TEMPS ? T->r[s->temp][s->sw[j]] : T_K;
+            out[j] = s->temp < NV2A_VSH_TEMPS ? T->r[s->temp][s->sw[j]] : vt_const_or_any(1);
         else if (s->mux == 2)
-            out[j] = in->input == 0 ? T_A : T_X;
-        else if (s->mux == 3)
-            out[j] = (in->rel && T->a0 != T_K) ? T_X : T_K;
+            out[j] = in->input == 0 ? VT_AFFINE : VT_ANY;
         else
-            out[j] = T_K;
+            out[j] = vt_const_or_any(s->mux != 3 || !in->rel || T->a0_const);
     }
 }
 
 static void type_step(const Nv2aVshIns *in, int kept_index, Types *T)
 {
-    int A[4], B[4], C[4], m[4] = { T_K, T_K, T_K, T_K }, l[4] = { T_K, T_K, T_K, T_K };
-    int k, d;
+    VType A[4], B[4], C[4], m[4], l[4], d;
+    int k;
 
+    memset(m, 0, sizeof m);
+    memset(l, 0, sizeof l);
     src_types(in, 0, T, A);
     src_types(in, 1, T, B);
     src_types(in, 2, T, C);
     switch (in->mac) {
     case VSH_MOV: memcpy(m, A, sizeof m); break;
-    case VSH_MUL: for (k = 0; k < 4; k++) m[k] = t_mul(A[k], B[k]); break;
-    case VSH_ADD: for (k = 0; k < 4; k++) m[k] = t_add(A[k], C[k]); break;
-    case VSH_MAD: for (k = 0; k < 4; k++) m[k] = t_add(t_mul(A[k], B[k]), C[k]); break;
+    case VSH_MUL: for (k = 0; k < 4; k++) m[k] = vt_mul(A[k], B[k]); break;
+    case VSH_ADD: for (k = 0; k < 4; k++) m[k] = vt_add(A[k], C[k]); break;
+    case VSH_MAD: for (k = 0; k < 4; k++) m[k] = vt_add(vt_mul(A[k], B[k]), C[k]); break;
     case VSH_DP3: case VSH_DPH: case VSH_DP4:
-        d = t_add(t_add(t_mul(A[0], B[0]), t_mul(A[1], B[1])), t_mul(A[2], B[2]));
-        if (in->mac == VSH_DPH) d = t_add(d, B[3]);
-        if (in->mac == VSH_DP4) d = t_add(d, t_mul(A[3], B[3]));
+        d = vt_add(vt_add(vt_mul(A[0], B[0]), vt_mul(A[1], B[1])), vt_mul(A[2], B[2]));
+        if (in->mac == VSH_DPH) d = vt_add(d, B[3]);
+        if (in->mac == VSH_DP4) d = vt_add(d, vt_mul(A[3], B[3]));
         m[0] = m[1] = m[2] = m[3] = d;
         break;
-    case VSH_DST: m[0] = T_K; m[1] = t_mul(A[1], B[1]); m[2] = A[2]; m[3] = B[3]; break;
+    case VSH_DST: m[1] = vt_mul(A[1], B[1]); m[2] = A[2]; m[3] = B[3]; break;
     case VSH_MIN: case VSH_MAX: case VSH_SLT: case VSH_SGE:
-        for (k = 0; k < 4; k++) m[k] = (A[k] == T_K && B[k] == T_K) ? T_K : T_X;
+        for (k = 0; k < 4; k++) m[k] = vt_const_or_any(vt_const(A[k]) && vt_const(B[k]));
         break;
-    case VSH_ARL: T->a0 = A[0] == T_K ? T_K : T_X; break;
+    case VSH_ARL: T->a0_const = vt_const(A[0]); break;
     default: break;
     }
-    switch (in->ilu) {
-    case VSH_IMOV: memcpy(l, C, sizeof l); break;
-    case VSH_RCP: case VSH_RCC:
-        d = C[0] == T_K ? T_K : C[0] == T_A ? T_KD(kept_index) : T_X;
+    if (in->ilu == VSH_IMOV) {
+        memcpy(l, C, sizeof l);
+    } else if (in->ilu) {
+        if (in->ilu == VSH_RCP || in->ilu == VSH_RCC)
+            d = vt_const(C[0]) ? C[0] : vt_affine(C[0]) ? vt_over((uint32_t)kept_index) : VT_ANY;
+        else if (in->ilu == VSH_LIT)
+            d = vt_const_or_any(vt_const(C[0]) && vt_const(C[1]) && vt_const(C[3]));
+        else
+            d = vt_const_or_any(vt_const(C[0]));
         l[0] = l[1] = l[2] = l[3] = d;
-        break;
-    case VSH_LIT:
-        d = (C[0] == T_K && C[1] == T_K && C[3] == T_K) ? T_K : T_X;
-        l[0] = l[1] = l[2] = l[3] = d;
-        break;
-    default:
-        if (in->ilu) {
-            d = C[0] == T_K ? T_K : T_X;
-            l[0] = l[1] = l[2] = l[3] = d;
-        }
-        break;
     }
     if (in->mac && in->mac != VSH_ARL && in->dest < NV2A_VSH_TEMPS)
         for (k = 0; k < 4; k++)
@@ -563,7 +570,7 @@ void nv2a_vsh_slice(const uint32_t (*prog)[4], uint32_t start, Nv2aVshSlice *out
 
     memset(out, 0, sizeof *out);
     out->den = -1;
-    out->tx = out->ty = out->tw = T_X;
+    out->tx = out->ty = out->tw = VT_ANY;
     for (s = start; s < NV2A_VSH_SLOTS; s++) {
         nv2a_vsh_decode(prog[s], &all[n]);
         if (all[n].out_mask && !all[n].out_file) {
@@ -608,20 +615,19 @@ void nv2a_vsh_slice(const uint32_t (*prog)[4], uint32_t start, Nv2aVshSlice *out
     }
 
     memset(&T, 0, sizeof T);           /* every temp starts as constant 0 */
+    T.a0_const = 1;
     for (i = 0; i < out->n; i++)
         type_step(&out->ins[i], (int)i, &T);
     out->tx = T.r[NV2A_VSH_OPOS][0];
     out->ty = T.r[NV2A_VSH_OPOS][1];
     out->tw = T.r[NV2A_VSH_OPOS][3];
-    if ((out->tw != T_K && out->tw != T_A) || out->tx == T_X || out->ty == T_X) {
+    /* w must be affine (no denominator); x and y may share one denominator */
+    if (out->tw.any || out->tw.has_den || out->tx.any || out->ty.any
+        || (out->tx.has_den && out->ty.has_den && out->tx.den != out->ty.den)) {
         out->why = "oPos type";
         return;
     }
-    if (T_DEN(out->tx) && T_DEN(out->ty) && T_DIDX(out->tx) != T_DIDX(out->ty)) {
-        out->why = "oPos type";
-        return;
-    }
-    out->den = T_DEN(out->tx) ? T_DIDX(out->tx) : T_DEN(out->ty) ? T_DIDX(out->ty) : -1;
+    out->den = out->tx.has_den ? out->tx.den : out->ty.has_den ? out->ty.den : -1;
     out->eligible = 1;
     out->why = "";
     find_fast_form(out);
