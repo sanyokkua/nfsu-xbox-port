@@ -6,7 +6,8 @@
 #   tools/bench.sh <binary> <stage> <label>
 # Stages: see the table in stage_def below (the only place that lists them). The frame rate is the step lock's: 30 fps by
 # default, 60 with the tweak (NFSU2_FPS60=1): stage raw60, or BENCH_LOCK=60 for any other stage.
-# Quiet check: refuses to start unless the 1-min load average is < 1.5 and no other *_recomp process runs
+# Quiet check: refuses to start unless the CPU is at least 75 % idle over 3 s (top) and no other *_recomp process runs.
+# (Not the load average: on macOS it counts idle background threads and stays near 3-4 on an idle Mac.)
 # (BENCH_FORCE=1 skips it, for dry runs only; the rows are marked "forced" and are NOT valid measurements).
 # Env: BENCH_GAME   extracted disc folder (default: what scratch/nfsu-migrate/bin/route.sh clones)
 #      BENCH_CACHE  persistent per-binary working dirs (shader caches stay warm there)
@@ -68,6 +69,7 @@ case "${BENCH_LOCK:-30}" in 30) ;; 60) [ "$STAGE" = raw30 ] || SENV="NFSU2_FPS60
 # -----------------------------------------------------------------------------------------------------------------
 
 load1() { sysctl -n vm.loadavg | awk '{print $2}'; }
+idle3() { top -l 2 -n 0 -s 3 | awk '/CPU usage/ {v=$7} END {sub("%","",v); print v+0}'; }
 others() { ps -axo comm= | awk -F/ '$NF ~ /_recomp$/ {print $NF}' | sort -u | tr '\n' ' '; }
 power() { pmset -g batt | head -1 | sed -n "s/.*'\(.*\)'.*/\1/p"; }
 thermal() {
@@ -80,8 +82,9 @@ if [ "${BENCH_FORCE:-0}" = 1 ]; then
   NOTE="forced"
   echo "bench: BENCH_FORCE=1, quiet check skipped (load $LOAD0, other: ${OTHERS:-none}); rows are marked 'forced', not a valid measurement" >&2
 else
-  if ! awk -v l="$LOAD0" 'BEGIN{exit !(l < 1.5)}'; then
-    echo "bench: refusing to start: 1-min load average is $LOAD0 (must be under 1.5). Wait for the machine to go quiet." >&2; exit 3
+  IDLE0="$(idle3)"
+  if ! awk -v i="$IDLE0" 'BEGIN{exit !(i >= 75)}'; then
+    echo "bench: refusing to start: the CPU is $IDLE0 % idle (must be at least 75). Wait for the machine to go quiet." >&2; exit 3
   fi
   if [ -n "$OTHERS" ]; then
     echo "bench: refusing to start: another *_recomp process is running: $OTHERS" >&2; exit 3
