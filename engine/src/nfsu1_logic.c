@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MIT */
 /* Copyright (c) 2026 sanyokkua and contributors. MIT License (see LICENSES/MIT.txt).
  *
  * Decisions that need no runtime and no guest: the save scan, the timer watchdog's pass, the HUD edge rule, the

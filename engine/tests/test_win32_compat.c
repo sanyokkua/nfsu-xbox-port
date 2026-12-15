@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT */
+/* Copyright (c) 2026 sanyokkua and contributors */
 /* Unit tests for win32_compat.c: the handle registry, PulseEvent and the event
  * waiter count, delete on close, InterlockedOr/And and GetThreadId.
  * Plain C; exit code 0 = pass. */

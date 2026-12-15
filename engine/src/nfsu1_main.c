@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MIT */
 /* Copyright (c) 2026 sanyokkua and contributors. MIT License (see LICENSES/MIT.txt).
  *
  * Boot of NFS Underground (Xbox): load default.xbe, bring up the runtime, run the lifted entry point. The order

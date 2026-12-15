@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT */
+/* Copyright (c) 2026 sanyokkua and contributors */
 /* The no-window half of xbox_video. The kernel, the pushbuffer executor and the USB pad call these; the Metal
  * renderer owns the window and the movies are played by the title itself, so nothing is drawn or played here. */
 #include <stdint.h>

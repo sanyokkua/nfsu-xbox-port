@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MIT */
 /* Copyright (c) 2026 sanyokkua and contributors. MIT License (see LICENSES/MIT.txt).
  *
  * Helpers that run on host threads and never execute guest code: the save search for NFSU1_AUTOLOAD, the thread

@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MIT */
 /* Copyright (c) 2026 sanyokkua and contributors. MIT License (see LICENSES/MIT.txt).
  * nfsu1_options_game.c: file parse and write, row steps, the overlay's get/set, RECOMP_GL_SCALE. The renderer's
  * switches are plain variables here. Runs in a fresh temporary folder (the file is relative to the working dir). */

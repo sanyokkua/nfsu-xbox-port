@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 sanyokkua and contributors
 """Check that a default.xbe is the NFSU1 NTSC-U build this port is made for.
 
 Every section's raw size and the SHA-1 digest stored in its header must match the reference (the values are

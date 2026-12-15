@@ -1,4 +1,6 @@
 #!/bin/bash
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 sanyokkua and contributors
 # tests/post/run.sh <plain dump .bmp>: build and run the offline harness (macOS, Metal).
 # The old post shaders (the removed implementation, commit ab5cb17) are written from git history to a scratch
 # file and compared with the new ones on the same input; without that commit in the history the comparison is skipped.

@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MIT */
 /* Copyright (c) 2026 sanyokkua and contributors. MIT License (see LICENSES/MIT.txt).
  * nfsu1_logic.c on a temporary save tree and on fake guest memory. */
 #include "nfsu1_game.h"
