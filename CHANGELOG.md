@@ -25,6 +25,13 @@ and choose **Rebuild**: it does not ask for the disc again, and your saves and s
 
 ### Settings menu
 
+- **Picture** is now 4:3 (the Xbox's own), 16:9 (the default) or **Screen** (this display's shape, up to 16:9). The game is
+  drawn at that shape: the wider view, the race display and the menus all fit it, so a 16:10 Mac fills its screen with no
+  bars and nothing is cut off. The old Fill zoomed the 16:9 picture and cut its sides (the lap times, the standings, the
+  speedometer and the pause menu lost their edges); it is gone, and a saved Fill becomes 16:9.
+- The help under the settings now always shows in full: its panel grows to fit the longest text of the section (it dropped
+  the lines past the fourth). The About text is spread over its three columns.
+- The FPS number is green at the game's own 30 and above (it was red at 30), yellow below 29, red below 24.
 - Effects now start Off, the Xbox's own look; Bloom (the glow on bright lights) is one step to the right. A value you
   saved earlier stays.
 - New settings menu over the game (the kit's, drawn on Metal): Graphics, Sound, Controls, Tweaks, Other and About, a pad and
@@ -34,7 +41,7 @@ and choose **Rebuild**: it does not ask for the disc again, and your saves and s
 - Display mode: going back to a window from full screen gives the window its normal size again (it stayed nearly as big as
   the screen).
 - Help texts corrected for Square Pixels (the scene does not change, only the sharpness), Gamma (Warm is also darker) and
-  Show FPS (the number is red at 30 fps). Every row is proven or marked in `docs/settings-audit.md`.
+  Show FPS. Every row is proven or marked in `docs/settings-audit.md`.
 - Controls: the Back + Start chord that opens the menu no longer reaches the game (before, the first of the two buttons
   could). Back or Start alone reaches the game 0.12 s late, or at once when let go sooner.
 - The list now always ends above the help panel and scrolls so the row you are on is fully visible. In Controls the lines

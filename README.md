@@ -118,7 +118,7 @@ The sections, in order (the choices rise from left to right; the first one is th
 |---|---|---|---|
 | Graphics | Display mode | Window, **Full Screen** | at once (F11 also switches it, for this run) |
 | | Resolution Scale | 1x, 1.5x, 2x, 2.5x, **4x** | at once |
-| | Picture | **Fit** (the whole 16:9 picture), Fill (a narrower screen filled, the sides cut) | after a restart |
+| | Picture | 4:3 (the Xbox's), **16:9**, Screen (this display's shape, up to 16:9: no bars on a 16:10 Mac); never cut | after a restart |
 | | Show FPS | **Off**, On: two numbers in a corner without a box, the top one the frames shown each second, the bottom one the slowest frame of that second in milliseconds | at once (also **Cmd+Option+F**) |
 | | FPS Corner | **Top left**, Top right, Bottom left, Bottom right | at once |
 | | FPS Size | Small, **Medium**, Large (the old size) | at once |
@@ -185,12 +185,13 @@ To remove the game, use **Remove** in the installer, or delete **NFS Underground
   external display and older Macs were not measured. Frames appear about 9 ms later than in 0.1.x (the price of an even pace).
 - **4x scale and 16x filtering are on by default and are not the Xbox's look** (sharper, same scene). Original is 1x. The help
   texts "movies stay as they were" and "movies change too" (Resolution Scale, Gamma) are not checked.
-- **Picture: Fill** cuts the sides of the 16:9 picture and hides the corners of the race display; Fit (the default) shows
-  bars on a 16:10 screen. There is no 120 fps, draw distance or 16:10 HUD (they need NFSU1's own addresses).
+- **Picture:** 16:9 (the default) shows thin bars on a 16:10 Mac; choose Screen to fill it. Screen gives 16:9 with bars on a
+  display wider than 16:9 (ultrawide is not tested). The front end's 3D scenes are cropped top and bottom to the shape, as at
+  16:9 before. There is no 120 fps or draw distance setting (they need NFSU1's own addresses).
 - **Only the USA Xbox disc.** The installer refuses other editions.
 - **One loading screen showed a flat yellow rectangle** instead of its picture in a play test of 0.2.0; it was not seen again on
-  the test route or in a recording, so the cause is unknown. Light glares were also seen to look smudged at times (not
-  investigated yet).
+  the test route or in a recording, so the cause is unknown. Light glares can look soft or smeared: that is the
+  game's own halo around lights and its speed blur (also with Effects Off), not compared with a real Xbox.
 - **Licences** (see [docs/PORTING.md](docs/PORTING.md), "GPL and licence blockers"):
   - the sound chip (xemu's audio, in xboxrecomp) is **LGPL-2.1-or-later**: the installer links it on your Mac so it can be
     relinked, and its text is in [LICENSES/](LICENSES/);

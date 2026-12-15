@@ -111,7 +111,7 @@ The two trees were compared file by file (nfsu1-sw's `xboxrecomp/` against the N
   defines them; with no definition the link fails ("Undefined symbols"), so the runtime now has weak no-op definitions.
 - **16:10 screens:** NFSU2's presenter fills a 16:10 Mac screen by cutting the 16:9 picture's sides and moves NFSU2's HUD inward.
   NFSU1's HUD reaches the picture's edges (laps top left, speedometer bottom right) and has no mover, so NFSU1 shows the whole
-  picture with thin bars by default (`NFSU2_SCREEN=fit`); the menu's Display > Picture switches to Fill.
+  picture with thin bars by default (`NFSU2_SCREEN=fit`). Fill (the cut) was removed on 2026-12-15: see "Picture shape".
 - A first Settings window (patch 0006, an AppKit panel) taught one thing: SDL's menu already has a **Settings…** item that does
   nothing, so adding one gives two, and Cmd+, goes to SDL's. The NFSU2 port takes SDL's item over; so does the menu here.
 
@@ -640,6 +640,36 @@ frames; 0.2.0 = `d48004b`, 0.1.4 = `master` built from the same disc):
 **Not verified:** the yellow rectangle on one loading screen (owner's shot, at 4x scale): not seen on the route's loading
 screen nor in the 19-minute play recording, so it is not known whether this fix covers it. The fix was not run at the
 owner's settings (full screen, 4x scale, anti-aliasing, 16x anisotropic filtering) or with a person playing.
+
+## Picture shape: drawn at 4:3, 16:9 or the screen's shape, never cut (2026-12-15)
+
+**Seen** (owner's play test of 0.2.0, full screen on a 16:10 MacBook, Picture = Fill): the race display lost its edges
+("Current:" -> "rrent:", the standings' names, the speedometer's MPH), the pause menu sat on the left edge, the front end's EA
+logo was cut.
+
+**Cause:** Fill did not draw a 16:10 picture; it zoomed the 16:9 one until it filled the height and cut the sides
+(`nv2a_post_crop`). Hor+, the race HUD shift, the menu un-squeeze and square pixels were fixed at 16:9 (0.75, 4/3,
+640/6 = 106.7), so the HUD stood at the 16:9 edges, outside the kept columns.
+
+**Fix:** one shape for the whole picture, `xbox_video_aspect()` (`RECOMP_ASPECT`, limited to 4:3..16:9, default 16:9), with
+`wide` = shape x 3/4:
+- Hor+ (race 3D): projection m00 x 1/wide; front end 3D: m11 x wide (crops top and bottom, as at 16:9);
+- race 2D pass: m00 x 1/wide; HUD objects move outward by 320 x (wide - 1) (`nfsu1_hud_shift(centre, aspect)`; 106.7 at
+  16:9, 64 at 16:10, 0 at 4:3); FEng menus un-squeezed by wide;
+- square pixels widen the 640 surface by wide; the present area is the whole picture at the shape, centred, bars where the
+  window differs (`nv2a_post_present_area`); the crop path and `recomp_hud_shown_fraction` are gone.
+The host sets the shape before the game starts (`set_picture_shape`: Picture row 4:3 / 16:9 / Screen, Screen = the main
+display's mode via `hc_picture_aspect`). 16:9 keeps the exact factors (1/wide is worked out in double: 0.75f).
+
+**Evidence:** unit tests (`hc_picture_aspect`, the HUD shift at 16:9, 16:10 and 4:3, the Picture row's values); a scripted
+Quick Race in a 1728x1117 window, presented-frame shots (`NFSU1_PAUSE_TEST` + `NFSU1_OVERLAY_SHOT`) at race step 450 and in the
+game's pause menu, at 16:9 (1.778), Screen (1.547) and 4:3: the race display and the pause menu are whole in all three.
+Not checked: a display wider than 16:9 (gets 16:9 with bars), full-screen Screen on an external display, every front-end
+screen at Screen (the 2D front end is the same stretched 640x480 picture at another width).
+
+**Also:** the settings help strip had a fixed height of 4 lines and dropped the rest (the Show FPS help, the About text);
+it now grows to the section's longest text (`menu_layout(W, H, help_lines)`, 4..16 lines), with a test that every help text
+shows to its last word. The FPS number was red at the game's normal 30; its colours are now against 30.
 
 ## Game clock: Xbox step lock (2026-12-15)
 
