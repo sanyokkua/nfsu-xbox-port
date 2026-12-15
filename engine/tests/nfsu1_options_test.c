@@ -24,6 +24,13 @@ int main(void)
     char dir[] = "/tmp/nfsu1-opt-XXXXXX", text[512];
     if (!mkdtemp(dir) || chdir(dir)) return 2;
 
+    /* no file, no variable: the game's own defaults, the ones the overlay table's `def` must name (nfsu1_table_test) */
+    unsetenv("RECOMP_GL_SCALE");
+    nfsu1_options_load();
+    CHECK(!strcmp(nfsu1_row_text(0), "On") && !strcmp(nfsu1_row_text(1), "4x") && !strcmp(nfsu1_row_text(2), "On"));
+    CHECK(!strcmp(nfsu1_row_text(3), "16x") && !strcmp(nfsu1_row_text(4), "On"));
+    nv2a_vk_scale_pct = 0;                  /* as at process start, for the RECOMP_GL_SCALE case below */
+
     /* no file, RECOMP_GL_SCALE=2.4: the row shows 2.5x, the renderer keeps following the variable */
     setenv("RECOMP_GL_SCALE", "2.4", 1);
     nfsu1_options_load();
