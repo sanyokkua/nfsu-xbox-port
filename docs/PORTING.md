@@ -891,6 +891,24 @@ opt-in was not used.
 - AC'97 plain mode (the game's default) unmapped the APU's 512 KB registers for the Windows fault trap; the lifter's
   block copies then crashed on them. Plain mode now leaves them mapped and logs the baseline line.
 
+**Review fixes (2026-12-15).**
+- The NV2A interrupt words (PMC_INTR_0, PCRTC_INTR_0, PGRAPH_INTR) are changed only by atomic and/or: the vblank tick,
+  the register threads and the executor's software-method traps set and clear different bits of the same words from
+  different threads, and a plain read-modify-write could drop one (a stalled trap or a flip that never retires).
+- `xbox_guest_thread_open` replaces a borrowed handle: the thread table hands out a new reference, taken under its
+  lock, which the caller closes.
+- `RECOMP_EXT_VMA=0` (or empty) turns the extended VMA off; the game default stays 1.
+- The APU sample counter is ticked in backing memory only where no device model owns the register (in plain mode the
+  emulated APU answers for it).
+- The timer thread and lock are made once (InitOnce); the watchdog's peek at a timer's event, and putting an
+  auto-reset signal back, happen under the timer lock.
+- A thread that ends while raised, or holding the guest lock, gives both back. The guest lock's wait holds off
+  pthread cancellation (TerminateThread) while its mutex is held. A wait-all over more than 64 host objects returns
+  STATUS_INVALID_PARAMETER instead of leaving some out.
+- **NtSuspendThread on POSIX may wait up to 100 ms.** The shim cannot stop a running thread, so it suspends only at a
+  safe point: while the target is inside a kernel call it is resumed, the caller yields, and it tries again, for at
+  most 100 ms; then it suspends anyway (the count is all the shim keeps).
+
 **Evidence** (shared, loaded machine: no timing claims; old = the step-lock branch built with the removed kernel):
 
 | Check | Result |
