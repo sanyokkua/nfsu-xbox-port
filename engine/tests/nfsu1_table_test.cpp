@@ -134,6 +134,18 @@ int main() {
   row_choose(kb, 1);
   CHECK(std::string(getenv("NFSU2_KEYBOARD")) == "1" && core().map.keys_mode == KEYS_NO_PAD);
 
+  // The defaults, one by one (docs/settings-audit.md): the Xbox's own value where the game had the setting, otherwise the
+  // port's choice. The game-owned rows must also name the game's own defaults (nfsu1_options_test).
+  static const char *const defaults[][2] = {
+    {"Display mode", "Full Screen"}, {"Resolution Scale", "4x"}, {"Picture", "Fit"}, {"Show FPS", "Off"},
+    {"Anti-Aliasing", "On"}, {"Anisotropic Filtering", "16x"}, {"Square Pixels", "On"}, {"Car Reflections", "On"},
+    {"Gamma", "Original"}, {"Effects", "Bloom"}, {"Master Volume", "100%"}, {"60 fps", "Off"},
+    {"Keyboard as Controller", "Without a controller"}};
+  for (const auto &d : defaults) {
+    const OverlayRow *r = find(d[0]);
+    CHECK(r != nullptr && std::string(r->choices[r->def]) == d[1]);
+  }
+
   // every section draws with every row focused
   RecordingDraw d;
   menu_open();

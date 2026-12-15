@@ -119,6 +119,8 @@ void apple_set_fullscreen(int on)
         SDL_SetWindowBordered(s_window, SDL_TRUE);
         SDL_SetWindowSize(s_window, s_win_w, s_win_h);
         SDL_SetWindowPosition(s_window, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED);
+        if (s_full_panel)
+            apple_window_resize(cocoa_window(), s_win_w, s_win_h);   // SDL still thinks the window has this size
     }
     s_fullscreen = on;
     fprintf(stderr, "[apple] full screen %s\n", on ? "on" : "off");

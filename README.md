@@ -58,7 +58,7 @@ You need an **Apple Silicon Mac with macOS 15 or newer** and your own disc image
 
 **A controller** works as on the Xbox: anything macOS knows (Xbox, PlayStation, MFi). Connect it before or while the game runs.
 
-**The keyboard** drives the game when no controller is connected (Settings > Input can make it always or never):
+**The keyboard** drives the game when no controller is connected (Settings > Controls can make it always or never):
 
 | Key | Xbox controller | In the game |
 |---|---|---|
@@ -83,32 +83,42 @@ game's frames is still seen once.
 | Open and close | **Back + Start** together | **F1** (on a MacBook **fn+F1**, unless the F-keys are set as standard keys) or **Cmd+,** |
 | Choose a setting | D-pad or left stick up/down | arrows up/down, or the mouse |
 | Change it | D-pad or left stick left/right, **A** | arrows left/right, Enter, or click the arrows |
-| Change page | **LB / RB** | Q / E, Tab |
+| Change section | **LB / RB** | Q / E, Tab |
 | Close | **B** | Esc |
 
 While the menu is open the game gets no input. **In a race the game pauses:** it shows its own pause menu, which stays
 when you close the settings menu; press Start (Enter) to drive on, as on the Xbox. Before the green light, in the results and
 in the game's menus the game keeps running. Back or Start pressed alone reaches the game 0.12 s late (at once when you let
-go sooner), so the Back + Start chord that opens the menu never reaches the game. Under the list, the chosen setting says what it does, **where** you will see it
-and, after a change, whether it was applied at once or needs a restart. At the bottom: **Reset page**, **Close** and **Quit Game**.
+go sooner), so the Back + Start chord that opens the menu never reaches the game. Under the list, the chosen setting says what
+it does, what you will see and what to watch out for. A **restart** tag shows while a setting waits for the next start. At
+the bottom: **Exit Game** (it asks first) and **Close Menu**.
 
-| Page | Setting | Choices | Applies |
+The sections, in order (the choices rise from left to right; the first one is the Xbox's own):
+
+| Section | Setting | Choices (default in bold) | Applies |
 |---|---|---|---|
-| Display | Display | Window, Full Screen | at once (F11 also switches it, for this run) |
-| | Resolution Scale | 1x, 1.5x, 2x, 2.5x, 4x (default) | at once |
-| | Picture | Fit (the whole 16:9 picture, default), Fill (a 16:10 screen filled, the sides cut) | after a restart |
-| Graphics | Anti-Aliasing, Anisotropic Filtering, Square Pixels, Car Reflections | Off/On, Off-16x | at once |
-| | Gamma | Original, Modern (brighter), Warm | at once |
-| | Effects | Off, Bloom (default), Bloom + Ambient Occlusion | at once |
-| Audio | Master Volume | 0-100% (50% default) | at once |
-| Input | Keyboard as Controller | Off, Without a controller (default), Always | after a restart |
-| Tweaks | 60 fps | Off (default: races at the Xbox's 30 fps), On (60 fps; changes the game: cars handle 1-3 % differently, experimental) | after a restart |
-| Advanced | Performance Overlay | frames per second and the slowest frame, top left | at once (also **Cmd+Option+F**) |
-| | Logs | opens the logs folder in Finder | |
+| Graphics | Display mode | Window, **Full Screen** | at once (F11 also switches it, for this run) |
+| | Resolution Scale | 1x, 1.5x, 2x, 2.5x, **4x** | at once |
+| | Picture | **Fit** (the whole 16:9 picture), Fill (a narrower screen filled, the sides cut) | after a restart |
+| | Show FPS | **Off**, On | at once (also **Cmd+Option+F**) |
+| | Anti-Aliasing | Off, **On** | at once |
+| | Anisotropic Filtering | Off, 2x, 4x, 8x, **16x** | at once |
+| | Square Pixels | Off, **On** | at once |
+| | Car Reflections | Off, **On** | at once |
+| | Gamma | **Original**, Modern (brighter), Warm | at once |
+| | Effects | Off, **Bloom**, Bloom + AO (ambient occlusion) | at once |
+| Sound | Master Volume | 0% to 100% in tens, **100%** | at once |
+| Controls | Keyboard as Controller | Off, **Without a controller**, Always | at once |
+| Tweaks | 60 fps | **Off** (races at the Xbox's 30 fps), On (60 fps; changes the game: cars handle 1 to 3 % differently, experimental) | after a restart |
+| Other | Game files, Saves, Logs | open the folder in Finder | |
+| | All settings | Reset to default | |
 
-Resolution Scale and the Graphics on/off rows are the same settings as the game's own **Options > Camera** (they sit
-there because the game's Display page has no room); changing them in either place changes both. The game's own sliders for music and
-effects are in its **Options > Audio**.
+Controls also holds the pad and keyboard diagram, the controller and key test, and "Keyboard keys: Reset to default". How
+each row was proven: [docs/settings-audit.md](docs/settings-audit.md).
+
+Resolution Scale, Anti-Aliasing, Anisotropic Filtering, Square Pixels and Car Reflections are the same settings as the game's own
+**Options > Camera** (they sit there because the game's Display page has no room); changing them in either place changes both.
+The game's own sliders for music and effects are in its **Options > Audio**.
 
 ### Saving and quitting
 

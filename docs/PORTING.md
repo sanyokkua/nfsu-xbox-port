@@ -574,6 +574,15 @@ nothing; the S30/S60 split once seen was the proof tool's own pad timing (fixed:
 - The readers of the stamps at +0x294, +0x238, +0x7C were not found (section 9); not seen to matter in any run.
 - Career, replays and split screen were not run with the lock.
 
+## Settings audit (2026-12-15)
+
+Every row of the settings menu was proven again in the running game, with the paused race frame as a fixed scene, the
+control shots, costs and the 60 fps step log: [settings-audit.md](settings-audit.md). Found and fixed: Display mode
+Window after Full Screen kept a window the size of the screen (SDL did not know the full-panel window's size; now
+`apple_window_resize`), a wrong Square Pixels help, Gamma Warm and Show FPS help, a Master Volume default of 50 % (now
+100 %), the README table. Open for the owner: the Effects default (Bloom is not the original look). The paused race
+frame is a good test bench: open the settings menu while driving, change one row, close, shot, put it back.
+
 ## Own Mac host (2026-12-15)
 
 The Mac host that came from nfsu2-ios (`apple_main.c`, `apple_perf.m`, and `apple_qos.c` in the platform library; no license

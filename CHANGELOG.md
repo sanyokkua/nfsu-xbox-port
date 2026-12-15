@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Settings: Master Volume now starts at 100 %, the game's own level (it was 50 %); a value you saved stays. Display mode:
+  going back to a window from full screen gives the window its normal size again (it stayed nearly as big as the
+  screen). Help texts corrected for Square Pixels (the scene does not change, only the sharpness), Gamma (Warm is also
+  darker) and Show FPS. Every row is proven or marked in `docs/settings-audit.md`.
 - Smooth picture: every frame now stays on screen for the same time, 4 refreshes of a 120 Hz display at 30 fps and 2
   at 60 fps. Before, 1 frame in 5 at 30 fps was shown a refresh early or late (a light judder). Frames appear about
   9 ms later than before.

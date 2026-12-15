@@ -114,8 +114,9 @@ static const OverlayRow g_rows[] = {
    "Fill hides the corners of the race display. Needs a restart.",
    k_screen, COUNT(k_screen), 0, 1, 0, "NFSU2_SCREEN", k_screen_v, 0, 0, 0, 0, 0, 0},
   {OV_GRAPHICS, 0, "Show FPS",
-   "Shows the frames per second and the slowest frame in a corner.", "Two small green and white numbers at the top left.",
-   "None. Cmd+Option+F also switches it.",
+   "Shows the frames per second and the slowest frame in a corner.",
+   "Two small numbers at the top left: the frames per second, then in white the slowest frame in milliseconds.",
+   "None. The races run at the Xbox's 30, so the first number is red there. Cmd+Option+F also switches it.",
    k_off_on, COUNT(k_off_on), 0, 0, 0, "NFSU2_FPS_COUNTER", k_01, apply_fps_counter, 0, 0, 0, 0, 0},
 
   {OV_GRAPHICS, "Quality", "Anti-Aliasing",
@@ -127,9 +128,9 @@ static const OverlayRow g_rows[] = {
    "16x costs a little speed on older Macs.",
    k_aniso, COUNT(k_aniso), 4, 0, 0, 0, 0, 0, get_aniso, set_aniso, 0, 0, 0},
   {OV_GRAPHICS, 0, "Square Pixels",
-   "Draws the wide picture with square dots instead of the Xbox's stretched ones.",
-   "More of the scene at the sides in races and the garage. The 2D menus do not change.",
-   "None.",
+   "Draws the picture on a grid of square dots instead of stretching the Xbox's 4:3 grid across the wide screen.",
+   "A slightly sharper picture, most of all on thin upright lines. The scene itself does not change.",
+   "A little slower at big scales.",
    k_off_on, COUNT(k_off_on), 1, 0, 0, 0, 0, 0, get_square, set_square, 0, 0, 0},
   {OV_GRAPHICS, 0, "Car Reflections",
    "Lets car paint and glass reflect the city around them.", "Shiny cars in races, the garage and the menus.",
@@ -137,7 +138,7 @@ static const OverlayRow g_rows[] = {
    k_off_on, COUNT(k_off_on), 1, 0, 0, 0, 0, 0, get_refl, set_refl, 0, 0, 0},
 
   {OV_GRAPHICS, "Look", "Gamma",
-   "Changes how bright the whole picture is.", "Original is the Xbox's look. Modern is brighter. Warm is a little yellower.",
+   "Changes how bright the whole picture is.", "Original is the Xbox's look. Modern is brighter. Warm is yellower and darker.",
    "Movies and menus change too.",
    k_gamma, COUNT(k_gamma), 0, 0, 0, "NFSU2_GAMMA", k_gamma_v, apply_gamma, 0, 0, 0, 0, 0},
   {OV_GRAPHICS, 0, "Effects",
@@ -150,7 +151,7 @@ static const OverlayRow g_rows[] = {
   {OV_SOUND, 0, "Master Volume",
    "Sets how loud the whole game is.", "Music, engines and effects all change together.",
    "None. The game's own sliders in Options > Audio still work on top.",
-   k_pct, COUNT(k_pct), 5, 0, 0, "NFSU2_VOLUME", k_pct_v, apply_volume, 0, 0, 0, 0, 0},
+   k_pct, COUNT(k_pct), 10, 0, 0, "NFSU2_VOLUME", k_pct_v, apply_volume, 0, 0, 0, 0, 0},
 
   // Tweaks: change the original game
   {OV_TWEAKS, 0, "60 fps",

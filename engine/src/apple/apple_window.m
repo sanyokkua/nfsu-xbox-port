@@ -88,3 +88,14 @@ void apple_window_restore(void *nswindow)
     w.level = NSNormalWindowLevel;
     w.hasShadow = YES;
 }
+
+/* Back in a window after the full-panel one: the size the player's window had (the window is SDL's, and SDL does not
+ * know that apple_window_full_panel() gave it the whole panel, so SDL_SetWindowSize(w, h) finds nothing to change). */
+void apple_window_resize(void *nswindow, int width_pt, int height_pt)
+{
+    NSWindow *w = (__bridge NSWindow *)nswindow;
+    if (!w || width_pt < 1 || height_pt < 1)
+        return;
+    [w setContentSize:NSMakeSize(width_pt, height_pt)];
+    [w center];
+}
