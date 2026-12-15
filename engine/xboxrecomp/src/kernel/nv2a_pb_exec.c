@@ -2005,9 +2005,9 @@ static const Nv2aVshSlice *slice_for_program(void)
     SliceSlot *e;
     uint64_t h;
 
-    s_offscr.lookups++;
     if (s_slice_mru && s_slice_mru_gen == s_xfp.pgen)
         return s_slice_mru;
+    s_offscr.lookups++;                     /* cache lookups past the reuse, since start */
     if (!s_slice_tab && !(s_slice_tab = (SliceSlot *)calloc(SLICE_CACHE, sizeof *s_slice_tab)))
         return NULL;
     h = nv2a_vsh_hash((const uint32_t (*)[4])s_xfp.prog, s_xfp.start);
@@ -2193,9 +2193,12 @@ static void offscr_report(void)
             s_offscr.eq_all / f, s_offscr.eq_but_consts / f, s_offscr.eq_but_cv / f);
     fflush(stderr);
     {
-        uint32_t mism = s_offscr.mismatches;
+        /* mismatches, lookups and analyses are totals since start */
+        uint32_t mism = s_offscr.mismatches, lk = s_offscr.lookups, an = s_offscr.analysed;
         memset(&s_offscr, 0, sizeof s_offscr);
         s_offscr.mismatches = mism;
+        s_offscr.lookups = lk;
+        s_offscr.analysed = an;
         s_offscr.last_ms = now;
     }
 }
