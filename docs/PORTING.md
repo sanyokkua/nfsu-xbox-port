@@ -566,10 +566,8 @@ nothing; the S30/S60 split once seen was the proof tool's own pad timing (fixed:
 `XInputGetState`'s result on the game's thread). `ctest` 15/15, `tools/smoke.sh` OK, `tools/publish_check.sh` PASS.
 
 **Not done / risks.**
-- Display side at 30 fps on a 120 Hz ProMotion panel (`RECOMP_FPS_LOG=1`): about 0.9 % of shown frames were a
-  panel refresh early or late (51-57 of ~6000 shown 14-25 ms instead of 33.3; max 41.7 ms outside hitches) and the
-  present phase lock stayed 4.6-6.4 ms off, where at 60 fps it locks to 0.01 ms. The game's flips are exact; the
-  presenter (`nv2a_post_pace_shown`, `presentDrawable:afterMinimumDuration:`) needs a 30 fps rule. Not fixed here.
+- Display side: the count above was wrong (its "> 25 ms" bucket held 3, 4 and 5 refreshes alike); measured by
+  `presentedTime`, 20 % of 30 fps frames were a refresh off. Fixed on 2026-12-15: "Present pacing" below.
 - Loading screens and the race intro now flip at the title's own interval (2), as on the Xbox; before they were forced
   to 1. Menus stay at 1 vblank.
 - The readers of the stamps at +0x294, +0x238, +0x7C were not found (section 9); not seen to matter in any run.
@@ -630,3 +628,46 @@ Changes on purpose (against the fact sheet's description of the old host):
 Not proven: F11 (a synthetic F11 did not reach the game; macOS may take it for Show Desktop; the same function is proven
 through the overlay), the window level after leaving full screen (logged, not looked at), the virtual pad hotplug test, the error box without game files, headless mode, a save written at the
 moment of quit, and any timing claim.
+
+## Present pacing: every frame for whole refreshes (2026-12-15)
+
+**Cause.** The flip that ends a frame reaches Metal just after the emulated vblank that retires it (0-0.7 ms after).
+`presentDrawable:afterMinimumDuration:` showed it at the first display refresh after the GPU finished, 12-19 ms later.
+On the 120 Hz ProMotion panel that is 2 or 3 refreshes depending on the GPU time of each frame, and the present phase
+lock (`nv2a_post_pace_shown`) measured its error modulo the 60 Hz vblank period: 30 fps frames land on both 120 Hz
+phases of it, so it read a 4-8 ms error that never settled (mean 6 ms) and kept moving the vblank. A ProMotion panel
+also does not show a frame at the time asked for, but at its own next step after it (seen 0.6 ms early or 3.4 ms
+late), so a request off its grid came out a refresh early or late by turns.
+
+**Fix** (`engine/xboxrecomp/src/nv2a_metal/mtl_pace.c`, `mtl_render.m` `present`, `nv2a_post.m`; default
+`NFSU2_PRESENT`, display sync paced; `sync` and `free` unchanged):
+- each frame is shown `lead` refreshes after its own vblank (start 2; a frame shown a refresh late adds one, at most 4,
+  never shrinks in a run), with `presentDrawable:atTime:`; the time is rounded to the display's own grid, a whole
+  number of refreshes after the last frame it showed (`presentedTime`). The vblanks are evenly spaced, so the frames
+  are;
+- the refresh period is the main screen's highest rate (`NSScreen.maximumFramesPerSecond`, read once on the main
+  thread); the phase lock takes its error modulo that period, with the vblank on the grid (`NFSU2_PRESENT_PHASE`
+  default 0, was 9000 us);
+- `RECOMP_PRESENT_LOG=<file>`: one line per shown frame (handed over, shown, vblank due, target). Off by default.
+- No change to the game: the flips, the step lock and the vblank count are the same; only when Metal shows a frame.
+
+**Evidence** (M1 Pro 120 Hz ProMotion; same fixed-seed race and pad script as "Game clock"; intervals between
+`presentedTime` of the race's frames, in 120 Hz refreshes):
+
+| Run | Frames | Intervals | p50 / p95 / max ms | Shown after its vblank |
+|---|---|---|---|---|
+| 30 fps before (V-30) | 5303 | 3: 654, 4: 4244, 5: 396, 6+: 4, 1-2: 4 | 33.3 / 37.5 / 79.2 | 15.4 ms p50 (12-24) |
+| 30 fps after (X-30) | 5366 | 4: 5365 | 33.3 / 33.3 / 33.3 | 24.8 ms (3 refreshes) |
+| 60 fps before (V-60) | 10904 | 1: 485, 2: 10176, 3: 242 | 16.7 / 20.8 / 25.0 | 24.0 ms |
+| 60 fps after (X-60) | 10905 | 2: 10903, 4: 1 | 16.7 / 16.7 / 33.3 | 32.7 ms (4 refreshes) |
+
+An intermediate try (W: the vblank plus whole refreshes, not rounded to the shown grid) stayed off (30 fps: 3: 528,
+5: 305), which is how the ProMotion step was found. Phase lock error in a race: before 6.0-6.3 ms mean, after 0.01 ms.
+Step logs of V, W, X at 30 and at 60 are identical (every racer, random state; 5304 and 10362+ green steps); V also
+matches the "Game clock" runs A1 and B1. `ctest` 16/16 (new `mtl_pace`), smoke OK, `publish_check` PASS.
+
+**Cost and limits.** A frame is now shown 3 refreshes (25 ms) after its vblank at 30 fps and 4 (33 ms) at 60 fps,
+where it was 12-24 ms: about 9 ms more delay at 30. Not measured: a 60 Hz panel (expected 2 refreshes at 30 fps,
+1 at 60; covered by the unit test only), an external display, a window moved between screens (the rate is read
+once).
+

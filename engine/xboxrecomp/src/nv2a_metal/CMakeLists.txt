@@ -11,12 +11,13 @@ add_library(xbox_nv2a_metal STATIC
     mtl_translate.c
     mtl_cachefile.c
     mtl_util.c
+    mtl_pace.c
     nv2a_post.m
     nv2a_frametime.c
 )
 target_include_directories(xbox_nv2a_metal PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(xbox_nv2a_metal PUBLIC
-    "-framework Metal" "-framework QuartzCore" "-framework Foundation")
+    "-framework Metal" "-framework QuartzCore" "-framework Foundation" "-framework AppKit")
 # The back end needs macOS 14 (dynamic vertex strides); the host checks that once
 # before installing it, so the per-call availability warnings are noise.
 set_source_files_properties(mtl_render.m mtl_pipes.m nv2a_post.m PROPERTIES COMPILE_OPTIONS

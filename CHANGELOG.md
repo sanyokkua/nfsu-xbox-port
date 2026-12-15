@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Smooth picture: every frame now stays on screen for the same time, 4 refreshes of a 120 Hz display at 30 fps and 2
+  at 60 fps. Before, 1 frame in 5 at 30 fps was shown a refresh early or late (a light judder). Frames appear about
+  9 ms later than before.
 - Game speed: races now run exactly like the Xbox, at any Mac speed. Every game step gets the Xbox's frame time (two
   NTSC vblanks, 1001/30000 s) and the picture changes every two display refreshes, so the step sequence, the game's
   speed against the clock and the race timer match a console that never misses a frame. Before, each step took the

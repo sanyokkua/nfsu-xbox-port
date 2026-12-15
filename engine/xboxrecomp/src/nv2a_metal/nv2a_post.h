@@ -72,6 +72,7 @@ int nv2a_post_scale_flip(double cur, double view_px, double *new_scale);
 int nv2a_post_pace_mode(void);
 double nv2a_post_pace_hold(void);
 void nv2a_post_pace_shown(double presented_time);
+double nv2a_post_refresh(void);
 void nv2a_post_pace_error_take(double *mean_ms, double *max_ms);
 
 #endif

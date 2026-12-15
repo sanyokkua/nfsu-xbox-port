@@ -18,6 +18,7 @@
  * themselves off (one log line each) and the renderer carries on with the plain
  * copy; nothing here can stop the game from drawing.
  */
+#import <AppKit/AppKit.h>
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
 #import <QuartzCore/QuartzCore.h>
@@ -961,6 +962,23 @@ double nv2a_post_pace_hold(void)
     return xbox_vblank_period_us() < 16000 ? 1.0 / 120.0 : 1.0 / 60.0;
 }
 
+/* The display's refresh period in seconds (1/120 on a ProMotion panel at its top rate), 0 until known: the main
+ * screen's highest rate, read once on the main thread (AppKit). */
+double nv2a_post_refresh(void)
+{
+    static dispatch_once_t once;
+    static _Atomic double refresh;
+    dispatch_once(&once, ^{
+        dispatch_async(dispatch_get_main_queue(), ^{
+            NSInteger hz = NSScreen.mainScreen.maximumFramesPerSecond;
+            refresh = hz >= 24 && hz <= 500 ? 1.0 / (double)hz : 1.0 / 60.0;
+            fprintf(stderr, "[present] display refresh %ld Hz: each frame shown at a set refresh after its vblank\n",
+                    (long)hz);
+        });
+    });
+    return refresh;
+}
+
 /* |phase error| of every shown frame, for the [present] line (the presented
  * handler adds, the frame-time report takes; different threads). */
 static struct {
@@ -977,11 +995,15 @@ static long long monotonic_us(void)
     return (long long)ts.tv_sec * 1000000 + ts.tv_nsec / 1000;
 }
 
-/* Phase lock, on Metal's presented-handler thread: keep the emulated vblank a
- * fixed time (NFSU2_PRESENT_PHASE, 9000 us) after the display's refresh, so a
- * frame finished on time always makes the next refresh. Each shown drawable
- * gives the display's grid; an eighth of the phase error, at most 250 us, is
- * moved onto the next vblank. NFSU2_PRESENT_LOCK=0: off. */
+/* Phase lock, on Metal's presented-handler thread: keep the emulated vblank on
+ * the display's refresh grid (NFSU2_PRESENT_PHASE us after a refresh, default
+ * 0), so a frame shown a whole number of refreshes after its vblank
+ * (mtl_pace.h) is half a refresh from either neighbour. Each shown drawable
+ * gives the grid; the error is taken modulo the display's refresh, not the
+ * vblank period: at 30 fps on a 120 Hz panel frames land on both phases of a
+ * 60 Hz period, and modulo the vblank that read as a 4 ms error that never
+ * settled. An eighth of the error, at most 250 us, is moved onto the next
+ * vblank. NFSU2_PRESENT_LOCK=0: off. */
 void nv2a_post_pace_shown(double presented_time)
 {
     static dispatch_once_t once;
@@ -992,13 +1014,15 @@ void nv2a_post_pace_shown(double presented_time)
 
     dispatch_once(&once, ^{
         const char *p = getenv("NFSU2_PRESENT_PHASE"), *l = getenv("NFSU2_PRESENT_LOCK");
-        phase_us = p ? atoll(p) : 9000;
+        phase_us = p ? atoll(p) : 0;
         locked = !(l && l[0] == '0');
     });
-    if (!locked || presented_time <= 0.0 || period < 8000 || period > 17000)
+    if (nv2a_post_refresh() > 0.0)
+        period = llround(nv2a_post_refresh() * 1e6);
+    if (!locked || presented_time <= 0.0 || period < 2000 || period > 42000)
         return;
     grid = (double)monotonic_us() - (CACurrentMediaTime() - presented_time) * 1e6;
-    want = period < 16000 ? phase_us * period / 16667 : phase_us;   /* the same fraction at 120 Hz */
+    want = phase_us % period;
     err = (xbox_vblank_next_us() - (long long)grid - want) % period;
     if (err < 0)
         err += period;

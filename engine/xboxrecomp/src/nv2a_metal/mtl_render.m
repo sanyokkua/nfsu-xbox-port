@@ -29,6 +29,7 @@
 #import <QuartzCore/QuartzCore.h>
 #include <math.h>
 #include <pthread.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -39,6 +40,7 @@
 #include "mtl_pipes.h"
 #include "mtl_renderer.h"
 #include "mtl_translate.h"
+#include "mtl_pace.h"
 #include "mtl_util.h"
 #include "nv2a_frametime.h"
 #include "nv2a_post.h"
@@ -49,6 +51,7 @@
 extern uint8_t *nv2a_pb_reg_dirty(void);
 extern ptrdiff_t xbox_GetMemoryOffset(void);
 extern long long xbox_vblank_period_us(void);
+extern long long xbox_vblank_next_us(void);
 extern void xbox_vblank_report(double secs, char *buf, size_t cap);
 
 /* ---- option globals (the game's Options rows and the overlay write them) ---- */
@@ -247,6 +250,9 @@ static struct {
     void (^frame_handler[FRAMES])(id<MTLCommandBuffer>);
     void (^upload_handler[FRAMES])(id<MTLCommandBuffer>);
     void (^presented_cb)(id<MTLDrawable>);
+    MtlPace pace;                   /* the render thread's; the presented handler only counts late frames */
+    _Atomic int pace_late;
+    _Atomic double pace_shown;      /* when the display last showed a paced frame */
 } R = { .shown_target = -1, .gpu_lock = PTHREAD_MUTEX_INITIALIZER };
 
 static double now_ms(void)
@@ -2805,11 +2811,38 @@ static void resize_targets(double k)
     }
 }
 
+/* RECOMP_PRESENT_LOG=<file>: one line per drawable once it is shown: when it was handed to Metal and when the display
+ * showed it (both CACurrentMediaTime seconds), the emulated vblank due then (CLOCK_MONOTONIC us, with the same moment
+ * on that clock to convert) and the refresh it was aimed at (0: none). For measuring the pacing; off by default. */
+static void present_log(id<CAMetalDrawable> drawable, double target)
+{
+    static FILE *f;
+    static int init;
+    double submit;
+    long long next_us, mono_us;
+    struct timespec ts;
+    if (!init) {
+        const char *e = getenv("RECOMP_PRESENT_LOG");
+        init = 1;
+        if (e && *e && (f = fopen(e, "w")))
+            setvbuf(f, NULL, _IOLBF, 0);
+    }
+    if (!f)
+        return;
+    submit = CACurrentMediaTime();
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    mono_us = (long long)ts.tv_sec * 1000000 + ts.tv_nsec / 1000;
+    next_us = xbox_vblank_next_us();
+    [drawable addPresentedHandler:^(id<MTLDrawable> d) {
+        fprintf(f, "%.6f %.6f %lld %lld %.6f\n", submit, d.presentedTime, next_us, mono_us, target);
+    }];
+}
+
 static void present(void)
 {
     id<CAMetalDrawable> drawable;
     CGSize size;
-    double win_w, win_h;
+    double win_w, win_h, refresh, target = 0.0;
     nv2a_mtl_host_gate();
     size = R.layer.drawableSize;
     if (size.width < 1 || size.height < 1)
@@ -2844,7 +2877,34 @@ static void present(void)
         nv2a_mtl_overlay_hook((__bridge void *)R.cb, (__bridge void *)drawable.texture);
     if (nv2a_post_pace_mode() != 0 || Opt.fps_log)
         [drawable addPresentedHandler:R.presented_cb];
-    if (nv2a_post_pace_mode() == 2)
+    refresh = nv2a_post_pace_mode() == 2 ? nv2a_post_refresh() : 0.0;
+    if (refresh > 0.0) {
+        /* paced (mtl_pace.h): at a set number of refreshes after the vblank that retired this flip, the last one */
+        struct timespec ts;
+        long long mono_us;
+        double vblank;
+        clock_gettime(CLOCK_MONOTONIC, &ts);
+        mono_us = (long long)ts.tv_sec * 1000000 + ts.tv_nsec / 1000;
+        vblank = CACurrentMediaTime() + (double)(xbox_vblank_next_us() - xbox_vblank_period_us() - mono_us) * 1e-6;
+        for (int late = atomic_exchange(&R.pace_late, 0); late > 0; late--) {
+            int was = R.pace.lead;
+            mtl_pace_grow(&R.pace);
+            if (R.pace.lead != was)
+                SAY("present: a frame was a refresh late; now %d refreshes after the vblank\n", R.pace.lead);
+        }
+        target = mtl_pace_target(&R.pace, vblank, refresh, atomic_load(&R.pace_shown));
+        [drawable addPresentedHandler:^(id<MTLDrawable> d) {
+            if (d.presentedTime <= 0.0)
+                return;
+            atomic_store(&R.pace_shown, d.presentedTime);
+            if (mtl_pace_late(target, d.presentedTime, refresh))
+                atomic_fetch_add(&R.pace_late, 1);
+        }];
+    }
+    present_log(drawable, target);
+    if (refresh > 0.0)
+        [R.cb presentDrawable:drawable atTime:target - 0.0005];
+    else if (nv2a_post_pace_mode() == 2)
         [R.cb presentDrawable:drawable afterMinimumDuration:nv2a_post_pace_hold()];
     else
         [R.cb presentDrawable:drawable];
