@@ -102,6 +102,35 @@ int main(void)
     took = now_ms() - t0;
     check(quiet == 1 && took >= 45 && took < 250, "closed: returned after the quiet time, before the cap");
 
+    /* busy past the first cap with a writer open: keeps waiting until the save ends (300 ms of writes) */
+    xbox_file_note_open(&dummy_w, 1);
+    pthread_create(&th, NULL, writer_thread, NULL);
+    nap_ms(5);
+    t0 = now_ms();
+    quiet = xbox_file_wait_quiet_writers(50, 100, 2000);
+    took = now_ms() - t0;
+    pthread_join(th, NULL);
+    check(quiet == 1 && took >= 280 && took < 800, "writer open: waits past the first cap until the save ends");
+
+    /* the hard cap still ends it */
+    pthread_create(&th, NULL, writer_thread, NULL);
+    nap_ms(5);
+    t0 = now_ms();
+    quiet = xbox_file_wait_quiet_writers(50, 60, 150);
+    took = now_ms() - t0;
+    pthread_join(th, NULL);
+    check(quiet == 0 && took >= 140 && took < 400, "writer open: the hard cap ends the wait");
+    xbox_file_note_close(&dummy_w);
+
+    /* no writer open: stops at the first cap, as before */
+    pthread_create(&th, NULL, writer_thread, NULL);
+    nap_ms(5);
+    t0 = now_ms();
+    quiet = xbox_file_wait_quiet_writers(50, 100, 2000);
+    took = now_ms() - t0;
+    pthread_join(th, NULL);
+    check(quiet == 0 && took >= 90 && took < 250, "no writer open: stops at the first cap");
+
     puts(fails ? "quit_wait: FAILED" : "quit_wait: ok");
     return fails ? 1 : 0;
 }

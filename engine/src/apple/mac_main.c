@@ -69,11 +69,11 @@ static void host_quit(const char *reason)
     nfsu1_settings_flush();
     xa2_pause(1);
     t0 = ms_now();
-    quiet = xbox_file_wait_quiet(500, 5000);
+    quiet = xbox_file_wait_quiet_writers(500, 5000, 15000);   // a save still open for writing gets up to 15 s in all
     if (quiet)
         fprintf(stderr, "[apple] quit: waited %lld ms for the game's file writes\n", ms_now() - t0);
     else
-        fprintf(stderr, "[apple] quit: TIMEOUT after %lld ms waiting for the game's file writes (%d open for writing)\n",
+        fprintf(stderr, "[apple] quit: TIMEOUT after %lld ms waiting for the game's file writes (%d still open for writing, the save may be cut)\n",
                 ms_now() - t0, xbox_file_writers_open());
     nv2a_mtl_wait_gpu(500);
     mac_perf_quit();

@@ -81,3 +81,16 @@ int xbox_file_wait_quiet(int quiet_ms, int cap_ms)
         nanosleep(&nap, NULL);
     }
 }
+
+int xbox_file_wait_quiet_writers(int quiet_ms, int cap_ms, int hard_cap_ms)
+{
+    long long start = clock_us();
+    int quiet = xbox_file_wait_quiet(quiet_ms, cap_ms);
+    while (!quiet && xbox_file_writers_open() > 0) {
+        long long left = (long long)hard_cap_ms - (clock_us() - start) / 1000;
+        if (left <= 0)
+            break;
+        quiet = xbox_file_wait_quiet(quiet_ms, left < 500 ? (int)left : 500);
+    }
+    return quiet;
+}

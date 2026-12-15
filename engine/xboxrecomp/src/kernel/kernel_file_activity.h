@@ -20,4 +20,8 @@ long long xbox_file_last_activity_us(void);
  * 1 = quiet, 0 = timed out. */
 int xbox_file_wait_quiet(int quiet_ms, int cap_ms);
 
+/* Like xbox_file_wait_quiet, but when cap_ms passes while a guest file is still open for writing, keeps waiting for
+ * quiet up to hard_cap_ms in all (a long save is not cut). No writer open: stops at cap_ms. 1 = quiet, 0 = gave up. */
+int xbox_file_wait_quiet_writers(int quiet_ms, int cap_ms, int hard_cap_ms);
+
 #endif
