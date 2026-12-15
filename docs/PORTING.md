@@ -46,7 +46,8 @@ The two trees were compared file by file (nfsu1-sw's `xboxrecomp/` against the N
 - **The runtime got both.** The NFSU2 port's changes since `85d2cbf` (rebuilt as a commit on `85d2cbf` from its `engine/`) were
   applied with `git apply --3way` on nfsu1-sw: generic paths only (`xboxrecomp/src`, `src/apple`, `src/overlay` but its options
   table, `third_party`). Two conflicts: `kernel_bridge.c` (nfsu1-sw locks the vblank to the display's vsync; NFSU2 added a fine
-  timer wait: both kept, the wait in the timer branch) and `usb_gamepad.c` (two different hooks: both kept).
+  timer wait: both kept, the wait in the timer branch) and `usb_gamepad.c` (two different hooks: both kept; the USB files
+  were later written again, see "Own USB and pad code").
 - **Not taken, because they hook NFSU2's own code** (addresses in its `.text`/`.data`): 120 fps (the title's vblank counter and
   step floor), the game step locked to the display, draw distance, car LOD distances, the six reflection faces every frame, hold A
   to skip movies, HUD moved to the visible edges (`hud_wide.c`), PlayStation button glyphs (texture hashes). Each needs NFSU1's
@@ -670,4 +671,51 @@ matches the "Game clock" runs A1 and B1. `ctest` 16/16 (new `mtl_pace`), smoke O
 where it was 12-24 ms: about 9 ms more delay at 30. Not measured: a 60 Hz panel (expected 2 refreshes at 30 fps,
 1 at 60; covered by the unit test only), an external display, a window moved between screens (the rate is read
 once).
+
+## Own USB and pad code (2026-12-15)
+
+### What was removed and how it was rewritten
+
+The USB host controller model and the emulated pad (`engine/xboxrecomp/src/usb/ohci.c`, `usb_gamepad.c/.h`) were sp00nz's
+xboxrecomp (MIT) plus about 760 lines from other ports (two pads, hotplug, bus addresses, the held done queue, the non-Windows
+MMIO route, the pad script). Those lines were removed (`0e6574d`), leaving sp00nz's text, which on macOS ran no USB model at all.
+A writer who saw only a fact sheet of behaviour (not the removed code, not the history before the removal, not the other ports)
+filled the gaps; sp00nz's text stays, with its file headers. A gate script compares the identifiers in `src/usb` and `src/input`
+with a list taken from the removed code (kept outside the repository): 0 hits.
+
+| File | What |
+|---|---|
+| `usb/usb_pad_core.c/.h` (ours, MIT) | the 20-byte input report, the 6-byte rumble report, button names, the `RECOMP_PAD_SCRIPT` and `RECOMP_PAD_CMD` formats; pure |
+| `usb/ohci_core.c/.h` (ours, MIT) | bus address to guest address, the done queue (push, publish only while WDH is clear), which pad a transfer is for; pure |
+| `usb/ohci.c` (sp00nz + ours) | per-pad control pipes and ports; a port reset resets the pad on it; every descriptor access through the bus mapping; a short IN without bufferRounding completes with DATA UNDERRUN (9); a dump of any TD that fails (first 32); the held done queue (`HcDoneHead` survives the WDH acknowledge, published each tick); the ISR under the guest lock (`xbox_gil_isr_begin/end`), with its context and stack slice logged on change; the thread pinned as an interrupt (`xbox_guest_pin(1)`), no 30 s give-up, pad 1 plugged once the driver is operational, the other pads following the host's pads every 250 ms after pad 1 has an address; on macOS the registers routed with `xbox_MmioRegister` and the thread started |
+| `usb/usb_gamepad.c/.h` (sp00nz + ours) | per-pad address and configuration, bus reset, SET_REPORT, present query, rumble out (repeats dropped, `RECOMP_RUMBLE_TRACE`), the report per pad (host pad, `RECOMP_PAD_PRESS` on pad 1, script, then `usb_gamepad_report_hook(pad, &byte2)`) |
+| `input/xinput_device.c` | Windows branch: LB = White, RB = Black like the SDL branch; the unused "overlay owns the pads" flag and the once-a-second rescan fallback for hosts that never call `xbox_input_rescan()` are gone (neither is built on the Mac) |
+| `engine/tests/test_usb_pad.c` | CTest `usb_pad`: report bytes, rumble parse, name order, script parse and windows, command line, bus mapping, done queue against a fake HCCA, pad lookup |
+
+Switches (unchanged): `RECOMP_USB`, `RECOMP_USB_TRACE`, `RECOMP_USB_HC`, `RECOMP_USB_NDP`, `RECOMP_USB_PORT` (pad 1's root port,
+0-based), `RECOMP_USB_PORT2` (pad 2's, default the other port), `RECOMP_USB_PADS=1` (one pad), `RECOMP_PAD_PRESS`,
+`RECOMP_PAD_SCRIPT="<ms>:<buttons>:<hold ms>,..."` (clock from pad 1's first report, at most 64 steps), `RECOMP_PAD2_SCRIPT`
+(the same for pad 2, puts it on the bus), `RECOMP_PAD_CMD=<file>` (`buttons[:hold_ms]`, read and deleted every 50 ms),
+`RECOMP_RUMBLE_TRACE`, `RECOMP_INPUT_DIAG`.
+
+### Evidence (2026-12-15, M1 Pro, shared machine: no timing claims)
+
+Route: `scratch/nfsu-migrate/bin/route.sh` (scripted menus and Quick Race through `RECOMP_PAD_SCRIPT`, 95 s, throwaway HOME),
+the baseline binary built from `85c94a0` (before the removal) run once, this build twice, back to back.
+
+| Check | Result |
+|---|---|
+| Gate | `clean-room-gate.sh` on `engine/xboxrecomp/src/usb` and `src/input`: 0 hits, exit 0 |
+| Build, CTest | `tools/build_release.sh` clean (no warning in `src/usb`); CTest 16/16, incl. the new `usb_pad` |
+| Smoke | `tools/smoke.sh` OK (75 s, last frame mean 16) |
+| Route | all three runs reach the smoke timer with 36 dumps; all 27 `PAD1: step` lines in each |
+| f01200 | bit-identical in the baseline run and both runs of this build (f00300 too) |
+| Race frames | f03600: in the race, same scene, the car at another place (as between any two runs); f05100: the pause menu from START at 80 s in all three. Checked by eye |
+| `[OHCI]`/`PAD` lines | same sequence and values as the baseline: `2 pad(s) on HC0`, `device arriving on port 1`, `HcHCCA = 0x039F1000, HcControlHeadED = 0x039F16A0`, the ISR at `0x001F2297` with `[context]=0xFED00000`, stack slice 1, one DATA UNDERRUN on the same TD (`039F2F20`, ep 0, cc 9: a short descriptor read, normal), `periodic slot 0 -> ED 039F1640`, `pad 1 (address 1, port 1) polled`, no STALL. Only the wording of the underrun dump differs (our own lines) |
+| Second pad | `RECOMP_PAD2_SCRIPT=20000:start:150` (60 s): `pad 2 plugged into port 2`, enumerated at address 2, `pad 2 (address 2, port 2) polled`, `PAD2: step 0 at 20005 ms`, rumble `0000 0000` reached both pads (`RECOMP_RUMBLE_TRACE=1`), clean exit |
+| Host hotplug | `NFSU2_PAD_HOTPLUG_TEST=37`, 60 s: clean exit, no abort |
+
+Not proven: unplugging a USB pad while the game runs (a script pad stays plugged and no second host pad was at hand), a real pad's
+buttons and rumble felt on a controller, `RECOMP_PAD_CMD` (unit test of its line only), the Windows and SDL branches of
+`xinput_device.c` (not built on the Mac), and any timing claim.
 

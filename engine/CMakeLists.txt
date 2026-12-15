@@ -209,6 +209,11 @@ if(APPLE)
     add_test(NAME mtl_pace COMMAND test_mtl_pace)
     add_test(NAME kernel_path COMMAND test_kernel_path)
     add_test(NAME paths_ini COMMAND test_paths_ini)
+    # The USB pad model's pure parts: reports, the pad script, bus addresses, the done queue.
+    add_executable(test_usb_pad tests/test_usb_pad.c ${XBOXRECOMP_DIR}/src/usb/usb_pad_core.c
+                   ${XBOXRECOMP_DIR}/src/usb/ohci_core.c)
+    target_include_directories(test_usb_pad PRIVATE ${XBOXRECOMP_DIR}/src)
+    add_test(NAME usb_pad COMMAND test_usb_pad)
     # The NV2A -> MSL translator, run on the GPU (skips itself without a Metal device).
     add_executable(test_mtl_translate tests/test_mtl_translate.m ${XBOXRECOMP_DIR}/src/nv2a_metal/mtl_translate.c)
     target_include_directories(test_mtl_translate PRIVATE ${XBOXRECOMP_DIR}/src)

@@ -10,7 +10,10 @@ hooks (boot, overrides, Options rows, widescreen, autoload) and the seed notes w
 2026-12-14 and are this project's own MIT code (Copyright (c) 2026 sanyokkua and contributors). The Metal renderer, its NV2A
 shader translator and the picture effects (engine/xboxrecomp/src/nv2a_metal) and the Mac host (engine/src/apple: main, event
 loop, window, quit, thread QoS, performance report) were written again from behaviour descriptions in 2026-12 and are this
-project's own MIT code (Copyright (c) 2026 sanyokkua and contributors).
+project's own MIT code (Copyright (c) 2026 sanyokkua and contributors). The USB pad model (engine/xboxrecomp/src/usb) is
+xboxrecomp's by sp00nz (MIT) with two pads, hotplug, bus addresses, the held done queue, the macOS register route and the pad
+script written for this project from behaviour descriptions on 2026-12-15 (MIT, same copyright); usb_pad_core.* and
+ohci_core.* are wholly ours.
 engine/ started as nfsu1-sw's tree with the Apple host and generic engine changes of nfsu2-ios by myUdav4iik
 (https://github.com/myUdav4iik/nfsu2-ios) and the NFS Underground 2 port's engine changes applied (see docs/PORTING.md); the
 Apple host has since been replaced by our own, and what may remain of nfsu2-ios's generic engine changes in engine/xboxrecomp
