@@ -1,20 +1,5 @@
 # Changelog
 
-## Unreleased (after 0.2.0)
-
-### Settings menu
-
-- The list now always ends above the help panel and scrolls so the row you are on is fully visible. In Controls the lines
-  of the key table at the bottom could not be reached; fixed (also when the window is resized).
-- The controller test can be left with the pad: hold **B** for one second (a short press still only lights B in the
-  test). Esc, a click and Back + Start work as before. The test and the row's help say so.
-- Game files, Saves and Logs say "Opened in Finder. It is behind the game window." in the menu; their help tells you to
-  press Cmd+Tab to see the window.
-- Show FPS: no black box any more, only the digits with a thin dark outline. New rows **FPS Corner** (top left, top right,
-  bottom left, bottom right) and **FPS Size** (small, medium, large; medium by default, large is the old size). Help: the top
-  number is the frames shown each second, the bottom one the slowest frame of that second in milliseconds.
-  `RECOMP_FPS_LOG=1` also logs what the counter shows.
-
 ## 0.2.0 (2026-12-15)
 
 The port moves to the porting kit's installer and settings menu, runs races at the Xbox's own speed, and most of the code
@@ -52,6 +37,16 @@ and choose **Rebuild**: it does not ask for the disc again, and your saves and s
   Show FPS (the number is red at 30 fps). Every row is proven or marked in `docs/settings-audit.md`.
 - Controls: the Back + Start chord that opens the menu no longer reaches the game (before, the first of the two buttons
   could). Back or Start alone reaches the game 0.12 s late, or at once when let go sooner.
+- The list now always ends above the help panel and scrolls so the row you are on is fully visible. In Controls the lines
+  of the key table at the bottom could not be reached; fixed (also when the window is resized).
+- The controller test can be left with the pad: hold **B** for one second (a short press still only lights B in the
+  test). Esc, a click and Back + Start work as before. The test and the row's help say so.
+- Game files, Saves and Logs say "Opened in Finder. It is behind the game window." in the menu; their help tells you to
+  press Cmd+Tab to see the window.
+- Show FPS: no black box any more, only the digits with a thin dark outline. New rows **FPS Corner** (top left, top right,
+  bottom left, bottom right) and **FPS Size** (small, medium, large; medium by default, large is the old size). Help: the top
+  number is the frames shown each second, the bottom one the slowest frame of that second in milliseconds.
+  `RECOMP_FPS_LOG=1` also logs what the counter shows.
 
 ### Pause
 

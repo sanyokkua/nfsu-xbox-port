@@ -188,6 +188,9 @@ To remove the game, use **Remove** in the installer, or delete **NFS Underground
 - **Picture: Fill** cuts the sides of the 16:9 picture and hides the corners of the race display; Fit (the default) shows
   bars on a 16:10 screen. There is no 120 fps, draw distance or 16:10 HUD (they need NFSU1's own addresses).
 - **Only the USA Xbox disc.** The installer refuses other editions.
+- **One loading screen showed a flat yellow rectangle** instead of its picture in a play test of 0.2.0; it was not seen again on
+  the test route or in a recording, so the cause is unknown. Light glares were also seen to look smudged at times (not
+  investigated yet).
 - **Licences** (see [docs/PORTING.md](docs/PORTING.md), "GPL and licence blockers"):
   - the sound chip (xemu's audio, in xboxrecomp) is **LGPL-2.1-or-later**: the installer links it on your Mac so it can be
     relinked, and its text is in [LICENSES/](LICENSES/);

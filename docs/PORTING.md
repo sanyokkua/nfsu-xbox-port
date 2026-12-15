@@ -595,6 +595,52 @@ the real game (only the unit test and a quit with no open writer), instancing's 
 (frames move between runs), the 16:10 crop and the counter on the drawable, the polygon offset (not on the route), and any
 timing claim. Intermediate commits of this rewrite do not build on their own (the renderer commit completes them).
 
+## Missing road and floor near the camera: clip-range cull depth (2026-12-15)
+
+**Symptom** (owner's play test of 0.2.0): in races the road in front of and beside the car, and in the front end the garage
+floor at the bottom of the main menu, Quick Race menu and car select, was missing in sharp-edged triangles. Through the
+holes showed the clear colour (flat dark navy), a layer drawn before the road (the reflected scenery, so it looked like a
+mirror) or nothing. 0.1.4 drew them.
+
+**Cause.** The NV2A's clip-range cull (`SET_ZMIN_MAX_CONTROL` CULL mode) drops a pixel whose window depth lies outside
+`[CLIP_MIN, CLIP_MAX]`. The window depth is linear in screen space: the rasteriser interpolates the per-vertex depth
+`z/w` without perspective. The new translator passed `z/w` as an ordinary varying, which Metal interpolates
+perspective-correctly, so each corner is weighted by `1/w`. On a large road or floor triangle whose near corners lie in
+front of the near clip (window depth below `CLIP_MIN`, small `w`), those corners dominate the interpolated depth all the
+way across the triangle, so pixels that are well inside the range were dropped. The whole lower part of the triangle pair
+vanished, with straight edges.
+
+**Fact used** (behaviour, not code; also read in the 0.1.4 renderer): the depth for the cull is the window depth of the
+pixel, linear in screen space, so it must be interpolated as `z/w * w` and `w`, both perspective-correct, and divided per
+pixel (or interpolated without perspective).
+
+**Fix** (`mtl_translate.c`, ours): the vertex shader writes `zw = (window depth * w, w)`; both are linear in clip space, so
+Metal's clipping and perspective-correct interpolation keep them right; the pixel shader tests `zw.x / zw.y` when
+`zw.y > 0`. The rest of the cull (registers, `RECOMP_MTL_ZCULL=0` switch) is unchanged.
+
+**How it was found.** The route's race frame f02280 showed the dark navy road at 640x480. Switching the suspects off one
+at a time on the same route: the executor's off-screen cull (`RECOMP_CULL=0`) and the per-vertex depth clamp
+(`RECOMP_MTL_ZCLAMP_PIXEL=0`) left the hole; the clip-range cull off (`RECOMP_MTL_ZCULL=0`) drew the road. The
+translator test `mtl_translate` now draws a near/far strip (top `w` 100, depth 0.9; bottom `w` 0.5, depth -0.5; range
+[0.05, 0.95]): rows 0 and 1 must draw, rows 2 and 3 must be culled; the old shader culled rows 0 and 1 as well. The test
+harness now sets `MTLDepthClipModeClamp` like the renderer.
+
+**Evidence** (2026-12-15, M1 Pro, shared machine; the scripted Quick Race route at 640x480, `RECOMP_GL_DUMP` every 30
+frames; 0.2.0 = `d48004b`, 0.1.4 = `master` built from the same disc):
+
+| Check | Result |
+|---|---|
+| Race start line (the car on the grid, race clock about 6 s) | 0.2.0: the road below the start line flat navy; fix and 0.1.4: asphalt. Bottom-left 220x80 pixels: mean 29.5 / 57.9 / 58.3, bluish pixels 58 % / 0 % / 0 % (0.2.0 / fix / 0.1.4) |
+| Main menu, Quick Race menu, car select | the garage floor at the bottom is drawn again, as in 0.1.4 (by eye; the menu frames are a few steps apart between builds) |
+| Suspects switched off on 0.2.0 | `RECOMP_CULL=0` and `RECOMP_MTL_ZCLAMP_PIXEL=0`: road still missing; `RECOMP_MTL_ZCULL=0`: road drawn |
+| CTest | 23/23, `mtl_translate` 193 checks (4 new) |
+| Smoke | `tools/smoke.sh` OK (75 s) |
+| Determinism | step logs (`NFSU1_SEED=1234ABCD`, `NFSU1_PAD_STEPS=0:rt:2400`, 150 s) of 0.2.0 and the fix: the 2670 race steps both runs reached are identical in every field before `\|` except the wall-clock ones (`in=`, `clk=`, `c60=`) |
+
+**Not verified:** the yellow rectangle on one loading screen (owner's shot, at 4x scale): not seen on the route's loading
+screen nor in the 19-minute play recording, so it is not known whether this fix covers it. The fix was not run at the
+owner's settings (full screen, 4x scale, anti-aliasing, 16x anisotropic filtering) or with a person playing.
+
 ## Game clock: Xbox step lock (2026-12-15)
 
 **Cause.** The main loop `sub_0004DF80` measures each iteration's wall time and passes it to `sub_001410D0(dt)`, which
