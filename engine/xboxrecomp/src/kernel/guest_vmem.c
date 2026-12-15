@@ -70,10 +70,12 @@ static size_t host_free_run(uintptr_t host, size_t limit)
  * title commits, as on the console. */
 int guest_vmem_init(ptrdiff_t offset, uint64_t mirror_lo, uint64_t mirror_top)
 {
+    const char *on = getenv("RECOMP_EXT_VMA");
     size_t bytes;
     void *host;
 
-    if (s_pages || !getenv("RECOMP_EXT_VMA"))
+
+    if (s_pages || !on || !*on || *on == '0')     /* unset, empty or 0: off */
         return 0;
     if (mirror_top >= GUEST_VMEM_TOP) {
         fprintf(stderr, "  Extended VMA: the mirrors reach 0x%llX, past user space;"

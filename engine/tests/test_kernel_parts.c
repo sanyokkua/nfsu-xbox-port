@@ -8,6 +8,7 @@
 #include "ktimer_table.h"
 #include "vblank_hold.h"
 #include "contig_arena.h"
+#include "guest_vmem.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -234,6 +235,31 @@ static void test_devbus(void)
     CHECK(xbox_ContiguousIsPhysical(0x005FFFFF));
 }
 
+/* ---- extended VMA switch ---- */
+
+static void test_ext_vma_switch(void)
+{
+    /* 16 MB of guest space below the top, placed at a high host address. */
+    const uint64_t top = 0x7F000000u;
+    void *probe = VirtualAlloc(NULL, 32u << 20, MEM_RESERVE, PAGE_NOACCESS);   /* a free host range */
+    ptrdiff_t offset = (ptrdiff_t)((uintptr_t)probe - top);
+
+    CHECK(probe != NULL);
+    VirtualFree(probe, 0, MEM_RELEASE);
+
+    unsetenv("RECOMP_EXT_VMA");
+    CHECK(!guest_vmem_init(offset, 0x04000000u, top) && !guest_vmem_active());
+    setenv("RECOMP_EXT_VMA", "", 1);
+    CHECK(!guest_vmem_init(offset, 0x04000000u, top) && !guest_vmem_active());
+    setenv("RECOMP_EXT_VMA", "0", 1);
+    CHECK(!guest_vmem_init(offset, 0x04000000u, top) && !guest_vmem_active());
+    setenv("RECOMP_EXT_VMA", "1", 1);
+    CHECK(guest_vmem_init(offset, 0x04000000u, top) && guest_vmem_active());
+    guest_vmem_shutdown();
+    CHECK(!guest_vmem_active());
+    unsetenv("RECOMP_EXT_VMA");
+}
+
 int main(void)
 {
     test_timer_table();
@@ -241,6 +267,7 @@ int main(void)
     test_vblank_hold();
     test_arena();
     test_devbus();
+    test_ext_vma_switch();
     if (failures) {
         fprintf(stderr, "kernel_parts: %d failure(s)\n", failures);
         return 1;
