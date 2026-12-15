@@ -625,10 +625,14 @@ opt-in was not used.
 | Unit tests can fail | moving the timer reset after the publish makes `kernel_parts` report a lost signal |
 | `tools/smoke.sh 75` | OK |
 | Contiguous arena | the free addresses and block counts in the log equal the old kernel's |
-| Route (Quick Race, 95 s) | race reached and paused, as with the old kernel |
+| Route (Quick Race, 95 s), 2 runs each | race reached and paused, as with the old kernel. Frame 1200 is byte-identical between a new and an old run, and differs between two runs of the same build: the route's wall-clock presses land on either side of a load |
+| `tools/smoke.sh 75` dump count | 4 with either kernel |
+| Boot movies, no input, 120 s | na_boot, PSA and the intro play to their end in the same order and at the same pace as with the old kernel; the logo comes up at 113-115 s in both |
 | Step logs, seed 1234ABCD, pad script, old vs new, default lock | identical over 2379 green steps (8 racers, random state) |
 | Same, `NFSU2_FPS60=1` | identical over 4853 green steps |
 | Same, `NFSU1_STALL=850:300` | identical over 2353 green steps, and equal to the runs without the stall |
 | `RECOMP_TIMER_DROP_TEST=90` | one firing dropped; the title's watchdog caught it 3.5 s later and fired it; the run went on |
+| Race starts | 22 with no hang or crash: 2 runs of Pause, Restart, OK (first start + 7 restarts each), and 6 route, step-lock and drop-test runs. The old kernel restarts at the same steps |
+| Front end and race in turn | 2 x 600 s (20 min): race, Pause, Quit, OK, car select, loading, race, twice per run; no hang or crash; the old kernel does the same. Only 2 round trips per run: `RECOMP_PAD_SCRIPT` takes at most 64 entries |
 | Extended VMA | reserved in every run; never used (no line) in boot, menus or races |
 | Clean-room gate | `src/kernel` hits only in `nv2a_pb_*` (another package), `src/platform` 0 |
