@@ -215,6 +215,7 @@ struct HeadlessEndToEndTests {
         #expect(try run(["SR_ACTION": "rebuild"], ["FAKE_BUILD": "2", "FAKE_FAIL_AT": "finish"]) == 3)
         #expect(try String(contentsOfFile: run1, encoding: .utf8) == "build 1\n")     // byte-identical, still there
         #expect(!r.d.exists(r.player + "/game/work/app.new"))                          // the half-built copy is cleaned up
+        #expect(!r.d.exists(r.player + "/game/work"))                                  // and so is the build folder itself
         #expect(try Data(contentsOf: URL(fileURLWithPath: r.player + "/install.json")) == manifest)
 
         // and a rebuild that gets through swaps in the new app

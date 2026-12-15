@@ -182,7 +182,9 @@ public final class InstallerSession {
                         return
                     }
                     manifest.addCreated(path)
-                    if PathGuard.normalize(path).hasPrefix(PathGuard.normalize(t.work) + "/") { workAnnounced.append(path) }
+                    // PORT_WORK itself counts too: a rebuild's rollback must not leave the build folder behind
+                    let announced = PathGuard.normalize(path), work = PathGuard.normalize(t.work)
+                    if announced == work || announced.hasPrefix(work + "/") { workAnnounced.append(path) }
                     try? Manifest.atomicWrite(try encode(manifest), to: manifestURL)
                 case .error(let msg):
                     lastError = msg
