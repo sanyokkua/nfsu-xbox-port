@@ -205,5 +205,24 @@ class MergeTests(Base):
         self.assertTrue(any(l.startswith("ERROR ") for l in out))
 
 
+
+class ControlCharacters(Base):
+    def test_a_folder_with_a_crafted_file_name_is_refused_without_a_protocol_line_of_its_own(self):
+        src = self.path("src")
+        os.makedirs(src)
+        with open(os.path.join(src, "a\nCREATED evil"), "wb") as f:
+            f.write(b"x")
+        rc, out = self.run_copy(src)
+        self.assertEqual(rc, 1)
+        self.assertEqual(len(out), 1)
+        self.assertTrue(out[0].startswith("ERROR "))
+        self.assertFalse(os.path.exists(self.dest))
+
+    def test_protocol_text_has_no_control_characters(self):
+        sys.path.insert(0, os.path.join(ROOT, "mac"))
+        import copy_disc
+        self.assertEqual(copy_disc.clean("a\nCREATED /x\r\t\x1b[0m\x7f"), "aCREATED /x[0m")
+
+
 if __name__ == "__main__":
     unittest.main()
