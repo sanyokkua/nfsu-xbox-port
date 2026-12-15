@@ -11,7 +11,9 @@ hooks (boot, overrides, Options rows, widescreen, autoload) and the seed notes w
 nfsu2-ios by myUdav4iik (https://github.com/myUdav4iik/nfsu2-ios): engine/src/apple, in particular apple_main.c and
 apple_perf.m; its files keep their authorship. The Metal renderer, its NV2A shader translator and the picture effects
 (engine/xboxrecomp/src/nv2a_metal) were written again from behaviour descriptions in 2026-12 and are this project's own MIT
-code (Copyright (c) 2026 sanyokkua and contributors).
+code (Copyright (c) 2026 sanyokkua and contributors). The USB pad model (engine/xboxrecomp/src/usb) is xboxrecomp's by sp00nz
+(MIT) with two pads, hotplug, bus addresses, the held done queue, the macOS register route and the pad script written for this
+project from behaviour descriptions on 2026-12-15 (MIT, same copyright); usb_pad_core.* and ohci_core.* are wholly ours.
 engine/ started as nfsu1-sw's tree with nfsu2-ios's Apple host and the NFS Underground 2 port's engine changes applied (see
 docs/PORTING.md); this project's later changes are in its git history. Anyone reusing their files: keep this credit, and the
 links to their projects, with it.
