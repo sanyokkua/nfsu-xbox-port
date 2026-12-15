@@ -25,20 +25,21 @@ enum { ROW_REFLECT, ROW_SCALE, ROW_AA, ROW_ANISO, ROW_SQUARE, ROW_TOTAL };
 typedef struct {
     const char *label;
     int n;
-    const char *text[5];
-    const int value[5];     /* what the choice means: percent, anisotropy level, or the flag itself */
+    const char *text[10];
+    const int value[10];     /* what the choice means: percent, anisotropy level, or the flag itself */
 } Row;
 
 static const Row s_rows[ROW_TOTAL] = {
     { "Car Reflections:",   2, { "Off", "On" },                         { 0, 1 } },
-    { "Resolution Scale:",  5, { "1x", "1.5x", "2x", "2.5x", "4x" },    { 100, 150, 200, 250, 400 } },
+    { "Resolution Scale:", 10, { "1x", "1.5x", "2x", "2.5x", "3x", "4x", "5x", "6x", "7x", "8x" },
+                            { 100, 150, 200, 250, 300, 400, 500, 600, 700, 800 } },
     { "Anti-Aliasing:",     2, { "Off", "On" },                         { 0, 1 } },
     { "Anisotropic:",       5, { "Off", "2x", "4x", "8x", "16x" },      { 1, 2, 4, 8, 16 } },
     { "Square Pixels:",     2, { "Off", "On" },                         { 0, 1 } },
 };
 
 #ifdef NFSU2_METAL
-#define DEFAULT_SCALE_CHOICE 4
+#define DEFAULT_SCALE_CHOICE 5
 #else
 #define DEFAULT_SCALE_CHOICE 1
 #endif

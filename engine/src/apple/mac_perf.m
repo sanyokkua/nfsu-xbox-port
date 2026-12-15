@@ -255,6 +255,10 @@ static void report_frames(double wall_us)
 {
     HcFrameStats st;
     pthread_mutex_lock(&s_drain_lock);
+    switch (nfsu1_steplock_on()) {   /* the 60 fps row can change between races */
+    case 30: s_target_ms = 1001.0 / 30.0; break;
+    case 61: s_target_ms = 1001.0 / 60.0; break;
+    }
     hc_frame_stats(s_window, s_window_n, wall_us / 1e6, s_target_ms, &st);
     s_window_n = 0;
     pthread_mutex_unlock(&s_drain_lock);

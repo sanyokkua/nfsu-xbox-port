@@ -4,7 +4,7 @@
  * The game clock: the Xbox step lock (on by default) and its proof tools (off unless their variable is set).
  * docs/research/step-lock-30.md has the study; docs/PORTING.md "Game clock: Xbox step lock" the summary.
  *
- * Modes (read once at start):
+ * Modes (read at start; the settings menu can switch 30 <-> 61 later, see adopt_mode):
  *   30 (default)           every game step gets the Xbox's frame time: the title's flip interval in NTSC vblanks,
  *                          2 in a race = 1001/30000 s, 1 in the front end. Flips are paced to the vblanks the steps
  *                          owe (nfsu1_lock_flip). The title's own arithmetic in sub_001410D0 turns that into ticks
@@ -61,7 +61,8 @@
 #define STEP_CARRY      0x002CA430u   /* float: what the last step's rounding left over */
 #define STEP_ACC_60HZ   0x002CA42Cu   /* float: sub_00141200's remainder below 1/60 s */
 
-static int  s_init, s_lock, s_mult = 1;
+static int  s_init, s_lock, s_mult = 1, s_forced;
+volatile int nfsu1_fps60_want = -1;  /* the settings menu: 0 = 30 fps, 1 = the 60 fps tweak; -1 = not set */
 static FILE *s_log;
 static Nfsu1Lock s_state;
 static int  s_title_xvb = 1;          /* the title's last flip interval, in NTSC (Xbox) vblanks */
@@ -83,8 +84,10 @@ static void init(void)
     nfsu1_lock_reset(&s_state);
     v = getenv("NFSU2_FPS60");
     s_lock = v && *v == '1' ? 61 : 30;
-    if ((v = getenv("NFSU1_STEP_LOCK")) && *v)
+    if ((v = getenv("NFSU1_STEP_LOCK")) && *v) {
         s_lock = atoi(v) == 61 ? 61 : atoi(v) == 30 ? 30 : 0;
+        s_forced = 1;
+    }
     v = getenv("NFSU1_STEP_CLOCK");
     s_vclock = s_lock && !(v && *v == '0');
     v = getenv("RECOMP_VBLANK_HZ");
@@ -98,6 +101,22 @@ static void init(void)
         s_log = fopen(v, "w");
         fprintf(stderr, s_log ? "[steplock] step log: %s\n" : "[steplock] cannot write %s\n", v);
     }
+}
+
+/* The 60 fps row, changed in the settings menu: taken only outside a race (the front end), so a race never changes its
+ * step size half way. The timing state starts again, as at boot. A forced mode (NFSU1_STEP_LOCK) is left alone. */
+static void adopt_mode(void)
+{
+    int want = nfsu1_fps60_want, lock;
+    if (want < 0 || s_forced || !s_lock || s_race_step >= 0)
+        return;
+    lock = want ? 61 : 30;
+    if (lock == s_lock)
+        return;
+    s_lock = lock;
+    nfsu1_lock_reset(&s_state);
+    fprintf(stderr, "[steplock] settings: %s from now on\n",
+            lock == 61 ? "60 fps tweak (changes the game)" : "Xbox step lock, 30 fps in races");
 }
 
 int nfsu1_steplock_on(void)
@@ -126,6 +145,7 @@ static int step_vblanks(void)
 float nfsu1_steplock_dt(float measured)
 {
     init();
+    adopt_mode();
     s_dt_in = measured;
     s_dt_used = measured;
     if (s_lock && !G32(STEP_PLAYBACK)) {

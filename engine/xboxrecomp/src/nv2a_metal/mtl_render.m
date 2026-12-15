@@ -2998,8 +2998,8 @@ static void frame_logs(double now)
             fprintf(stderr, "[fps] %.1f fps (frame %u), %s\n", R.fps_frames / secs, R.frame, vb);
             pthread_mutex_lock(&R.gpu_lock);
             fprintf(stderr, "[gpu] command buffers: %.2f ms average, %.2f ms maximum, %u completed (GPU execution, "
-                    "excludes queue wait)\n", R.gpu_frames ? R.gpu_total_ms / R.gpu_frames : 0.0, R.gpu_peak_ms,
-                    R.gpu_frames);
+                    "excludes queue wait); %.0f MB in use\n", R.gpu_frames ? R.gpu_total_ms / R.gpu_frames : 0.0,
+                    R.gpu_peak_ms, R.gpu_frames, R.dev.currentAllocatedSize / 1048576.0);
             R.gpu_total_ms = R.gpu_peak_ms = 0;
             R.gpu_frames = 0;
             pthread_mutex_unlock(&R.gpu_lock);

@@ -25,6 +25,9 @@ void nv2a_mtl_post_reload(void) { g_reload++; }
 void xa2_set_master_volume(float) { g_volume_set++; }
 volatile int nv2a_mtl_fps_overlay, nv2a_mtl_fps_corner, nv2a_mtl_fps_size;
 volatile float nfsu1_detail_distance = -1.0f;
+volatile int nfsu1_fps60_want = -1;
+static std::string g_picture;
+void nfsu1_picture_set(const char *screen) { g_picture = screen; }
 }
 
 static bool filled(const char *s) { return s && *s; }
@@ -113,17 +116,24 @@ int main() {
   CHECK(std::string(getenv("NFSU2_AO")) == "0" && std::string(getenv("NFSU2_BLOOM")) == "0.35");
   CHECK(find("Frame Rate") == nullptr);                     // the races always run at the Xbox's 30
   const OverlayRow *fps60 = find("60 fps");
-  CHECK(fps60 != nullptr && fps60->restart && std::string(fps60->key) == "NFSU2_FPS60");
+  CHECK(fps60 != nullptr && !fps60->restart && std::string(fps60->key) == "NFSU2_FPS60");
+  row_choose(fps60, 1);
+  CHECK(nfsu1_fps60_want == 1);                             // live: the step lock takes it outside a race
+  row_choose(fps60, 0);
+  CHECK(nfsu1_fps60_want == 0);
   CHECK(std::string(getenv("NFSU2_FPS60")) == "0");        // the old fps=60 left it off
   CHECK(getenv("NFSU2_FPS_CAP") == nullptr);                // and the old key is not passed on
   row_choose(find("Gamma"), 1);
   CHECK(std::string(getenv("NFSU2_GAMMA")) == "modern" && g_reload == 4);
   {   // detail distance: Original first, live (the hook reads the value each call), 4x by default
     const OverlayRow *dd = find("Detail Distance");
-    CHECK(dd && !dd->restart && !dd->tweak && dd->n == 3 && std::string(dd->choices[0]) == "Original");
+    CHECK(dd && !dd->restart && !dd->tweak && dd->n == 5 && std::string(dd->choices[0]) == "Original");
+    CHECK(std::string(dd->choices[4]) == "8x" && std::string(dd->values[4]) == "8" && dd->def == 2);
     CHECK(std::string(dd->key) == "NFSU2_DETAIL_DISTANCE" && std::string(dd->values[2]) == "4");
     row_choose(dd, 0);
     CHECK(nfsu1_detail_distance == 1.0f && std::string(getenv("NFSU2_DETAIL_DISTANCE")) == "1");
+    row_choose(dd, 4);
+    CHECK(nfsu1_detail_distance == 8.0f);
     row_choose(dd, 2);
     CHECK(nfsu1_detail_distance == 4.0f);
   }
@@ -146,10 +156,11 @@ int main() {
   CHECK(std::string(getenv("NFSU2_VOLUME")) == "30" && g_volume_set >= 1);
   row_choose(find("Resolution Scale"), 2);
   CHECK(g_opt[1] == 2);                                    // OPT_SCALE
+  CHECK(!find("Picture")->restart);                         // live: the host reshapes the picture at once
   row_choose(find("Picture"), 2);
-  CHECK(std::string(getenv("NFSU2_SCREEN")) == "screen");
+  CHECK(std::string(getenv("NFSU2_SCREEN")) == "screen" && g_picture == "screen");
   row_choose(find("Picture"), 0);
-  CHECK(std::string(getenv("NFSU2_SCREEN")) == "4:3");
+  CHECK(std::string(getenv("NFSU2_SCREEN")) == "4:3" && g_picture == "4:3");
   const OverlayRow *kb = find("Keyboard as Controller");
   CHECK(std::string(kb->values[kb->def]) == "1");          // the default stays "Without a controller"
   row_choose(kb, 2);

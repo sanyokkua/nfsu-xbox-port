@@ -667,6 +667,46 @@ seeded, x1 against x4: all 1544 race steps identical in the step log; shots at t
 lamps and billboards at x4. Heaviest setup (4x scale, Bloom + AO, 60 fps), one run each: same frame times and GPU time
 (p50 about 9-10 ms, p99 under 16 ms, 0 missed vsyncs). Not measured: older Macs. The swaps still happen, four times farther.
 
+## Every setting live; scale and detail up to 8x (2026-12-15)
+
+**Asked** (owner, after play test 3): no setting should need a restart; more Resolution Scale and Detail Distance steps.
+
+**Picture.** The shape was read once (`xbox_video_aspect`, from `RECOMP_ASPECT`), and 4:3 also turned the Xbox
+widescreen flag off at boot. Test first: a race and the front end with the flag on and the shape at 4:3 against the old
+4:3 (flag off): the frames are equal (difference 0 at race steps 300 and 600 and at front-end frames 200-1000) and the race
+steps are equal. So the title draws the same picture either way, and the flag can stay on. Now `xbox_video_set_aspect`
+(kernel) changes the shape while the game runs, from the host's `nfsu1_picture_set` (the Picture row's apply). Everything
+that used the shape reads it each frame: Hor+ (`hor_plus`, `wide()`), the race HUD (`wide_hud`, `nfsu1_hud_shift`), the menu
+un-squeeze, the present area, and the square-pixel surface size (`nv2a_post_scale_flip` rebuilds the surfaces when the shape
+changes, as it does for the scale).
+
+**60 fps.** The step mode was read once (`init`). The row now sets `nfsu1_fps60_want`; `adopt_mode` (before each step)
+takes it only outside a race (`s_race_step < 0`) and restarts the lock's timing state, as at boot. A race never changes its
+step half way. `NFSU1_STEP_LOCK` (test) still forces a mode. The frame-time target of the stats follows the mode.
+
+**Evidence** (1728x1117 window, scripted Quick Race, seed 1234ABCD):
+- switched in the front end: 16:9 -> 4:3 and 4:3 -> 16:9 give race shots equal to a run started with that shape (difference
+  0) and equal race steps; 30 -> 60 fps gives the same 2055 race steps as a run started at 60 fps;
+- switched mid-race: Picture changes at once (pause screen and, after resuming, the race display fit the new shape);
+  60 fps does not change until the race ends;
+- all steps before the menu opens are equal to a run without the switch.
+
+**Scale up to 8x.** The renderer limited the scale to 4x (`nv2a_post_scale_start`, `nv2a_post_scale_flip`); now 8x.
+Surfaces are limited by the GPU's texture size (16384 on Apple GPUs from A9 / M1): 8x is 5120x3840, about 6827 wide with
+square pixels at 16:9. Race with AO and Detail 8x, full screen 3456x2234 on the M1 Pro:
+
+| Scale | GPU p50 | GPU memory | Race |
+|---|---|---|---|
+| 1x | 6.0 ms | 375 MB | 30 fps |
+| 4x | 9.7 ms | 517 MB | 30 fps (60 with the tweak) |
+| 6x | 20.4 ms | 707 MB | 30 fps |
+| 8x | 37.8 ms | 969 MB | 28 fps: the game runs about 8 % slower |
+
+At 4x, 6x and 8x the first 700 race steps equal 1x. The `[gpu]` log line now gives the GPU memory in use. The Options >
+Camera row of the game shows the same 10 steps (one value at a time); not looked at on screen.
+
+**Detail Distance** adds 6x and 8x (`nfsu1_detail_factor`; the size clamp already allowed 8).
+
 ## Picture shape: drawn at 4:3, 16:9 or the screen's shape, never cut (2026-12-15)
 
 **Seen** (owner's play test of 0.2.0, full screen on a 16:10 MacBook, Picture = Fill): the race display lost its edges

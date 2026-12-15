@@ -496,22 +496,26 @@ static float narrow(void)
     return (float)(1.0 / (xbox_video_aspect() * 0.75));
 }
 
+/* The picture's shape can change while the game runs (the Picture row), so only the switches are kept. */
 static int hor_plus(void)
 {
-    static int on = -1;
-    if (on < 0)
-        on = xbox_video_widescreen() && wide() > 1.0f && !env_starts_with("RECOMP_HORPLUS", '0');
-    return on;
+    static int allowed = -1;
+    if (allowed < 0)
+        allowed = xbox_video_widescreen() && !env_starts_with("RECOMP_HORPLUS", '0');
+    return allowed && wide() > 1.0f;
 }
 
 static int wide_hud(void)
 {
-    static int on = -1;
-    if (on < 0) {
-        on = hor_plus() && !env_starts_with("RECOMP_HUD_WIDE", '0');
-        if (hor_plus())
-            fprintf(stderr, on ? "[hud] wide racing HUD on, picture %.3f (RECOMP_HUD_WIDE=0 for 4:3)\n"
-                               : "[hud] wide racing HUD off\n", xbox_video_aspect());
+    static int allowed = -1;
+    static double said;
+    int on;
+    if (allowed < 0)
+        allowed = !env_starts_with("RECOMP_HUD_WIDE", '0');
+    on = allowed && hor_plus();
+    if (xbox_video_aspect() != said) {            /* at start, and each time the Picture row changes the shape */
+        said = xbox_video_aspect();
+        fprintf(stderr, "[hud] wide racing HUD %s, picture %.3f\n", on ? "on" : "off", said);
     }
     return on;
 }
@@ -675,7 +679,7 @@ void sub_000C1860(void)
  * radius) returns that size; its only caller, the instance drawer sub_0004C1B0, compares it with each model's four
  * thresholds (+0x18 words) and takes the first model whose threshold it reaches. Cars: sub_001298F0 steps from the
  * car's finest allowed model while its size is under the .rdata table {120, 45, 20, 0} (0x2047F4); at 0x204804 the
- * same size under 18 takes the cheaper path. NFSU2_DETAIL_DISTANCE (1 = the original, 2, 4) multiplies the scenery
+ * same size under 18 takes the cheaper path. NFSU2_DETAIL_DISTANCE (1 = the original, 2, 4, 6, 8) multiplies the scenery
  * size and divides those car sizes, so finer models hold that many times as far. Drawing only: no game logic reads
  * either. */
 #define CAR_LOD_TABLE 0x2047F4u

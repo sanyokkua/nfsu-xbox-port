@@ -52,18 +52,27 @@ int main(void)
     CHECK(!strcmp(text, "reflections=0\nscale=200\nfxaa=1\naniso=16\nsquare=1\n"));
 
     /* bad arguments change nothing */
-    nfsu1_option_set(9, 1); nfsu1_option_set(-1, 1); nfsu1_option_set(1, 5); nfsu1_option_set(1, -1);
+    nfsu1_option_set(9, 1); nfsu1_option_set(-1, 1); nfsu1_option_set(1, 10); nfsu1_option_set(1, -1);
     CHECK(nfsu1_option_get(1) == 2 && nfsu1_option_get(9) == 0);
 
     /* steps wrap in both directions */
     nfsu1_option_set(1, 0);
     nfsu1_row_step(1, -1);
-    CHECK(nfsu1_option_get(1) == 4 && nv2a_vk_scale_pct == 400);
+    CHECK(nfsu1_option_get(1) == 9 && nv2a_vk_scale_pct == 800);
     nfsu1_row_step(1, +1);
     CHECK(nfsu1_option_get(1) == 0 && nv2a_vk_scale_pct == 100);
     nfsu1_row_step(2, +1);
     CHECK(nfsu1_option_get(2) == 0 && nv2a_vk_fxaa == 0);
     CHECK(!strcmp(nfsu1_row_text(3), "16x") && !strcmp(nfsu1_row_label(1), "Resolution Scale:"));
+    {   /* the scale steps: 1x .. 8x, rising; the old saved values (150, 250, 400) keep their steps */
+        static const int pct[] = {100, 150, 200, 250, 300, 400, 500, 600, 700, 800};
+        for (int i = 0; i < 10; i++) {
+            nfsu1_option_set(1, i);
+            CHECK(nv2a_vk_scale_pct == pct[i]);
+        }
+        CHECK(!strcmp(nfsu1_row_text(1), "8x"));
+        nfsu1_option_set(1, 0);
+    }
 
     /* parse: unknown keys and invalid values are ignored; the first character decides a flag */
     put_file("reflections=1\nscale=150\nfxaa=0\naniso=8\nsquare=0\nbogus=1\naniso=7\nscale=123\nreflections\n");

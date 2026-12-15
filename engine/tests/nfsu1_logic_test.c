@@ -158,7 +158,9 @@ static void test_detail(void)
     /* out of range factors act as the original */
     CHECK(nfsu1_detail_size(17, 0.0f) == 17 && nfsu1_detail_size(17, 100.0f) == 17);
     CHECK(nfsu1_detail_factor("2") == 2.0f && nfsu1_detail_factor("4") == 4.0f && nfsu1_detail_factor("1") == 1.0f);
+    CHECK(nfsu1_detail_factor("6") == 6.0f && nfsu1_detail_factor("8") == 8.0f && nfsu1_detail_size(17, 8.0f) == 136);
     CHECK(nfsu1_detail_factor(0) == 1.0f && nfsu1_detail_factor("x") == 1.0f && nfsu1_detail_factor("64") == 1.0f);
+    CHECK(nfsu1_detail_factor("3") == 1.0f && nfsu1_detail_factor("16") == 1.0f);
 }
 
 static void test_step_lock(void)

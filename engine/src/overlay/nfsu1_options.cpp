@@ -9,7 +9,7 @@
 // Not here, because they hook NFSU2's own code and have no NFSU1 version yet: 120 fps, Vibration and Motion Blur.
 // Detail Distance is NFSU1's own (nfsu1_hooks.c: sub_0004C0E0 and the car table).
 //
-// Live: every row except Picture and 60 fps, which the game reads at start.
+// Live: every row. 60 fps changes between races (src/nfsu1_steplock.c), so a race never changes its step half way.
 //
 // No Frame Rate row: the races always run at the Xbox's 30 fps, the step lock (src/nfsu1_steplock.c); 60 fps
 // changes the game's physics, so it is the one Tweak.
@@ -37,6 +37,8 @@ void nv2a_mtl_post_reload(void);
 void xa2_set_master_volume(float v);
 extern volatile int nv2a_mtl_fps_overlay, nv2a_mtl_fps_corner, nv2a_mtl_fps_size;
 extern volatile float nfsu1_detail_distance;   // nfsu1_hooks.c
+extern volatile int nfsu1_fps60_want;          // nfsu1_steplock.c
+void nfsu1_picture_set(const char *screen);    // apple/mac_main.c
 }
 
 enum { OPT_REFLECTIONS, OPT_SCALE, OPT_FXAA, OPT_ANISO, OPT_SQUARE };
@@ -50,12 +52,15 @@ static void apply_display(int choice, int at_start) {
   if (!at_start) overlay_request(choice ? OVERLAY_REQ_FULLSCREEN_ON : OVERLAY_REQ_FULLSCREEN_OFF, "");   // the main thread does it
 }
 
-static const char *const k_scale[] = {"1x", "1.5x", "2x", "2.5x", "4x"};
+static const char *const k_scale[] = {"1x", "1.5x", "2x", "2.5x", "3x", "4x", "5x", "6x", "7x", "8x"};
 static int get_scale(void) { return nfsu1_option_get(OPT_SCALE); }
 static void set_scale(int choice) { nfsu1_option_set(OPT_SCALE, choice); }
 
 static const char *const k_screen[] = {"4:3", "16:9", "Screen"};
 static const char *const k_screen_v[] = {"4:3", "fit", "screen"};   // "fit" kept: the 16:9 of earlier versions
+static void apply_picture(int choice, int at_start) {   // at start the host has set the shape already (set_picture_shape)
+  if (!at_start) nfsu1_picture_set(k_screen_v[choice]);
+}
 
 
 static void apply_fps_counter(int choice, int) { nv2a_mtl_fps_overlay = choice; }
@@ -76,9 +81,11 @@ static void set_square(int choice) { nfsu1_option_set(OPT_SQUARE, choice); }
 static int get_refl(void) { return nfsu1_option_get(OPT_REFLECTIONS); }
 static void set_refl(int choice) { nfsu1_option_set(OPT_REFLECTIONS, choice); }
 
-static const char *const k_detail[] = {"Original", "2x", "4x"};
-static const char *const k_detail_v[] = {"1", "2", "4"};
-static void apply_detail(int choice, int) { static const float k[] = {1.0f, 2.0f, 4.0f}; nfsu1_detail_distance = k[choice]; }
+static const char *const k_detail[] = {"Original", "2x", "4x", "6x", "8x"};
+static const char *const k_detail_v[] = {"1", "2", "4", "6", "8"};
+static void apply_detail(int choice, int) { static const float k[] = {1.0f, 2.0f, 4.0f, 6.0f, 8.0f}; nfsu1_detail_distance = k[choice]; }
+
+static void apply_fps60(int choice, int) { nfsu1_fps60_want = choice; }
 
 static const char *const k_gamma[] = {"Original", "Modern", "Warm"};
 static const char *const k_gamma_v[] = {"original", "modern", "warm"};
@@ -117,13 +124,14 @@ static const OverlayRow g_rows[] = {
    k_display, COUNT(k_display), 1, 0, 0, "NFSU2_FULLSCREEN", k_01, apply_display, 0, 0, 0, 0, 0},
   {OV_GRAPHICS, 0, "Resolution Scale",
    "Draws the game with more dots than the Xbox did.", "A sharper picture in races and menus. Movies stay as they were.",
-   "Bigger scales need a faster Mac. Also in the game: Options > Camera.",
-   k_scale, COUNT(k_scale), 4, 0, 0, 0, 0, 0, get_scale, set_scale, 0, 0, 0},
+   "Bigger scales need a faster Mac and more graphics memory (8x: about 1 GB). If the Mac cannot keep up, the whole game "
+   "runs slower; on an M1 Pro, 6x still holds 30 fps and 4x holds 60. Also in the game: Options > Camera.",
+   k_scale, COUNT(k_scale), 5, 0, 0, 0, 0, 0, get_scale, set_scale, 0, 0, 0},
   {OV_GRAPHICS, 0, "Picture",
    "Chooses the shape of the picture. 4:3 is the Xbox's own; 16:9 and Screen show more at the sides.",
    "Screen takes this display's shape: no bars on a 16:10 Mac. Nothing is ever cut off.",
-   "None. Wider than 16:9 stays 16:9. Needs a restart.",
-   k_screen, COUNT(k_screen), 1, 1, 0, "NFSU2_SCREEN", k_screen_v, 0, 0, 0, 0, 0, 0},
+   "None. Wider than 16:9 stays 16:9.",
+   k_screen, COUNT(k_screen), 1, 0, 0, "NFSU2_SCREEN", k_screen_v, apply_picture, 0, 0, 0, 0, 0},
   {OV_GRAPHICS, 0, "Show FPS",
    "Shows two numbers in a corner: the top one is the frames shown each second, the bottom one is the slowest frame of that second, in milliseconds.",
    "Small numbers with a thin dark outline, no box. At the Xbox's 30 pictures a second the slowest frame is about 33 ms; 60 pictures a second is about 17 ms.",
@@ -161,7 +169,7 @@ static const OverlayRow g_rows[] = {
    "Keeps the detailed models of buildings, trees, signs and cars on screen farther away. The game swaps to simpler models, "
    "or hides small things, when they look small on the Xbox's 640x480 screen.",
    "Fewer objects that change or pop in as you drive up to them. Original swaps at the Xbox's distances.",
-   "A little more to draw. The race itself does not change.",
+   "A little more to draw: 6x and 8x keep far more detail and cost the most. The race itself does not change.",
    k_detail, COUNT(k_detail), 2, 0, 0, "NFSU2_DETAIL_DISTANCE", k_detail_v, apply_detail, 0, 0, 0, 0, 0},
 
   {OV_GRAPHICS, "Look", "Gamma",
@@ -185,8 +193,8 @@ static const OverlayRow g_rows[] = {
    "Runs races at 60 pictures a second instead of the Xbox's 30, with a shorter game step.",
    "Smoother motion in races. Menus run at 60 either way.",
    "Experimental. Cars handle about 1 to 3 percent differently from the Xbox, so lap times can change. "
-   "Needs a restart.",
-   k_off_on, COUNT(k_off_on), 0, 1, 1, "NFSU2_FPS60", k_01, 0, 0, 0, 0, 0, 0},
+   "Changes at once in the menus; during a race, from the next race, so a race never changes half way.",
+   k_off_on, COUNT(k_off_on), 0, 0, 1, "NFSU2_FPS60", k_01, apply_fps60, 0, 0, 0, 0, 0},
 
   // Controls (the diagram, the test and the key table come from the core)
   {OV_CONTROLS, 0, "Keyboard as Controller",

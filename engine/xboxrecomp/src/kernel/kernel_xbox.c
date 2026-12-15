@@ -137,19 +137,33 @@ int xbox_video_widescreen(void)
     return on;
 }
 
-/* The shape of the widescreen picture (width / height): RECOMP_ASPECT, limited to 4:3 .. 16:9, default 16:9 (the
- * Mac host sets it from the Picture row). 4:3 when widescreen is off. Read once. */
+/* The shape of the picture (width / height), limited to 4:3 .. 16:9: RECOMP_ASPECT at start (default 16:9; the Mac
+ * host sets it from the Picture row), then whatever xbox_video_set_aspect gives (the Picture row while the game runs).
+ * Always 4:3 when widescreen is off. The widescreen flag itself, which the title's D3D device is created with, stays as
+ * it was at boot; the title draws the same picture with it on or off (shots, 2026-12-15). */
+static volatile double s_aspect;
+
+static double aspect_in_range(double want)
+{
+    return !xbox_video_widescreen() ? 4.0 / 3.0
+         : !(want > 0.0) ? 16.0 / 9.0
+         : want < 4.0 / 3.0 ? 4.0 / 3.0 : want > 16.0 / 9.0 ? 16.0 / 9.0 : want;
+}
+
 double xbox_video_aspect(void)
 {
-    static double a;
+    double a = s_aspect;
     if (a == 0.0) {
         const char *v = getenv("RECOMP_ASPECT");
-        double want = v ? strtod(v, NULL) : 0.0;
-        a = !xbox_video_widescreen() ? 4.0 / 3.0
-          : !(want > 0.0) ? 16.0 / 9.0
-          : want < 4.0 / 3.0 ? 4.0 / 3.0 : want > 16.0 / 9.0 ? 16.0 / 9.0 : want;
+        a = aspect_in_range(v ? strtod(v, NULL) : 0.0);
+        s_aspect = a;
     }
     return a;
+}
+
+void xbox_video_set_aspect(double want)
+{
+    s_aspect = aspect_in_range(want);
 }
 
 NTSTATUS __stdcall xbox_ExQueryNonVolatileSetting(

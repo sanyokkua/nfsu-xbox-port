@@ -916,7 +916,7 @@ double nv2a_post_scale_start(double view_px, uint32_t max_dim)
     }
     if (k <= 0.0)
         k = 1.0;
-    k = k < 0.5 ? 0.5 : k > 4.0 ? 4.0 : k;
+    k = k < 0.5 ? 0.5 : k > 8.0 ? 8.0 : k;
     if (k != 1.0)
         PLOG("rendering at %gx (%s), surfaces up to %u\n", k, why, max_dim);
     return k;
@@ -929,7 +929,7 @@ int nv2a_post_scale_flip(double cur, double view_px, double *new_scale)
     int square_now = nv2a_vk_square != 0;
 
     if (pct >= 50) {
-        want = fmin(pct / 100.0, 4.0);
+        want = fmin(pct / 100.0, 8.0);
         s_resize.follow_window = 0;     /* an Options value, for good */
     } else if (s_resize.follow_window && view_px > 0.0) {
         want = scale_for_height(view_px);
@@ -942,6 +942,19 @@ int nv2a_post_scale_flip(double cur, double view_px, double *new_scale)
         s_resize.square_used = square_now;
         *new_scale = cur;
         return 1;
+    }
+    {   /* the Picture row changed the shape: square pixels size the surfaces by it */
+        static double aspect_used;
+        double aspect = xbox_video_aspect();
+        if (aspect_used == 0.0)
+            aspect_used = aspect;
+        if (aspect != aspect_used) {
+            aspect_used = aspect;
+            if (square_pixels()) {
+                *new_scale = cur;
+                return 1;
+            }
+        }
     }
     return 0;
 }

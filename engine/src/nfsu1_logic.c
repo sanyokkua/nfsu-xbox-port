@@ -213,7 +213,7 @@ unsigned nfsu1_pause_read(Nfsu1Pause *s, unsigned gen, int open, int driving, in
 
 float nfsu1_detail_factor(const char *value)
 {
-    if (value && (!strcmp(value, "2") || !strcmp(value, "4")))
+    if (value && (!strcmp(value, "2") || !strcmp(value, "4") || !strcmp(value, "6") || !strcmp(value, "8")))
         return (float)atoi(value);
     return 1.0f;
 }

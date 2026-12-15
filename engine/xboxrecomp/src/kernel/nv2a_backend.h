@@ -142,6 +142,7 @@ typedef struct {
 /* Non-zero when the title was told the TV is 16:9 (kernel_xbox.c). */
 int xbox_video_widescreen(void);
 double xbox_video_aspect(void);
+void xbox_video_set_aspect(double want);
 
 /* One byte per 64-byte block of the register file (128 bytes). The executor
  * sets a byte when a register in its block changes value; the back end reads

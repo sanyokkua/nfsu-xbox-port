@@ -25,6 +25,11 @@ and choose **Rebuild**: it does not ask for the disc again, and your saves and s
 
 ### Settings menu
 
+- **No setting needs a restart.** Picture changes at once, also in a race. 60 fps changes at once in the menus; changed
+  during a race it starts with the next race, so a race never changes its step half way. Checked: a switch in the menus gives
+  the same picture (to the pixel) and the same race (step for step) as starting with that setting.
+- **Resolution Scale** now goes 1x, 1.5x, 2x, 2.5x, 3x, 4x, 5x, 6x, 7x, 8x (was up to 4x); **Detail Distance** adds 6x and
+  8x. Above 4x needs a fast Mac: 8x holds 28 fps on an M1 Pro (see Known issues).
 - New **Detail Distance** (Graphics: Original, 2x, **4x**). The game swaps buildings, trees, signs and cars to simpler models,
   or hides small things, when they look small on the Xbox's 640x480 screen; at a Mac's resolution those swaps showed as
   objects that "light up" or change as you drive up to them. 4x keeps the detailed models four times as far. Drawing only:

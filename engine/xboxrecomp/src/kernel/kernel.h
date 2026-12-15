@@ -856,6 +856,7 @@ void     xbox_guest_pin(int interrupt);
 int      xbox_log_quiet(void);
 int      xbox_video_widescreen(void);
 double   xbox_video_aspect(void);
+void     xbox_video_set_aspect(double want);   /* the Picture row, while the game runs */
 
 KIRQL   __stdcall xbox_KeRaiseIrqlToDpcLevel(void);
 

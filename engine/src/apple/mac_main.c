@@ -37,6 +37,9 @@
 #include "apu_xaudio2.h"
 #include "host_calc.h"
 #include "kernel/kernel_file_activity.h"
+
+double xbox_video_aspect(void);
+void xbox_video_set_aspect(double want);   /* kernel_xbox.c: the Picture row, while the game runs */
 #include "mac_host.h"
 #include "nfsu1_game.h"
 #include "nv2a_metal/mtl_renderer.h"
@@ -144,20 +147,31 @@ void *nv2a_mtl_host_layer(void)
 
 /* The Picture row (NFSU2_SCREEN) -> the picture's shape for the game: RECOMP_ASPECT, and 4:3 turns widescreen off.
  * Set before the game starts, which reads both once. A RECOMP_* value set by hand wins. */
-static void set_picture_shape(void)
+/* Picture: the shape the Picture row asks for on this display (4:3 included: the widescreen flag stays on, the title
+ * draws the same picture either way, and 4:3 is then just the shape). */
+static double picture_aspect(const char *screen, int say)
 {
     SDL_DisplayMode mode = { 0 };
-    char text[32];
     double aspect;
     if (SDL_GetDesktopDisplayMode(0, &mode) != 0)
         mode.w = mode.h = 0;
-    aspect = hc_picture_aspect(getenv("NFSU2_SCREEN"), mode.w, mode.h);
-    snprintf(text, sizeof text, "%.6f", aspect);
+    aspect = hc_picture_aspect(screen, mode.w, mode.h);
+    if (say)
+        fprintf(stderr, "[apple] picture %s: %.3f (display %dx%d)\n", screen ? screen : "16:9", aspect, mode.w, mode.h);
+    return aspect;
+}
+
+static void set_picture_shape(void)
+{
+    char text[32];
+    snprintf(text, sizeof text, "%.6f", picture_aspect(getenv("NFSU2_SCREEN"), 1));
     setenv("RECOMP_ASPECT", text, 0);
-    if (aspect < 4.0 / 3.0 + 1e-6)
-        setenv("RECOMP_WIDESCREEN", "0", 0);
-    fprintf(stderr, "[apple] picture %s: %.3f (display %dx%d)\n", getenv("NFSU2_SCREEN") ? getenv("NFSU2_SCREEN") : "16:9",
-            aspect, mode.w, mode.h);
+}
+
+/* The settings menu's Picture row, while the game runs. */
+void nfsu1_picture_set(const char *screen)
+{
+    xbox_video_set_aspect(picture_aspect(screen, 1));
 }
 
 static void make_window(void)

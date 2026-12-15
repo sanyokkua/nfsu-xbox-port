@@ -6,7 +6,7 @@
 
 The game's own program, translated from the Xbox's x86 code into C and compiled for your Mac. It is not an emulator: there is no
 virtual Xbox, the game runs as a normal Mac app, with the disc's own cars, city, music, text and movies. On top of that it has the
-things that make it play well on a Mac: races at the Xbox's own speed whatever the Mac does (60 fps as an optional tweak), a 16:9 picture, up to 4x the Xbox's resolution, bloom, ambient occlusion and a
+things that make it play well on a Mac: races at the Xbox's own speed whatever the Mac does (60 fps as an optional tweak), a 16:9 picture, up to 8x the Xbox's resolution, bloom, ambient occlusion and a
 settings menu over the game.
 
 Almost everything here is other people's work, and this is their port as much as ours:
@@ -109,7 +109,7 @@ While the menu is open the game gets no input. **In a race the game pauses:** it
 when you close the settings menu; press Start (Enter) to drive on, as on the Xbox. Before the green light, in a drag race's
 last seconds, in the results and in the game's menus the game keeps running behind the menu. Back or Start pressed alone reaches the game 0.12 s late (at once when you let
 go sooner), so the Back + Start chord that opens the menu never reaches the game. Under the list, the chosen setting says what
-it does, what you will see and what to watch out for. A **restart** tag shows while a setting waits for the next start. At
+it does, what you will see and what to watch out for. Every setting changes without a restart; 60 fps waits for the next race when changed during one. At
 the bottom: **Exit Game** (it asks first) and **Close Menu**.
 
 The sections, in order (the choices rise from left to right; the first one is the Xbox's own):
@@ -117,8 +117,8 @@ The sections, in order (the choices rise from left to right; the first one is th
 | Section | Setting | Choices (default in bold) | Applies |
 |---|---|---|---|
 | Graphics | Display mode | Window, **Full Screen** | at once (F11 also switches it, for this run) |
-| | Resolution Scale | 1x, 1.5x, 2x, 2.5x, **4x** | at once |
-| | Picture | 4:3 (the Xbox's), **16:9**, Screen (this display's shape, up to 16:9: no bars on a 16:10 Mac); never cut | after a restart |
+| | Resolution Scale | 1x, 1.5x, 2x, 2.5x, 3x, **4x**, 5x, 6x, 7x, 8x | at once |
+| | Picture | 4:3 (the Xbox's), **16:9**, Screen (this display's shape, up to 16:9: no bars on a 16:10 Mac); never cut | at once |
 | | Show FPS | **Off**, On: two numbers in a corner without a box, the top one the frames shown each second, the bottom one the slowest frame of that second in milliseconds | at once (also **Cmd+Option+F**) |
 | | FPS Corner | **Top left**, Top right, Bottom left, Bottom right | at once |
 | | FPS Size | Small, **Medium**, Large (the old size) | at once |
@@ -126,13 +126,13 @@ The sections, in order (the choices rise from left to right; the first one is th
 | | Anisotropic Filtering | Off, 2x, 4x, 8x, **16x** | at once |
 | | Square Pixels | Off, **On** | at once |
 | | Car Reflections | Off, **On** | at once |
-| | Detail Distance | Original, 2x, **4x**: detailed buildings, trees, signs and cars hold that many times as far before the game swaps to simpler models | at once |
+| | Detail Distance | Original, 2x, **4x**, 6x, 8x: detailed buildings, trees, signs and cars hold that many times as far before the game swaps to simpler models | at once |
 | | Gamma | **Original**, Modern (brighter), Warm | at once |
 | | Effects | **Off**, Bloom, Bloom + AO (ambient occlusion) | at once |
 | Sound | Master Volume | 0% to 100% in tens, **100%** | at once |
 | Controls | Keyboard as Controller | Off, **Without a controller**, Always | at once |
 | | Pad and keyboard diagram, Test controller and keys, Keyboard keys: Reset to default | the test ends when you hold **B** for a second, or press Esc | |
-| Tweaks | 60 fps | **Off** (races at the Xbox's 30 fps), On (60 fps; changes the game: cars handle 1 to 3 % differently, experimental) | after a restart |
+| Tweaks | 60 fps | **Off** (races at the Xbox's 30 fps), On (60 fps; changes the game: cars handle 1 to 3 % differently, experimental) | in the menus at once; during a race from the next race |
 | Other | Game files, Saves, Logs | open the folder in Finder (the window opens behind the game; the menu says "Opened in Finder") | |
 | | About | version, credits, the pause note | |
 | | All settings | Reset to default | |
@@ -189,6 +189,9 @@ To remove the game, use **Remove** in the installer, or delete **NFS Underground
 - **Picture:** 16:9 (the default) shows thin bars on a 16:10 Mac; choose Screen to fill it. Screen gives 16:9 with bars on a
   display wider than 16:9 (ultrawide is not tested). The front end's 3D scenes are cropped top and bottom to the shape, as at
   16:9 before. There is no 120 fps setting (it needs NFSU1's own addresses).
+- **Resolution Scale above 4x needs a fast Mac.** On the M1 Pro (race, AO on) the GPU needs 9.7 ms a frame at 4x, 20 ms
+  at 6x and 38 ms at 8x, with 0.5, 0.7 and 1 GB of graphics memory. 6x still holds 30 fps; 8x does not (28 fps), and then
+  the whole game runs slower (about 8 %), as the race steps are paced by frames. 5x and 7x were not measured.
 - **Only the USA Xbox disc.** The installer refuses other editions.
 - **One loading screen showed a flat yellow rectangle** instead of its picture in a play test of 0.2.0; it was not seen again on
   the test route or in a recording, so the cause is unknown. Light glares can look soft or smeared: that is the
