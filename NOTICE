@@ -12,6 +12,9 @@ nfsu2-ios by myUdav4iik (https://github.com/myUdav4iik/nfsu2-ios): engine/src/ap
 apple_perf.m; its files keep their authorship. The Metal renderer, its NV2A shader translator and the picture effects
 (engine/xboxrecomp/src/nv2a_metal) were written again from behaviour descriptions in 2026-12 and are this project's own MIT
 code (Copyright (c) 2026 sanyokkua and contributors).
+The pushbuffer executor (engine/xboxrecomp/src/kernel/nv2a_pb_exec.c, nv2a_pb_scan.c, nv2a_backend.h) is sp00nz's
+xboxrecomp code (MIT); the parts other ports had added to it were removed and written again from behaviour descriptions in
+2026-12 and are this project's own MIT code, as are nv2a_vsh.c/.h, nv2a_vtx.c/.h and src/d3d/d3d8_null.c.
 engine/ started as nfsu1-sw's tree with nfsu2-ios's Apple host and the NFS Underground 2 port's engine changes applied (see
 docs/PORTING.md); this project's later changes are in its git history. Anyone reusing their files: keep this credit, and the
 links to their projects, with it.
