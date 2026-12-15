@@ -269,18 +269,18 @@ static void make_part_info_sector(unsigned char sector[XBOX_SECTOR_BYTES])
 static int partition_device_digit(const char *xbox_path, int root_too)
 {
     int len = match_prefix(xbox_path, "\\Device\\Harddisk0\\Partition");
-    const char *rest;
-    int digit;
+    const char *p;
+    int n;
 
-    if (!len)
+    if (!len || !isdigit((unsigned char)xbox_path[len]))
         return -1;
-    digit = xbox_path[len];
-    if (digit < '0' || digit > '9')
-        return -1;
-    rest = xbox_path + len + 1;
-    if (root_too && (*rest == '\\' || *rest == '/'))
-        rest++;
-    return *rest == '\0' ? digit - '0' : -1;
+    n = xbox_path[len] - '0';
+    p = xbox_path + len + 1;               /* just past the digit */
+    if (*p == '\0')
+        return n;
+    if (root_too && (p[0] == '\\' || p[0] == '/') && p[1] == '\0')
+        return n;                          /* "PartitionN\": the volume root */
+    return -1;
 }
 
 uint64_t xbox_partition_bytes(const char *host_path)

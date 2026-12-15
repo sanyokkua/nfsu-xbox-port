@@ -44,12 +44,12 @@ static int   g_log_level = XBOX_LOG_INFO;
  * lines still print. Read once. */
 int xbox_log_quiet(void)
 {
-    static int quiet = -1;
-    if (quiet < 0) {
+    static volatile int state;             /* 0 not read, 1 loud, 2 quiet */
+    if (!state) {
         const char *v = getenv("RECOMP_QUIET");
-        quiet = v && *v == '1';
+        state = (v != NULL && v[0] == '1') ? 2 : 1;
     }
-    return quiet;
+    return state == 2;
 }
 static CRITICAL_SECTION g_log_cs;
 static BOOL  g_log_cs_init = FALSE;

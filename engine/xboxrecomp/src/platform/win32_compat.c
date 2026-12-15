@@ -793,6 +793,21 @@ DWORD WaitForSingleObjectEx(HANDLE h, DWORD ms, BOOL alertable)
  * WaitForMultipleObjects: polling implementation. Adequate for the light
  * multi-object waits the Xbox kernel HLE issues; not a high-throughput path.
  */
+/* Every entry is a live object, a pseudo handle or NULL. One unknown handle
+ * fails the whole wait, as on Windows; the poll would otherwise wait on it for
+ * ever. */
+static int handles_all_known(DWORD count, const HANDLE *handles)
+{
+    DWORD i = 0;
+    while (i < count) {
+        HANDLE h = handles[i++];
+        int pseudo = h == PSEUDO_CURRENT_THREAD || h == PSEUDO_CURRENT_PROCESS;
+        if (h && !pseudo && !w32_lookup(h))
+            return 0;
+    }
+    return 1;
+}
+
 DWORD WaitForMultipleObjects(DWORD count, const HANDLE *handles, BOOL waitAll, DWORD ms)
 {
     return WaitForMultipleObjectsEx(count, handles, waitAll, ms, FALSE);
@@ -805,13 +820,8 @@ DWORD WaitForMultipleObjectsEx(DWORD count, const HANDLE *handles, BOOL waitAll,
     int timed = (ms != INFINITE);
     if (timed) deadline_from_ms(ms, &ts);
 
-    /* A handle that is not an object fails the whole wait, as on Windows;
-     * otherwise the poll below would wait for it for ever. */
-    for (DWORD i = 0; i < count; i++) {
-        HANDLE h = handles[i];
-        if (h && h != PSEUDO_CURRENT_THREAD && h != PSEUDO_CURRENT_PROCESS && !w32_lookup(h))
-            return WAIT_FAILED;
-    }
+    if (!handles_all_known(count, handles))
+        return WAIT_FAILED;
     for (;;) {
         if (alertable && drain_apcs() > 0)
             return WAIT_IO_COMPLETION;
@@ -885,12 +895,16 @@ BOOL ResetEvent(HANDLE h)
 BOOL PulseEvent(HANDLE h)
 {
     w32_object *o = lookup_kind(h, K_EVENT);
+    int wake;
+
     if (!o) return FALSE;
     pthread_mutex_lock(&o->lock);
-    o->signaled = 0;
-    if (o->event_waiters > 0) {
-        o->pulse_seq++;
-        o->pulse_left = o->manual_reset ? o->event_waiters : 1;
+    /* How many of the current waiters this pulse releases. */
+    wake = o->event_waiters <= 0 ? 0 : o->manual_reset ? o->event_waiters : 1;
+    o->signaled = 0;                       /* a pulse never leaves it set */
+    if (wake) {
+        o->pulse_left = wake;
+        o->pulse_seq++;                    /* only waits begun before now may take one */
         pthread_cond_broadcast(&o->cond);
     }
     pthread_mutex_unlock(&o->lock);
