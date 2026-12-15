@@ -17,6 +17,12 @@ ohci_core.* are wholly ours.
 The pushbuffer executor (engine/xboxrecomp/src/kernel/nv2a_pb_exec.c, nv2a_pb_scan.c, nv2a_backend.h) is sp00nz's
 xboxrecomp code (MIT); the parts other ports had added to it were removed and written again from behaviour descriptions in
 2026-12 and are this project's own MIT code, as are nv2a_vsh.c/.h, nv2a_vtx.c/.h and src/d3d/d3d8_null.c.
+The guest kernel and timing code that nfsu1-sw added to
+engine/xboxrecomp (the guest CPU lock, IRQL and dispatch lock, kernel depth and safe suspend, guest threads and deferred
+start, guest-resident events, kernel timers, vblank and interrupt holds, the GPU register threads, the contiguous arena,
+MMIO routing, the Win32 handle registry and the kernel file paths) was written again from behaviour descriptions on
+2026-12-15 and is this project's own MIT code (Copyright (c) 2026 sanyokkua and contributors); the rest of those files
+is sp00nz's MIT code.
 engine/ started as nfsu1-sw's tree with the Apple host and generic engine changes of nfsu2-ios by myUdav4iik
 (https://github.com/myUdav4iik/nfsu2-ios) and the NFS Underground 2 port's engine changes applied (see docs/PORTING.md); the
 Apple host has since been replaced by our own, and what may remain of nfsu2-ios's generic engine changes in engine/xboxrecomp
@@ -27,8 +33,7 @@ Ideas from cherepavel's nfsu1-android (https://github.com/cherepavel/nfsu1-andro
 say they were reconstructed from: the multimedia-timer watchdog, R3 = next song, reading the flip-retire index under the
 interrupt locks, resetting a KeSetTimer's old signal before it is re-armed (a lost one-shot froze the game clock), the NV2A
 interrupt-hold guard and PulseEvent waking its waiters (these three are runtime fixes in engine/xboxrecomp), and the 16:9
-racing HUD. Our hooks were written from facts about the game, not from their code; the runtime fixes in engine/xboxrecomp
-remain nfsu1-sw's files and keep this credit.
+racing HUD. Our hooks and the guest kernel were written from facts about the game and its runtime, not from their code.
 
 The installer, the kit builder and the build, copy and icon scripts are this project's own code (MIT).
 xboxrecomp by sp00nz is MIT (LICENSES/MIT-xboxrecomp.txt); its APU (and the type shim it compiles against) from xemu are LGPL-2.1-or-later

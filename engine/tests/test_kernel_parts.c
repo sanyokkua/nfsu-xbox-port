@@ -1,0 +1,250 @@
+// SPDX-License-Identifier: MIT
+/* Unit tests for the pure parts of the guest kernel: the timer table and its
+ * signal ordering (ktimer_table.h), the vblank hold (vblank_hold.h), the
+ * contiguous arena (contig_arena.c) and the device bus (xbox_devbus.c).
+ * Plain C; exit code 0 = pass. */
+#include "kernel.h"
+#include "xbox_memory_layout.h"
+#include "ktimer_table.h"
+#include "vblank_hold.h"
+#include "contig_arena.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static int failures;
+
+#define CHECK(cond) do { \
+    if (!(cond)) { fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond); failures++; } \
+} while (0)
+
+/* ---- timer table ---- */
+
+static void test_timer_table(void)
+{
+    XboxTimer t[4];
+    uint32_t dpc = 0;
+    int was;
+
+    memset(t, 0, sizeof t);
+    CHECK(ktimer_arm(t, 4, 0x1000, 0, 100, 0, &was) == 0 && !was);
+    CHECK(ktimer_arm(t, 4, 0x2000, 0x9000, 50, 20, &was) == 1 && !was);
+    CHECK(ktimer_arm(t, 4, 0x1000, 0, 120, 0, &was) == 0 && was);   /* re-set: same slot */
+    CHECK(ktimer_find(t, 4, 0x1000)->due_ms == 120);
+
+    /* Only what is due fires; a periodic one is rescheduled from now. */
+    CHECK(ktimer_take_due(&t[0], 119, &dpc) == 0);
+    CHECK(ktimer_take_due(&t[1], 55, &dpc) == 0x2000 && dpc == 0x9000);
+    CHECK(t[1].timer_va == 0x2000 && t[1].due_ms == 75);
+    CHECK(ktimer_take_due(&t[0], 120, &dpc) == 0x1000 && dpc == 0);
+    CHECK(t[0].timer_va == 0);                                       /* one-shot: gone */
+    CHECK(ktimer_take_due(&t[0], 500, &dpc) == 0);
+
+    /* Full table: the arm is refused. */
+    CHECK(ktimer_arm(t, 4, 0x3000, 0, 1, 0, &was) == 0);
+    CHECK(ktimer_arm(t, 4, 0x4000, 0, 1, 0, &was) == 2);
+    CHECK(ktimer_arm(t, 4, 0x5000, 0, 1, 0, &was) == 3);
+    CHECK(ktimer_arm(t, 4, 0x6000, 0, 1, 0, &was) == -1);
+    CHECK(ktimer_cancel(t, 4, 0x4000) == 1);
+    CHECK(ktimer_cancel(t, 4, 0x4000) == 0);
+    CHECK(ktimer_find(t, 4, 0x4000) == NULL);
+    CHECK(ktimer_arm(t, 4, 0x6000, 0, 1, 0, &was) == 2);
+}
+
+/* The kernel's rule: set = reset the signal, then arm; expire = take, then
+ * signal; both under the timer lock. A setter that re-arms a one-shot due at
+ * once and then waits for its signal must always see it. */
+#define SIGNAL_ROUNDS 20000
+static XboxTimer        s_tt[8];
+static CRITICAL_SECTION s_tlock;
+static volatile long    s_signal, s_stop, s_lost;
+
+static DWORD WINAPI timer_expirer(LPVOID p)
+{
+    (void)p;
+    while (!s_stop) {
+        long long now = 1000;
+        int i;
+        for (i = 0; i < 8; i++) {
+            uint32_t dpc;
+            EnterCriticalSection(&s_tlock);
+            if (ktimer_take_due(&s_tt[i], now, &dpc))
+                __atomic_store_n(&s_signal, 1, __ATOMIC_SEQ_CST);
+            LeaveCriticalSection(&s_tlock);
+        }
+    }
+    return 0;
+}
+
+static void test_timer_signal_order(void)
+{
+    HANDLE th;
+    int r, was;
+
+    InitializeCriticalSection(&s_tlock);
+    memset(s_tt, 0, sizeof s_tt);
+    th = CreateThread(NULL, 0, timer_expirer, NULL, 0, NULL);
+    for (r = 0; r < SIGNAL_ROUNDS; r++) {
+        int spins = 0;
+        EnterCriticalSection(&s_tlock);
+        __atomic_store_n(&s_signal, 0, __ATOMIC_SEQ_CST);        /* reset ... */
+        ktimer_arm(s_tt, 8, 0x7000, 0, 0, 0, &was);              /* ... then publish */
+        LeaveCriticalSection(&s_tlock);
+        while (!__atomic_load_n(&s_signal, __ATOMIC_SEQ_CST)) {
+            EnterCriticalSection(&s_tlock);
+            if (!ktimer_find(s_tt, 8, 0x7000) && !s_signal) {      /* fired, signal gone */
+                s_lost++;
+                LeaveCriticalSection(&s_tlock);
+                break;
+            }
+            LeaveCriticalSection(&s_tlock);
+            if (++spins > 1000000) { s_lost++; break; }
+            SwitchToThread();
+        }
+    }
+    s_stop = 1;
+    WaitForSingleObject(th, INFINITE);
+    CloseHandle(th);
+    CHECK(s_lost == 0);
+}
+
+/* ---- vblank hold ---- */
+
+static void test_vblank_hold(void)
+{
+    volatile long long h = 0;
+
+    CHECK(!vblank_hold_active(&h, 0));
+    CHECK(!vblank_hold_dpc_started(&h, 10));        /* not armed: no release */
+    CHECK(h == 0);
+
+    vblank_hold_arm(&h);
+    CHECK(vblank_hold_active(&h, 1000000));         /* held until the DPC starts */
+    CHECK(vblank_hold_dpc_started(&h, 5000));
+    CHECK(h == 5000 + VBLANK_HOLD_GRACE_US);
+    CHECK(!vblank_hold_dpc_started(&h, 6000));      /* only from "held": no extension */
+    CHECK(h == 5000 + VBLANK_HOLD_GRACE_US);
+    CHECK(vblank_hold_active(&h, 5299));
+    CHECK(!vblank_hold_active(&h, 5300));           /* expired ... */
+    CHECK(h == 0);                                  /* ... and cleared */
+
+    vblank_hold_arm(&h);
+    vblank_hold_cancel(&h);
+    CHECK(!vblank_hold_active(&h, 0));
+    CHECK(!vblank_hold_dpc_started(&h, 1));         /* a late release after a cancel */
+    CHECK(h == 0);
+
+    /* An expiry seen late must not clear a new arm. */
+    vblank_hold_arm(&h);
+    vblank_hold_dpc_started(&h, 100);
+    {
+        long long seen = h;                         /* the ack pass read this ... */
+        vblank_hold_arm(&h);                        /* ... the next tick re-arms ... */
+        __atomic_compare_exchange_n(&h, &seen, 0LL, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
+        CHECK(h == -1);                             /* ... and the CAS fails */
+    }
+    CHECK(vblank_hold_active(&h, 999999));
+}
+
+/* ---- contiguous arena ---- */
+
+static void test_arena(void)
+{
+    static ContigBlock store[64];
+    ContigArena a;
+    ContigStats st;
+    const uint32_t base = 0x80010000u, limit = 0x80010000u + 64 * 4096;
+    uint32_t p1, p2, p3, p4, p5;
+
+    contig_arena_init(&a, store, 64, base, limit);
+    p1 = contig_arena_alloc(&a, 100, 0);
+    CHECK(p1 == base);
+    CHECK(contig_arena_block_size(&a, p1) == 4096);
+    CHECK(contig_arena_block_size(&a, p1 + 4095) == 4096);
+    p2 = contig_arena_alloc(&a, 8192, 4096);
+    CHECK(p2 == base + 4096);
+    p3 = contig_arena_alloc(&a, 4096, 0x10000);    /* aligned: leaves a free gap */
+    CHECK(p3 == 0x80020000u);
+    CHECK(a.next == p3 + 4096 && a.high == a.next);
+    contig_arena_stats(&a, &st);
+    CHECK(st.free_below == 0x80020000u - (base + 3 * 4096));
+
+    /* Freed blocks are reused first fit, and merge with free neighbours. */
+    CHECK(contig_arena_free(&a, p1) == 4096);
+    CHECK(contig_arena_free(&a, p1) == 0);          /* twice: refused */
+    CHECK(contig_arena_free(&a, p2 + 4096) == 0);   /* not a block start */
+    CHECK(contig_arena_block_size(&a, p1) == 0);
+    p4 = contig_arena_alloc(&a, 4096, 0);
+    CHECK(p4 == p1);
+    CHECK(contig_arena_free(&a, p2) == 8192);
+    CHECK(contig_arena_free(&a, p4) == 4096);       /* p4, p2 and the gap merge */
+    contig_arena_stats(&a, &st);
+    CHECK(st.blocks == 2);                          /* one free run, p3 */
+    CHECK(st.largest_free == p3 - base);
+    p5 = contig_arena_alloc(&a, 3 * 4096, 0);
+    CHECK(p5 == base);
+
+    /* Freeing the top block gives the space back to the top. */
+    CHECK(contig_arena_free(&a, p3) == 4096);
+    CHECK(a.next == base + 3 * 4096);
+    CHECK(a.high == 0x80021000u);                   /* the high-water mark stays */
+    CHECK(contig_arena_free(&a, p5) == 3 * 4096);
+    CHECK(a.n == 0 && a.next == base);
+
+    CHECK(contig_arena_alloc(&a, 4096, 0x3000) == 0);   /* not a power of two */
+    CHECK(a.n == 0);
+
+    /* Full: refused. */
+    CHECK(contig_arena_alloc(&a, 65 * 4096, 0) == 0);
+    CHECK(contig_arena_alloc(&a, 64 * 4096, 0) == base);
+    CHECK(contig_arena_alloc(&a, 1, 0) == 0);
+}
+
+/* ---- device bus ---- */
+
+static void test_devbus(void)
+{
+    HANDLE wake = xbox_irq_wake_event();
+
+    CHECK(wake != NULL);
+    CHECK(xbox_irq_wake_event() == wake);
+    CHECK(xbox_irq_pending_mask() == 0);
+    xbox_set_irq_line(3, 1);
+    xbox_set_irq_line(9, 1);
+    CHECK(xbox_irq_pending_mask() == ((1u << 3) | (1u << 9)));
+    CHECK(WaitForSingleObject(wake, 0) == WAIT_OBJECT_0);
+    CHECK(WaitForSingleObject(wake, 0) == WAIT_TIMEOUT);   /* auto-reset */
+    xbox_set_irq_line(3, 0);
+    CHECK(xbox_irq_pending_mask() == (1u << 9));
+    xbox_set_irq_line(40, 1);                               /* no such line */
+    CHECK(xbox_irq_pending_mask() == (1u << 9));
+    xbox_set_irq_line(9, 0);
+
+    CHECK(!xbox_ContiguousIsPhysical(0x01000000));
+    xbox_contig_publish_range(0x00400000, 0x00500000);
+    CHECK(xbox_ContiguousIsPhysical(0x00400000));
+    CHECK(xbox_ContiguousIsPhysical(0x004FFFFF));
+    CHECK(!xbox_ContiguousIsPhysical(0x00500000));
+    CHECK(!xbox_ContiguousIsPhysical(0x003FFFFF));
+    xbox_contig_publish_range(0x00200000, 0x00480000);     /* lower: nothing shrinks */
+    CHECK(!xbox_ContiguousIsPhysical(0x00300000));
+    CHECK(xbox_ContiguousIsPhysical(0x004FFFFF));
+    xbox_contig_publish_range(0x00400000, 0x00600000);
+    CHECK(xbox_ContiguousIsPhysical(0x005FFFFF));
+}
+
+int main(void)
+{
+    test_timer_table();
+    test_timer_signal_order();
+    test_vblank_hold();
+    test_arena();
+    test_devbus();
+    if (failures) {
+        fprintf(stderr, "kernel_parts: %d failure(s)\n", failures);
+        return 1;
+    }
+    printf("kernel_parts: all passed\n");
+    return 0;
+}

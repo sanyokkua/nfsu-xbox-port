@@ -847,3 +847,66 @@ time `in=` and the clocks taken relative to the race start. No `[pause]` line in
 - No manual play with a real pad; the chord guard is proven by unit tests (`engine/tests/nfsu1_pad_test.cpp`), not live.
 - Port 0 only: the press goes into the first pad read of each step, which is port 0's in every log here.
 
+
+
+## Own guest kernel code (2026-12-15)
+
+**What was removed.** The guest kernel and timing code that came with nfsu1-sw (and through it ideas from other
+ports) was cut out of 18 files in `engine/xboxrecomp/src/kernel` and `src/platform`, and `xbox_devbus.c` was deleted:
+the guest CPU lock, IRQL and dispatch lock, kernel depth and safe suspend, guest thread objects and deferred thread
+start, guest-resident events and semaphores, kernel timers, vblank delivery and the register holds, the GPU register
+threads, the contiguous arena, MMIO routing, AC'97 plain mode and the DSP ack word, the Win32 handle registry, the
+kernel file paths, widescreen flags and quiet logging. sp00nz's MIT code in those files stayed.
+
+**How it was rewritten.** From behaviour descriptions only (one facts sheet, item by item), never from the removed
+text. New files, all MIT:
+- `guest_sched.c`: the guest lock (a FIFO ticket lock: a critical section, a condition variable and 1 ms waits that
+  set `g_gil_contended` so the holder yields at its next function entry; optional eager hand-over by priority), the
+  dispatch lock (taken when a thread crosses DISPATCH_LEVEL; it gives the guest lock up while it waits, so a DPC that
+  holds DISPATCH and wants the guest lock cannot deadlock), the kernel-depth table (a thread is suspended only outside
+  kernel calls), the KTHREAD (TIB VA) to host thread table, and deferred start (a new thread is created suspended and
+  started at its creator's next released kernel call, or after 5 ms).
+- `xbox_devbus.c` (its own CMake target again): level-triggered interrupt lines with a wake event, and the published
+  physical range of the contiguous arena.
+- `ktimer_table.h`, `vblank_hold.h`, `contig_arena.c/.h`: the timer table, the vblank hold word and the contiguous
+  arena as small pure units, so they are unit-tested and the runtime uses the same code. The timer rules: a set resets
+  the signal before the entry is published, and an expiry signals inside the timer lock; the DPC runs outside it. The
+  vblank hold is one word (0 / -1 held until the DPC starts / end microsecond), changed by compare-and-swap only. The
+  arena reuses freed blocks (first fit, merges neighbours, gives the top back), starts above the loaded image and only
+  ever widens the published physical range.
+- `kernel_bridge.c`, `kernel_hal.c`, `kernel_thread.c`, `kernel_sync.c`, `xbox_memory_layout.c`, `win32_compat.c`,
+  `kernel_file.c`, `kernel_path.c`: the call sites, written again (guest lock brackets around DPCs, ISRs, APCs and the
+  thunk wrapper; IRQL transitions; safe-point NtSuspendThread; the timer thread loop; the GPU register, flag and tick
+  threads; MMIO table; handle registry; directory handles and paths).
+
+**sp00nz code taken** (MIT, credited in place): the case-insensitive lookup `fold_case` in `kernel_path.c` (from
+`8f6c290c`), and the timer entry layout and 256-slot table, moved into `ktimer_table.h`. sp00nz's guest CPU lock
+opt-in was not used.
+
+**Fixed on the way** (both in kept sp00nz code, made visible by switching the game's defaults on):
+- `RECOMP_EXT_VMA=1` (now a game default, as before) hung the boot: `host_free_run` loops while the host reports free
+  memory, and the POSIX shim reports free memory with size 0. It now leaves that case to the fixed-address reservation,
+  which fails safely if the range is taken. 191 MB are reserved above the RAM mirrors, as before. A one-time line
+  `Extended VMA: first guest page above RAM mapped at ...` says when the title maps there: it never did in any run below.
+- AC'97 plain mode (the game's default) unmapped the APU's 512 KB registers for the Windows fault trap; the lifter's
+  block copies then crashed on them. Plain mode now leaves them mapped and logs the baseline line.
+
+**Evidence** (shared, loaded machine: no timing claims; old = the step-lock branch built with the removed kernel):
+
+| Check | Result |
+|---|---|
+| `tools/build_release.sh`, `ctest` | builds; 18/18 (new: `guest_sched`, `kernel_parts`) |
+| Unit tests can fail | moving the timer reset after the publish makes `kernel_parts` report a lost signal |
+| `tools/smoke.sh 75` | OK |
+| Contiguous arena | the free addresses and block counts in the log equal the old kernel's |
+| Route (Quick Race, 95 s), 2 runs each | race reached and paused, as with the old kernel. Frame 1200 is byte-identical between a new and an old run, and differs between two runs of the same build: the route's wall-clock presses land on either side of a load |
+| `tools/smoke.sh 75` dump count | 4 with either kernel |
+| Boot movies, no input, 120 s | na_boot, PSA and the intro play to their end in the same order and at the same pace as with the old kernel; the logo comes up at 113-115 s in both |
+| Step logs, seed 1234ABCD, pad script, old vs new, default lock | identical over 2379 green steps (8 racers, random state) |
+| Same, `NFSU2_FPS60=1` | identical over 4853 green steps |
+| Same, `NFSU1_STALL=850:300` | identical over 2353 green steps, and equal to the runs without the stall |
+| `RECOMP_TIMER_DROP_TEST=90` | one firing dropped; the title's watchdog caught it 3.5 s later and fired it; the run went on |
+| Race starts | 22 with no hang or crash: 2 runs of Pause, Restart, OK (first start + 7 restarts each), and 6 route, step-lock and drop-test runs. The old kernel restarts at the same steps |
+| Front end and race in turn | 2 x 600 s (20 min): race, Pause, Quit, OK, car select, loading, race, twice per run; no hang or crash; the old kernel does the same. Only 2 round trips per run: `RECOMP_PAD_SCRIPT` takes at most 64 entries |
+| Extended VMA | reserved in every run; never used (no line) in boot, menus or races |
+| Clean-room gate | `src/kernel` hits only in `nv2a_pb_*` (another package), `src/platform` 0 |

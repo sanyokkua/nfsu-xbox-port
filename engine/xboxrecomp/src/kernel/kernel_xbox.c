@@ -120,20 +120,21 @@ NTSTATUS __stdcall xbox_XeUnloadSection(PXBE_SECTION_HEADER Section)
  * settings. On real hardware these are stored in the 256-byte EEPROM on the
  * SMBus. For recompilation, we return sensible defaults:
  *   - Region: North America
- *   - Video: NTSC, widescreen (RECOMP_WIDESCREEN=0 for 4:3)
+ *   - Video: NTSC, widescreen unless RECOMP_WIDESCREEN=0
  *   - Language: English
  *   - Audio: Stereo, Dolby Digital
  *   - DVD Region: Region 1 (North America)
  * ============================================================================ */
 
+/* Widescreen output: on unless RECOMP_WIDESCREEN starts with '0'. Read once. */
 int xbox_video_widescreen(void)
 {
-    static int ws = -1;
-    if (ws < 0) {
-        const char *e = getenv("RECOMP_WIDESCREEN");
-        ws = !(e && e[0] == '0');
+    static int on = -1;
+    if (on < 0) {
+        const char *v = getenv("RECOMP_WIDESCREEN");
+        on = !(v && *v == '0');
     }
-    return ws;
+    return on;
 }
 
 NTSTATUS __stdcall xbox_ExQueryNonVolatileSetting(
@@ -156,8 +157,7 @@ NTSTATUS __stdcall xbox_ExQueryNonVolatileSetting(
         break;
 
     case XC_VIDEO:
-        /* NTSC 480i, widescreen unless RECOMP_WIDESCREEN=0. HDTV modes
-         * stay off: the presenter scales whatever the title renders. */
+        /* The widescreen flag, or nothing (4:3) */
         if (ValueLength >= sizeof(ULONG)) {
             *(PULONG)Value = xbox_video_widescreen() ? XC_VIDEO_FLAGS_WIDESCREEN : 0;
             if (Type) *Type = 4; /* REG_DWORD */

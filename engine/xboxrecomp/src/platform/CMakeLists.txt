@@ -28,9 +28,6 @@ else()
     if(APPLE)
         target_sources(platform PRIVATE darwin_qos.c)  # thread QoS classes
     endif()
-    if(IOS)
-        target_sources(platform PRIVATE ios_vm.c)   # file mappings without shm_open
-    endif()
     target_include_directories(platform PUBLIC
         ${XBOXRECOMP_SRC_DIR}
         ${CMAKE_CURRENT_SOURCE_DIR}

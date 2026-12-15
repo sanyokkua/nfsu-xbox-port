@@ -30,23 +30,10 @@
 #include <fenv.h>
 #include <sys/mman.h>
 #if defined(__APPLE__)
-#include <TargetConditionals.h>
 #include <sys/sysctl.h>
 #include <sys/stat.h>
 #include <mach/mach.h>
-#if TARGET_OS_IPHONE
-/* <mach/mach_vm.h> is #error on iOS; vm_map takes the same arguments and is
- * 64-bit on arm64. */
-#include <mach/vm_map.h>
-#define mach_vm_address_t vm_address_t
-#define mach_vm_size_t    vm_size_t
-#define mach_vm_map       vm_map
-int   ios_mapping_create(size_t size);                          /* ios_vm.c */
-void *ios_mapping_view(int port, void *base, size_t len, uint64_t off, int writable);
-void  ios_mapping_close(int port);
-#else
 #include <mach/mach_vm.h>
-#endif
 #else
 #include <sys/sysinfo.h>
 #endif
@@ -68,9 +55,8 @@ LONG InterlockedIncrement(volatile LONG *p)        { return __atomic_add_fetch(p
 LONG InterlockedDecrement(volatile LONG *p)        { return __atomic_sub_fetch(p, 1, __ATOMIC_SEQ_CST); }
 LONG InterlockedExchange(volatile LONG *p, LONG v) { return __atomic_exchange_n(p, v, __ATOMIC_SEQ_CST); }
 LONG InterlockedExchangeAdd(volatile LONG *p, LONG v) { return __atomic_fetch_add(p, v, __ATOMIC_SEQ_CST); }
-/* Both return the original value, as Win32 does. */
-LONG InterlockedOr(volatile LONG *p, LONG v)          { return __atomic_fetch_or(p, v, __ATOMIC_SEQ_CST); }
-LONG InterlockedAnd(volatile LONG *p, LONG v)         { return __atomic_fetch_and(p, v, __ATOMIC_SEQ_CST); }
+LONG InterlockedOr(volatile LONG *p, LONG v)  { return __atomic_fetch_or(p, v, __ATOMIC_SEQ_CST); }
+LONG InterlockedAnd(volatile LONG *p, LONG v) { return __atomic_fetch_and(p, v, __ATOMIC_SEQ_CST); }
 
 LONG InterlockedCompareExchange(volatile LONG *p, LONG xchg, LONG cmp)
 {
@@ -281,9 +267,9 @@ typedef struct w32_object {
     /* event */
     int             signaled;
     int             manual_reset;
-    int             ev_waiters;     /* threads blocked in wait_single */
-    unsigned        pulse_gen;      /* PulseEvent count */
-    int             pulse_tokens;   /* wake-ups the last pulse handed out */
+    int             event_waiters;  /* threads blocked in a single-object wait now */
+    unsigned        pulse_seq;      /* bumped by each PulseEvent that found waiters */
+    int             pulse_left;   /* waits the latest pulse may still satisfy */
 
     /* semaphore */
     long            sem_count;
@@ -304,9 +290,6 @@ typedef struct w32_object {
     LPTHREAD_START_ROUTINE start;
     LPVOID          start_param;
     int             priority;
-    int             host_rt;         /* host priority raised (host_priority_apply) */
-    int             host_base;       /* Linux: RT priority it started at */
-    volatile int    started;         /* Linux: o->thread is valid */
     PAPCFUNC        apc_func[W32_MAX_APC];
     ULONG_PTR       apc_data[W32_MAX_APC];
     int             apc_count;
@@ -328,7 +311,7 @@ typedef struct w32_object {
     int             fd;
     SIZE_T          map_size;
     char           *file_path;
-    int             delete_on_close;   /* NT delete disposition: at last close */
+    int             unlink_at_close; /* unlink file_path at the last release */
 } w32_object;
 
 /* pseudo handles for "current thread"/"current process" */
@@ -347,125 +330,164 @@ DWORD GetCurrentThreadId(void)
     return t_tid;
 }
 
-static w32_object *obj_from(HANDLE h);
-
-/* 0 for anything that is not a thread, as Win32 reports failure. */
-DWORD GetThreadId(HANDLE h)
-{
-    w32_object *o;
-
-    if (h == PSEUDO_CURRENT_THREAD)
-        return GetCurrentThreadId();
-    o = obj_from(h);
-    return (o && o->kind == K_THREAD) ? o->tid : 0;
-}
-
 DWORD GetCurrentProcessId(void) { return (DWORD)getpid(); }
 HANDLE GetCurrentThread(void)   { return t_self_obj ? (HANDLE)t_self_obj : PSEUDO_CURRENT_THREAD; }
 HANDLE GetCurrentProcess(void)  { return PSEUDO_CURRENT_PROCESS; }
 
-/* Registry of live objects.
+/* ---- handle registry ---------------------------------------------------
+ * A HANDLE here is the object's address, and callers (the kernel HLE above
+ * all) pass values that are not handles: a guest VA, a token from another
+ * table, a handle already closed. Windows fails those with
+ * ERROR_INVALID_HANDLE; dereferencing them crashes. So every live object is
+ * in this set, and every entry point resolves its handle through it.
  *
- * A HANDLE here is a w32_object pointer, and Win32 callers -- the kernel HLE
- * above all -- pass values that are not handles at all: a guest dispatcher
- * object's VA, a token from another table, a stale handle already closed.
- * Windows answers those with ERROR_INVALID_HANDLE; dereferencing them faults.
- * Every handle entry point resolves through obj_from(), which returns NULL for
- * anything not registered here, so a bad handle fails the way it does on
- * Windows instead of taking the process down. */
+ * Open addressing, linear probing, one mutex. A removed slot becomes a
+ * tombstone so later probes still reach entries placed past it. */
+#define W32_REG_BITS 18
 #define W32_REG_SIZE 262144u           /* power of two; well above the bridge's 65536 handles */
-#define W32_REG_TOMB ((w32_object *)(uintptr_t)1)
-static w32_object     *s_reg[W32_REG_SIZE];
-static pthread_mutex_t s_reg_lock = PTHREAD_MUTEX_INITIALIZER;
+#define W32_REG_MASK (W32_REG_SIZE - 1u)
+#define W32_SLOT_GONE ((w32_object *)(uintptr_t)1)
 
-static uint32_t reg_hash(const void *p)
+static w32_object     *s_objset[W32_REG_SIZE];
+static unsigned        s_objset_live;
+static pthread_mutex_t s_objset_mu = PTHREAD_MUTEX_INITIALIZER;
+
+static unsigned objset_hash(const void *p)
 {
-    uintptr_t v = (uintptr_t)p >> 4;
-    return (uint32_t)((v * 0x9E3779B97F4A7C15ull) >> 40) & (W32_REG_SIZE - 1);
+    uint64_t x = ((uint64_t)(uintptr_t)p >> 4) * 0x9E3779B97F4A7C15ull;
+    return (unsigned)(x >> (64 - W32_REG_BITS)) & W32_REG_MASK;
 }
 
-static void reg_add(w32_object *o)
+static void objset_add(w32_object *o)
 {
-    uint32_t i = reg_hash(o), n;
-    pthread_mutex_lock(&s_reg_lock);
-    for (n = 0; n < W32_REG_SIZE; n++, i = (i + 1) & (W32_REG_SIZE - 1)) {
-        if (!s_reg[i] || s_reg[i] == W32_REG_TOMB) {
-            s_reg[i] = o;
-            break;
+    static int warned;
+    pthread_mutex_lock(&s_objset_mu);
+    if (s_objset_live == W32_REG_SIZE) {
+        if (!warned) {
+            warned = 1;
+            fprintf(stderr, "[w32] object registry full: a new handle will not resolve\n");
+        }
+    } else {
+        unsigned i = objset_hash(o);
+        while (s_objset[i] && s_objset[i] != W32_SLOT_GONE)
+            i = (i + 1) & W32_REG_MASK;
+        s_objset[i] = o;
+        s_objset_live++;
+    }
+    pthread_mutex_unlock(&s_objset_mu);
+}
+
+/* Slot index of h, or -1. Caller holds s_objset_mu. */
+static long objset_find(HANDLE h)
+{
+    unsigned i = objset_hash(h);
+    for (unsigned n = 0; n < W32_REG_SIZE && s_objset[i]; n++, i = (i + 1) & W32_REG_MASK)
+        if (s_objset[i] == (w32_object *)h)
+            return (long)i;
+    return -1;
+}
+
+static void objset_drop(w32_object *o)
+{
+    pthread_mutex_lock(&s_objset_mu);
+    long slot = objset_find((HANDLE)o);
+    if (slot >= 0) {
+        unsigned i = (unsigned)slot;
+        s_objset_live--;
+        if (s_objset[(i + 1) & W32_REG_MASK]) {
+            s_objset[i] = W32_SLOT_GONE;
+        } else {
+            /* End of a probe run: this slot and the tombstones right before it
+             * can be empty again, which keeps lookups of absent keys short. */
+            s_objset[i] = NULL;
+            i = (i - 1) & W32_REG_MASK;
+            while (s_objset[i] == W32_SLOT_GONE) {
+                s_objset[i] = NULL;
+                i = (i - 1) & W32_REG_MASK;
+            }
         }
     }
-    pthread_mutex_unlock(&s_reg_lock);
-    if (n == W32_REG_SIZE)
-        fprintf(stderr, "[w32] object registry full: a new handle will not resolve\n");
+    pthread_mutex_unlock(&s_objset_mu);
 }
 
-static void reg_remove(w32_object *o)
+static int handle_is_reserved(HANDLE h)
 {
-    uint32_t i = reg_hash(o), n;
-    pthread_mutex_lock(&s_reg_lock);
-    for (n = 0; n < W32_REG_SIZE && s_reg[i];
-         n++, i = (i + 1) & (W32_REG_SIZE - 1)) {
-        if (s_reg[i] == o) {
-            s_reg[i] = W32_REG_TOMB;
-            break;
-        }
-    }
-    pthread_mutex_unlock(&s_reg_lock);
+    return !h || h == INVALID_HANDLE_VALUE || h == (HANDLE)W32_SLOT_GONE;
 }
 
-static w32_object *obj_from(HANDLE h)
+/* The object behind h, or NULL with ERROR_INVALID_HANDLE when h is not a live
+ * object. An object whose handles are all closed (still referenced by a
+ * reader) does not resolve. No reference is taken: use obj_get where a
+ * close from another thread may race with the use. */
+static w32_object *w32_lookup(HANDLE h)
 {
-    w32_object *o = (w32_object *)h, *hit = NULL;
-    uint32_t i, n;
-
-    if (!o || o == W32_REG_TOMB || h == INVALID_HANDLE_VALUE)
-        return NULL;
-    i = reg_hash(o);
-    pthread_mutex_lock(&s_reg_lock);
-    for (n = 0; n < W32_REG_SIZE && s_reg[i];
-         n++, i = (i + 1) & (W32_REG_SIZE - 1)) {
-        if (s_reg[i] == o) {
+    w32_object *hit = NULL;
+    if (!handle_is_reserved(h)) {
+        pthread_mutex_lock(&s_objset_mu);
+        if (objset_find(h) >= 0) {
+            w32_object *o = (w32_object *)h;
             if (__atomic_load_n(&o->handles, __ATOMIC_ACQUIRE) > 0)
                 hit = o;            /* else closed, still held by a reader */
-            break;
         }
+        pthread_mutex_unlock(&s_objset_mu);
     }
-    pthread_mutex_unlock(&s_reg_lock);
-    if (!hit)
-        SetLastError(ERROR_INVALID_HANDLE);
+    if (!hit) SetLastError(ERROR_INVALID_HANDLE);
     return hit;
 }
 
-/* obj_from with a reference held: the object outlives a CloseHandle made by
+/* w32_lookup plus a kind check; a wrong kind is an invalid handle too. */
+static w32_object *lookup_kind(HANDLE h, w32_kind kind)
+{
+    w32_object *o = w32_lookup(h);
+    if (o && o->kind != kind) {
+        SetLastError(ERROR_INVALID_HANDLE);
+        return NULL;
+    }
+    return o;
+}
+
+/* The handle lookup with a reference held: the object outlives a CloseHandle made by
  * another thread while the caller still uses it (a wait parked on its condition
  * variable, a read on its fd). Taken under the registry lock, and only while the
  * count is above zero: obj_release drops the last reference before it removes the
  * object from the registry. Pair with obj_release. */
 static w32_object *obj_get(HANDLE h)
 {
-    w32_object *o = (w32_object *)h, *hit = NULL;
-    uint32_t i, n;
-
-    if (!o || o == W32_REG_TOMB || h == INVALID_HANDLE_VALUE)
-        return NULL;
-    i = reg_hash(o);
-    pthread_mutex_lock(&s_reg_lock);
-    for (n = 0; n < W32_REG_SIZE && s_reg[i];
-         n++, i = (i + 1) & (W32_REG_SIZE - 1)) {
-        if (s_reg[i] == o) {
+    w32_object *hit = NULL;
+    if (!handle_is_reserved(h)) {
+        pthread_mutex_lock(&s_objset_mu);
+        if (objset_find(h) >= 0) {
+            w32_object *o = (w32_object *)h;
             LONG r = __atomic_load_n(&o->handles, __ATOMIC_ACQUIRE) > 0
                    ? __atomic_load_n(&o->refcount, __ATOMIC_ACQUIRE) : 0;   /* closed: no */
             while (r > 0 && !__atomic_compare_exchange_n(&o->refcount, &r, r + 1, 0,
                                                          __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
                 ;
             if (r > 0) hit = o;
-            break;
         }
+        pthread_mutex_unlock(&s_objset_mu);
     }
-    pthread_mutex_unlock(&s_reg_lock);
-    if (!hit)
-        SetLastError(ERROR_INVALID_HANDLE);
+    if (!hit) SetLastError(ERROR_INVALID_HANDLE);
     return hit;
+}
+
+/* The thread object behind h. The pseudo handle and the calling thread's own
+ * object resolve to it directly: a running thread holds a reference to itself
+ * even after its creator closed the handle. */
+static w32_object *thread_lookup(HANDLE h)
+{
+    if (t_self_obj && (h == PSEUDO_CURRENT_THREAD || h == (HANDLE)t_self_obj))
+        return t_self_obj;
+    return lookup_kind(h, K_THREAD);
+}
+
+/* Win32 GetThreadId: 0 for anything that is not a thread. */
+DWORD GetThreadId(HANDLE h)
+{
+    if (h == PSEUDO_CURRENT_THREAD)
+        return GetCurrentThreadId();
+    w32_object *o = thread_lookup(h);
+    return o ? o->tid : 0;
 }
 
 static w32_object *obj_alloc(w32_kind kind)
@@ -477,7 +499,7 @@ static w32_object *obj_alloc(w32_kind kind)
     pthread_mutex_init(&o->lock, NULL);
     pthread_cond_init(&o->cond, NULL);
     pthread_cond_init(&o->gate, NULL);
-    reg_add(o);
+    objset_add(o);
     return o;
 }
 
@@ -485,23 +507,16 @@ static void obj_release(w32_object *o)
 {
     if (InterlockedDecrement(&o->refcount) > 0)
         return;
-    reg_remove(o);
+    objset_drop(o);   /* after the last reference: obj_get can no longer take one */
     if (o->kind == K_FILE) {
         if (o->fd >= 0) close(o->fd);
-        /* Deleted only now that the handle is closed: Horizon refuses to
-         * delete a file or directory that is still open. A directory (a save
-         * game's folder, after XDK removed its files) goes by rmdir. */
-        if (o->delete_on_close && o->file_path && unlink(o->file_path) != 0
-            && rmdir(o->file_path) != 0)
-            fprintf(stderr, "  [FILE] delete on close of %s failed, errno %d\n",
-                    o->file_path, errno);
+        /* After the close: the descriptor is gone before the name is. */
+        if (o->unlink_at_close && o->file_path && unlink(o->file_path) != 0)
+            fprintf(stderr, "[w32] delete on close: cannot remove %s: %s\n",
+                    o->file_path, strerror(errno));
         free(o->file_path);
     } else if (o->kind == K_FILEMAP) {
-#if defined(__APPLE__) && TARGET_OS_IPHONE
-        if (o->fd >= 0) ios_mapping_close(o->fd);
-#else
         if (o->fd >= 0) close(o->fd);
-#endif
     } else if (o->kind == K_WAITABLE_TIMER) {
         /* Waitable timers: no special cleanup needed */
     }
@@ -540,21 +555,25 @@ void w32_handle_put(void *ref)
 
 int w32_handle_fd(HANDLE h)
 {
-    w32_object *o = obj_from(h);
-    return (o && o->kind == K_FILE) ? o->fd : -1;
+    w32_object *o = lookup_kind(h, K_FILE);
+    return o ? o->fd : -1;
 }
 
 const char *w32_handle_path(HANDLE h)
 {
-    w32_object *o = obj_from(h);
-    return (o && o->kind == K_FILE) ? o->file_path : NULL;
+    w32_object *o = lookup_kind(h, K_FILE);
+    return o ? o->file_path : NULL;
 }
 
-void w32_handle_delete_on_close(HANDLE h, int on)
+/* The file is unlinked when its last reference goes (FILE_DELETE_ON_CLOSE,
+ * FileDispositionInformation); on=0 cancels it. Ignored for other handles. */
+void w32_handle_set_delete_on_close(HANDLE h, int on)
 {
-    w32_object *o = obj_from(h);
-    if (o && o->kind == K_FILE)
-        o->delete_on_close = on;
+    w32_object *o = obj_get(h);
+    if (!o) return;
+    if (o->kind == K_FILE)
+        __atomic_store_n(&o->unlink_at_close, on ? 1 : 0, __ATOMIC_RELEASE);
+    obj_release(o);
 }
 
 BOOL CloseHandle(HANDLE h)
@@ -563,7 +582,7 @@ BOOL CloseHandle(HANDLE h)
         h == INVALID_HANDLE_VALUE)
         return TRUE;
     {
-        w32_object *o = obj_from(h);
+        w32_object *o = obj_get(h);   /* held: a racing second close must not free it here */
         LONG n;
         if (!o)
             return FALSE;
@@ -574,10 +593,12 @@ BOOL CloseHandle(HANDLE h)
                                                      __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
             ;
         if (n <= 0) {
+            obj_release(o);
             SetLastError(ERROR_INVALID_HANDLE);
             return FALSE;
         }
-        obj_release(o);
+        obj_release(o);   /* the closed handle's reference */
+        obj_release(o);   /* obj_get's */
     }
     return TRUE;
 }
@@ -590,7 +611,15 @@ BOOL DuplicateHandle(HANDLE srcProc, HANDLE src, HANDLE dstProc, PHANDLE dst,
     if (src == PSEUDO_CURRENT_THREAD)  src = GetCurrentThread();
     if (src == PSEUDO_CURRENT_PROCESS) { *dst = src; return TRUE; }
     if (src == PSEUDO_CURRENT_THREAD || !src) { *dst = src; return TRUE; }
-    w32_object *o = obj_from(src);
+    /* The calling thread's own object is alive (it holds a reference to
+     * itself) even when its creator has closed every handle to it. */
+    w32_object *o;
+    if (t_self_obj && src == (HANDLE)t_self_obj) {
+        o = t_self_obj;
+        InterlockedIncrement(&o->refcount);
+    } else {
+        o = obj_get(src);
+    }
     if (!o)
         return FALSE;
     *dst = src;
@@ -598,6 +627,7 @@ BOOL DuplicateHandle(HANDLE srcProc, HANDLE src, HANDLE dstProc, PHANDLE dst,
         InterlockedIncrement(&o->handles);
         InterlockedIncrement(&o->refcount);
     }
+    obj_release(o);
     return TRUE;
 }
 
@@ -662,17 +692,17 @@ static DWORD wait_single(w32_object *o, DWORD ms)
 
     pthread_mutex_lock(&o->lock);
     DWORD result = WAIT_OBJECT_0;
-    unsigned pulse_gen = o->pulse_gen;
-    int waiting = 0;
+    unsigned seq0 = o->pulse_seq;   /* pulses after this point may satisfy the wait */
+    int counted = 0, pulsed = 0;
 
     for (;;) {
         int ready = 0;
         switch (o->kind) {
         case K_EVENT:
             ready = o->signaled;
-            if (!ready && waiting && o->pulse_gen != pulse_gen && o->pulse_tokens > 0) {
-                o->pulse_tokens--;             /* woken by a PulseEvent */
-                ready = 2;
+            if (!ready && o->pulse_seq != seq0 && o->pulse_left > 0) {
+                o->pulse_left--;
+                ready = pulsed = 1;
             }
             break;
         case K_THREAD: ready = o->exited;   break;
@@ -684,9 +714,10 @@ static DWORD wait_single(w32_object *o, DWORD ms)
         default:       ready = 1; break;
         }
         if (ready) break;
-        if (o->kind == K_EVENT && !waiting) {
-            waiting = 1;
-            o->ev_waiters++;
+        if (ms == 0) { result = WAIT_TIMEOUT; break; }   /* a poll never blocks */
+        if (o->kind == K_EVENT && !counted) {
+            o->event_waiters++;
+            counted = 1;
         }
 
         /* An armed timer has its own deadline. Waiting on the caller's alone
@@ -706,11 +737,12 @@ static DWORD wait_single(w32_object *o, DWORD ms)
         }
     }
 
-    if (waiting)
-        o->ev_waiters--;
+    if (counted)
+        o->event_waiters--;
     if (result == WAIT_OBJECT_0) {
         switch (o->kind) {
-        case K_EVENT: if (!o->manual_reset && o->signaled) o->signaled = 0; break;
+        /* A pulse leaves the event unsignaled; only a set state is consumed. */
+        case K_EVENT: if (!pulsed && !o->manual_reset) o->signaled = 0; break;
         case K_WAITABLE_TIMER:
             if (!o->waitable_manual_reset) { o->waitable_triggered = 0; o->waitable_armed = 0; }
             break;
@@ -726,11 +758,11 @@ static DWORD wait_single(w32_object *o, DWORD ms)
 /* From hpcos-xbox-port: threads blocked on an event right now (NtSetEvent's hand-off). */
 int w32_event_waiters(HANDLE h)
 {
-    w32_object *o = obj_from(h);
+    w32_object *o = w32_lookup(h);
     int n;
     if (!o || o->kind != K_EVENT) return 0;
     pthread_mutex_lock(&o->lock);
-    n = o->ev_waiters;
+    n = o->event_waiters;
     pthread_mutex_unlock(&o->lock);
     return n;
 }
@@ -773,13 +805,13 @@ DWORD WaitForMultipleObjectsEx(DWORD count, const HANDLE *handles, BOOL waitAll,
     int timed = (ms != INFINITE);
     if (timed) deadline_from_ms(ms, &ts);
 
+    /* A handle that is not an object fails the whole wait, as on Windows;
+     * otherwise the poll below would wait for it for ever. */
     for (DWORD i = 0; i < count; i++) {
         HANDLE h = handles[i];
-        if (h && h != PSEUDO_CURRENT_THREAD && h != PSEUDO_CURRENT_PROCESS
-                && !obj_from(h))
+        if (h && h != PSEUDO_CURRENT_THREAD && h != PSEUDO_CURRENT_PROCESS && !w32_lookup(h))
             return WAIT_FAILED;
     }
-
     for (;;) {
         if (alertable && drain_apcs() > 0)
             return WAIT_IO_COMPLETION;
@@ -826,8 +858,8 @@ HANDLE CreateEventW(LPSECURITY_ATTRIBUTES sa, BOOL manualReset, BOOL initialStat
 
 BOOL SetEvent(HANDLE h)
 {
-    w32_object *o = obj_from(h);
-    if (!o || o->kind != K_EVENT) return FALSE;
+    w32_object *o = lookup_kind(h, K_EVENT);
+    if (!o) return FALSE;
     pthread_mutex_lock(&o->lock);
     o->signaled = 1;
     pthread_cond_broadcast(&o->cond);
@@ -837,27 +869,28 @@ BOOL SetEvent(HANDLE h)
 
 BOOL ResetEvent(HANDLE h)
 {
-    w32_object *o = obj_from(h);
-    if (!o || o->kind != K_EVENT) return FALSE;
+    w32_object *o = lookup_kind(h, K_EVENT);
+    if (!o) return FALSE;
     pthread_mutex_lock(&o->lock);
     o->signaled = 0;
     pthread_mutex_unlock(&o->lock);
     return TRUE;
 }
 
+/* Wakes the threads waiting right now -- one for an auto-reset event, all for
+ * a manual-reset one -- and leaves the event unsignaled. Setting and clearing
+ * "signaled" around a broadcast wakes nobody, since a waiter re-tests only
+ * after it re-takes the lock. So the pulse hands out tokens instead, which
+ * only waits begun before this pulse (seq0 != pulse_seq) may take. */
 BOOL PulseEvent(HANDLE h)
 {
-    w32_object *o = obj_from(h);
-    if (!o || o->kind != K_EVENT) return FALSE;
-    /* Wakes the threads waiting right now -- one for an auto-reset event,
-     * all for a manual-reset one -- and leaves the event unsignaled. Setting
-     * and clearing `signaled` around the broadcast woke nobody: a waiter
-     * re-tests it only after taking the lock back, by when it was 0 again,
-     * so a title that pulses its worker events waited for good. */
+    w32_object *o = lookup_kind(h, K_EVENT);
+    if (!o) return FALSE;
     pthread_mutex_lock(&o->lock);
-    if (o->ev_waiters > 0) {
-        o->pulse_gen++;
-        o->pulse_tokens = o->manual_reset ? o->ev_waiters : 1;
+    o->signaled = 0;
+    if (o->event_waiters > 0) {
+        o->pulse_seq++;
+        o->pulse_left = o->manual_reset ? o->event_waiters : 1;
         pthread_cond_broadcast(&o->cond);
     }
     pthread_mutex_unlock(&o->lock);
@@ -884,8 +917,8 @@ HANDLE CreateSemaphoreW(LPSECURITY_ATTRIBUTES sa, LONG initial, LONG maximum, LP
 
 BOOL ReleaseSemaphore(HANDLE h, LONG releaseCount, PLONG previousCount)
 {
-    w32_object *o = obj_from(h);
-    if (!o || o->kind != K_SEM) return FALSE;
+    w32_object *o = lookup_kind(h, K_SEM);
+    if (!o) return FALSE;
     pthread_mutex_lock(&o->lock);
     if (previousCount) *previousCount = (LONG)o->sem_count;
     o->sem_count += releaseCount;
@@ -914,11 +947,9 @@ HANDLE CreateMutexW(LPSECURITY_ATTRIBUTES sa, BOOL initialOwner, LPCWSTR name)
 
 BOOL ReleaseMutex(HANDLE h)
 {
-    w32_object *o = obj_from(h);
-    if (!o || o->kind != K_MUTEX) {
-        SetLastError(ERROR_INVALID_HANDLE);
+    w32_object *o = lookup_kind(h, K_MUTEX);
+    if (!o)
         return FALSE;
-    }
     pthread_mutex_lock(&o->lock);
     if (o->mtx_owner != GetCurrentThreadId()) {
         pthread_mutex_unlock(&o->lock);
@@ -938,67 +969,6 @@ BOOL ReleaseMutex(HANDLE h)
 /* Threads                                                               */
 /* ===================================================================== */
 
-/* ── One core for the guest ────────────────────────────────────
- *
- * The Xbox has one CPU. Only one of a title's threads runs at a time, an
- * interrupt pre-empts whatever runs rather than running beside it, and code
- * written for that machine can rely on both without knowing it. Here every
- * guest thread used to run truly in parallel, as did the interrupt and DPC
- * work: NFSU2 then read a pointer from a block its allocator had only just
- * filled with 0xAA and crashed after Start -- on the console nearly every
- * time, on a PC once in a few runs.
- *
- * So the threads that run guest code share one core: guest threads at the
- * time-sliced priority, the interrupt and DPC threads (xbox_guest_pin(1))
- * above them, so they pre-empt a guest thread the way an interrupt does and
- * never run alongside one. The runtime's own threads -- pushbuffer
- * executor, audio, log -- keep the other cores. RECOMP_GUEST_ONE_CORE=1
- * turns it on (2: guest threads only, interrupt threads float). */
-int xbox_guest_core(void)
-{
-    static int core = -2;
-    if (core == -2) {
-        const char *e = getenv("RECOMP_GUEST_ONE_CORE");
-        /* Opt-in: on Horizon it costs far too much. Its 10 ms slices at
-         * priority 59 do not carry a movie's worth of guest threads on one
-         * core without the title's own thread priorities, and throughput
-         * fell to a tenth once they started. */
-        int on = e && (*e == '1' || *e == '2');
-        core = -1;
-        if (on) {
-#if   defined(__APPLE__)
-            fprintf(stderr, "  [THREAD] RECOMP_GUEST_ONE_CORE ignored: Darwin has no thread affinity\n");
-#else
-            long n = sysconf(_SC_NPROCESSORS_ONLN);
-            core = n > 1 ? (int)n - 1 : -1;
-#endif
-            if (core >= 0)
-                fprintf(stderr, "  [THREAD] guest code runs on core %d only\n", core);
-        }
-    }
-    return core;
-}
-
-void xbox_guest_pin(int interrupt)
-{
-    int core = xbox_guest_core();
-    const char *e = getenv("RECOMP_GUEST_ONE_CORE");
-    if (core < 0)
-        return;
-    if (interrupt && e && *e == '2')
-        return;                /* mode 2: guest threads only, interrupts float */
-#if   !defined(__APPLE__)          /* glibc only; Darwin returns above (core -1) */
-    {
-        cpu_set_t set;
-        CPU_ZERO(&set);
-        CPU_SET(core, &set);
-        pthread_setaffinity_np(pthread_self(), sizeof set, &set);
-        (void)interrupt;
-    }
-#endif
-}
-
-static void host_priority_apply(w32_object *o);
 #if defined(__APPLE__)
 #include "darwin_qos.h"
 #endif
@@ -1008,23 +978,20 @@ static void *thread_trampoline(void *arg)
     w32_object *o = (w32_object *)arg;
     t_self_obj = o;
     t_tid      = o->tid;
-    {
-        struct sched_param sp;
-        int pol;
-        if (pthread_getschedparam(pthread_self(), &pol, &sp) == 0)
-            o->host_base = sp.sched_priority;
-        o->started = 1;
-    }
-    host_priority_apply(o);              /* a priority set before it ran */
-#if defined(__APPLE__)
-    xbox_apple_thread_qos(o->priority);  /* darwin_qos.c */
-#endif
 
     /* CREATE_SUSPENDED gate */
     pthread_mutex_lock(&o->lock);
     while (o->suspend_count > 0)
         pthread_cond_wait(&o->gate, &o->lock);
+    int priority = o->priority;
     pthread_mutex_unlock(&o->lock);
+#if defined(__APPLE__)
+    /* Only a thread's own QoS can be set: apply the priority it was created
+     * with or given while suspended. */
+    xbox_apple_thread_qos(priority);
+#else
+    (void)priority;
+#endif
 
     DWORD rc = o->start ? o->start(o->start_param) : 0;
 
@@ -1087,8 +1054,8 @@ VOID ExitThread(DWORD exitCode)
 
 BOOL GetExitCodeThread(HANDLE h, LPDWORD exitCode)
 {
-    w32_object *o = obj_from(h);
-    if (!o || o->kind != K_THREAD || !exitCode) return FALSE;
+    w32_object *o = thread_lookup(h);
+    if (!o || !exitCode) return FALSE;
     pthread_mutex_lock(&o->lock);
     *exitCode = o->exited ? o->exit_code : STILL_ACTIVE;
     pthread_mutex_unlock(&o->lock);
@@ -1097,8 +1064,8 @@ BOOL GetExitCodeThread(HANDLE h, LPDWORD exitCode)
 
 DWORD ResumeThread(HANDLE h)
 {
-    w32_object *o = obj_from(h);
-    if (!o || o->kind != K_THREAD) return (DWORD)-1;
+    w32_object *o = thread_lookup(h);
+    if (!o) return (DWORD)-1;
     pthread_mutex_lock(&o->lock);
     DWORD prev = (DWORD)o->suspend_count;
     if (o->suspend_count > 0 && --o->suspend_count == 0)
@@ -1111,8 +1078,8 @@ DWORD SuspendThread(HANDLE h)
 {
     /* True mid-run suspension is not supported on POSIX; only the
      * CREATE_SUSPENDED start gate is. Track the count for ResumeThread. */
-    w32_object *o = obj_from(h);
-    if (!o || o->kind != K_THREAD) return (DWORD)-1;
+    w32_object *o = thread_lookup(h);
+    if (!o) return (DWORD)-1;
     pthread_mutex_lock(&o->lock);
     DWORD prev = (DWORD)o->suspend_count;
     o->suspend_count++;
@@ -1122,8 +1089,8 @@ DWORD SuspendThread(HANDLE h)
 
 BOOL TerminateThread(HANDLE h, DWORD exitCode)
 {
-    w32_object *o = obj_from(h);
-    if (!o || o->kind != K_THREAD) return FALSE;
+    w32_object *o = thread_lookup(h);
+    if (!o) return FALSE;
     pthread_cancel(o->thread);
     pthread_mutex_lock(&o->lock);
     o->exit_code = exitCode;
@@ -1134,64 +1101,36 @@ BOOL TerminateThread(HANDLE h, DWORD exitCode)
     return TRUE;
 }
 
-/* Opt-in (RECOMP_NX_GUEST_RT=1): a guest thread at TIME_CRITICAL gets a
- * host priority that pre-empts. On Horizon every guest thread runs at 59,
- * the one priority that time-slices, so a thread with a deadline can wait a
- * 10 ms slice behind whatever shares its core. NFSU2's EA mixer (entry
- * 0x00274CA0, the only thread the title raises to time critical) refills its
- * DirectSound ring 5-15 ms ahead of the play cursor; late, the VP plays the
- * ring's 50 ms old contents (counted as stale in the [perf] APU ring line).
- * nfsmw-nx fixed the same with 0x2D for its audio server. Not the default:
- * the guest lock is a FIFO ticket lock, so the priority does not move the
- * mixer up its queue, and a pre-emptive thread that polls starves the
- * runtime threads sharing its core. Under a Linux SCHED_RR test (one core,
- * RR slices) it did not help. Elsewhere real RT priorities need privileges:
- * only a process already under SCHED_RR/FIFO is bumped. */
-static void host_priority_apply(w32_object *o)
-{
-    const char *e = getenv("RECOMP_NX_GUEST_RT");
-    int rt = o->priority >= THREAD_PRIORITY_TIME_CRITICAL;
-    if (!(e && *e == '1') || rt == o->host_rt)
-        return;
-    {
-        struct sched_param sp;
-        int pol;
-        pthread_t th = (o == t_self_obj) ? pthread_self() : o->thread;
-        if (!o->started || pthread_getschedparam(th, &pol, &sp) ||
-            (pol != SCHED_RR && pol != SCHED_FIFO))
-            return;
-        sp.sched_priority = o->host_base + (rt ? 1 : 0);
-        if (pthread_setschedparam(th, pol, &sp) == 0)
-            o->host_rt = rt;
-    }
-}
-
 BOOL SetThreadPriority(HANDLE h, int priority)
 {
-    w32_object *o = (h == PSEUDO_CURRENT_THREAD) ? t_self_obj : obj_from(h);
-    if (o && o->kind == K_THREAD) {
+    /* The pseudo handle names the calling thread even where it has no object
+     * (a thread this layer did not create). */
+    int self = (h == PSEUDO_CURRENT_THREAD) || (t_self_obj && h == (HANDLE)t_self_obj);
+    w32_object *o = self ? t_self_obj : thread_lookup(h);
+    if (!o && !self) return FALSE;
+    if (o) {
+        pthread_mutex_lock(&o->lock);
         o->priority = priority;
-        host_priority_apply(o);
-#if defined(__APPLE__)
-        if (o == t_self_obj)
-            xbox_apple_thread_qos(priority);
-#endif
+        pthread_mutex_unlock(&o->lock);
     }
-    return TRUE;
+#if defined(__APPLE__)
+    if (self) xbox_apple_thread_qos(priority);
+#endif
+    return TRUE;   /* real RT priorities need privileges; tracked only */
 }
 
 int GetThreadPriority(HANDLE h)
 {
-    w32_object *o = (h == PSEUDO_CURRENT_THREAD) ? t_self_obj : obj_from(h);
-    return (o && o->kind == K_THREAD) ? o->priority : THREAD_PRIORITY_NORMAL;
+    w32_object *o = thread_lookup(h);
+    return o ? o->priority : THREAD_PRIORITY_NORMAL;
 }
 
 VOID SwitchToThread(void) { sched_yield(); }
 
 DWORD QueueUserAPC(PAPCFUNC func, HANDLE thread, ULONG_PTR data)
 {
-    w32_object *o = (thread == PSEUDO_CURRENT_THREAD) ? t_self_obj : obj_from(thread);
-    if (!o || o->kind != K_THREAD) return 0;
+    w32_object *o = thread_lookup(thread);
+    if (!o) return 0;
     pthread_mutex_lock(&o->lock);
     DWORD ok = 0;
     if (o->apc_count < W32_MAX_APC) {
@@ -1285,8 +1224,8 @@ BOOL CreateTimerQueueTimer(PHANDLE newTimer, HANDLE timerQueue,
 BOOL ChangeTimerQueueTimer(HANDLE timerQueue, HANDLE timer, ULONG dueTime, ULONG period)
 {
     (void)timerQueue;
-    w32_object *o = obj_from(timer);
-    if (!o || o->kind != K_TIMER) return FALSE;
+    w32_object *o = lookup_kind(timer, K_TIMER);
+    if (!o) return FALSE;
     o->timer_due    = dueTime;
     o->timer_period = period;
     return TRUE;
@@ -1295,12 +1234,11 @@ BOOL ChangeTimerQueueTimer(HANDLE timerQueue, HANDLE timer, ULONG dueTime, ULONG
 BOOL DeleteTimerQueueTimer(HANDLE timerQueue, HANDLE timer, HANDLE completionEvent)
 {
     (void)timerQueue;
-    w32_object *o = obj_from(timer);
-    if (!o || o->kind != K_TIMER) return FALSE;
+    w32_object *o = lookup_kind(timer, K_TIMER);
+    if (!o) return FALSE;
     o->timer_cancel = 1;
     if (completionEvent) SetEvent(completionEvent);
-    obj_release(o);
-    return TRUE;
+    return CloseHandle(timer);   /* drops the handle once: a second delete fails */
 }
 
 struct w32_tp_args { PTP_SIMPLE_CALLBACK cb; PVOID ctx; };
@@ -1342,9 +1280,9 @@ HANDLE CreateWaitableTimerW(LPSECURITY_ATTRIBUTES sa, BOOL manualReset, LPCWSTR 
 BOOL SetWaitableTimer(HANDLE h, const LARGE_INTEGER *dueTime, LONG period,
                       PTIMERAPCROUTINE completion, PVOID arg, BOOL resume)
 {
-    w32_object *o = obj_from(h);
+    w32_object *o = lookup_kind(h, K_WAITABLE_TIMER);
     (void)completion; (void)arg; (void)resume;
-    if (!o || o->kind != K_WAITABLE_TIMER || !dueTime) return FALSE;
+    if (!o || !dueTime) return FALSE;
     pthread_mutex_lock(&o->lock);
     /* Win32 100ns units: negative is relative to now, positive is an absolute
      * FILETIME. ponytail: period is ignored -- one-shot only, revisit if a
@@ -1374,8 +1312,8 @@ BOOL SetWaitableTimer(HANDLE h, const LARGE_INTEGER *dueTime, LONG period,
 
 BOOL CancelWaitableTimer(HANDLE h)
 {
-    w32_object *o = obj_from(h);
-    if (!o || o->kind != K_WAITABLE_TIMER) return FALSE;
+    w32_object *o = lookup_kind(h, K_WAITABLE_TIMER);
+    if (!o) return FALSE;
     pthread_mutex_lock(&o->lock);
     o->waitable_triggered = 0;
     o->waitable_armed = 0;
@@ -1424,12 +1362,6 @@ void view_register(void *addr, size_t len);
 size_t view_take(const void *addr);
 static int prot_from_page(DWORD protect)
 {
-#if defined(__APPLE__) && TARGET_OS_IPHONE
-    /* No JIT on iOS: anonymous memory cannot be executable, and no guest code
-     * ever runs from it (it is all recompiled). Keep the read/write half. */
-    if (protect & 0xF0)
-        protect = (protect & 0xC0) ? PAGE_READWRITE : PAGE_READONLY;
-#endif
     switch (protect & 0xFF) {
     case PAGE_NOACCESS:          return PROT_NONE;
     case PAGE_READONLY:          return PROT_READ;
@@ -1961,9 +1893,7 @@ size_t view_take(const void *addr)
 }
 
 /* An unnamed file descriptor that ftruncate and mmap both accept. Linux has
- * memfd_create for this; elsewhere an immediately-unlinked temp file does.
- * (iOS maps Mach memory entries instead: ios_vm.c.) */
-#if !(defined(__APPLE__) && TARGET_OS_IPHONE)
+ * memfd_create for this; elsewhere an immediately-unlinked temp file does. */
 static int anon_map_fd(const char *name)
 {
 #if defined(__APPLE__)
@@ -1979,7 +1909,6 @@ static int anon_map_fd(const char *name)
     return memfd_create(name ? name : "xbox_map", 0);
 #endif
 }
-#endif
 
 HANDLE CreateFileMappingA(HANDLE file, LPSECURITY_ATTRIBUTES sa, DWORD protect,
                           DWORD maxSizeHigh, DWORD maxSizeLow, LPCSTR name)
@@ -1988,12 +1917,6 @@ HANDLE CreateFileMappingA(HANDLE file, LPSECURITY_ATTRIBUTES sa, DWORD protect,
     SIZE_T size = ((SIZE_T)maxSizeHigh << 32) | maxSizeLow;
     if (size == 0) { SetLastError(ERROR_INVALID_PARAMETER); return NULL; }
 
-#if defined(__APPLE__) && TARGET_OS_IPHONE
-    /* The app sandbox refuses shm_open: a Mach memory entry (ios_vm.c). */
-    int fd = ios_mapping_create(size);
-    (void)name;
-    if (fd < 0) { SetLastError(ERROR_NOT_ENOUGH_MEMORY); return NULL; }
-#else
     int fd = anon_map_fd(name);
     if (fd < 0) { SetLastError(ERROR_NOT_ENOUGH_MEMORY); return NULL; }
     if (ftruncate(fd, (off_t)size) != 0) {
@@ -2001,7 +1924,6 @@ HANDLE CreateFileMappingA(HANDLE file, LPSECURITY_ATTRIBUTES sa, DWORD protect,
         SetLastError(ERROR_NOT_ENOUGH_MEMORY);
         return NULL;
     }
-#endif
 
     w32_object *o = obj_alloc(K_FILEMAP);
     o->fd       = fd;
@@ -2019,8 +1941,8 @@ HANDLE CreateFileMappingW(HANDLE file, LPSECURITY_ATTRIBUTES sa, DWORD protect,
 LPVOID MapViewOfFileEx(HANDLE mapping, DWORD access, DWORD offHigh, DWORD offLow,
                        SIZE_T count, LPVOID baseAddr)
 {
-    w32_object *o = obj_from(mapping);
-    if (!o || o->kind != K_FILEMAP) { SetLastError(ERROR_INVALID_HANDLE); return NULL; }
+    w32_object *o = lookup_kind(mapping, K_FILEMAP);
+    if (!o) return NULL;
 
     off_t  off = ((off_t)offHigh << 32) | offLow;
     SIZE_T len = count ? count : (o->map_size - (SIZE_T)off);
@@ -2050,12 +1972,7 @@ LPVOID MapViewOfFileEx(HANDLE mapping, DWORD access, DWORD offHigh, DWORD offLow
 #endif
     }
 
-#if defined(__APPLE__) && TARGET_OS_IPHONE
-    void *p = ios_mapping_view(o->fd, baseAddr, len, (uint64_t)off, (prot & PROT_WRITE) != 0);
-    (void)flags;
-#else
     void *p = mmap(baseAddr, len, prot, flags, o->fd, off);
-#endif
     if (p == MAP_FAILED) { SetLastError(ERROR_NOT_ENOUGH_MEMORY); return NULL; }
     if (baseAddr && p != baseAddr) {
         /* MAP_FIXED_NOREPLACE hands back a different address instead of
