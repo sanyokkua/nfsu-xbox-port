@@ -877,6 +877,15 @@ static void test_layout_and_scroll() {
 
 static void test_test_exit_hold() {
   fresh();
+  {   // starting the test from a scrolled list: the picture and its status lines are shown from the top
+    RecordingDraw d0;
+    menu_open(); core().sec = OV_CONTROLS; core().item = (int)items(OV_CONTROLS).size() - 1; core().follow = true;
+    d0.clear(); draw_menu(d0, 640, 360); core().scroll = 50;
+    act(ACT_TEST); d0.clear(); draw_menu(d0, 640, 360);
+    CHECK(core().test && core().scroll == 0 && core().item == 0);
+    menu_close();
+  }
+  fresh();
   menu_open(); act(ACT_TEST);
   InputPad p; p.connected = true;
   p.v[POS_EAST] = 1; post_pad(p); drain(100);
@@ -921,7 +930,7 @@ static void test_folder_notice() {
   // the rows' help says where the window is
   for (const char *label : {"Game files", "Saves", "Logs"})
     for (const Item &x : it)
-      if (x.row && std::string(x.row->label) == label) CHECK(std::string(x.row->see).find("behind the game window") != std::string::npos);
+      if (x.row && std::string(x.row->label) == label) CHECK(std::string(x.row->what).find("behind the game window") != std::string::npos);
 }
 
 int main() {

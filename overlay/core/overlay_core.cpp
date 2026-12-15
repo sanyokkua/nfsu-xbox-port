@@ -126,9 +126,9 @@ void build_builtin() {
   if (const char *const *about = overlay_game_about())
     for (; *about; about++) t[3] += std::string(" ") + *about;
   t[4] = "Uses SDL (zlib licence), Dear ImGui (MIT licence) and the Roboto font (Apache-2.0 licence).";
-  t[5] = "A Finder window at " + c.game_dir + ". It opens behind the game window: Cmd+Tab shows it.";
-  t[6] = "A Finder window at " + c.saves_dir + ". It opens behind the game window: Cmd+Tab shows it.";
-  t[7] = "A Finder window at " + c.logs_dir + ". It opens behind the game window: Cmd+Tab shows it.";
+  t[5] = "A Finder window at " + c.game_dir + ".";
+  t[6] = "A Finder window at " + c.saves_dir + ".";
+  t[7] = "A Finder window at " + c.logs_dir + ".";
 
   OverlayRow z = {};
   c.builtin.assign(B_COUNT, z);
@@ -145,11 +145,11 @@ void build_builtin() {
   fill(B_KEYS, OV_CONTROLS, nullptr, "Keyboard keys",
        "Puts every keyboard key back to the port's default.", "The table above changes back.",
        "Your own key choices are lost.", do_keys, "Reset to default");
-  fill(B_GAME, OV_OTHER, "Folders", "Game files", "Opens the folder with the game's files in Finder.",
+  fill(B_GAME, OV_OTHER, "Folders", "Game files", "Opens the folder with the game's files in Finder, behind the game window: Cmd+Tab shows it.",
        t[5].c_str(), "Do not move or rename files there.", do_open_game, "Open");
-  fill(B_SAVES, OV_OTHER, nullptr, "Saves", "Opens your saves in Finder.", t[6].c_str(),
+  fill(B_SAVES, OV_OTHER, nullptr, "Saves", "Opens your saves in Finder, behind the game window: Cmd+Tab shows it.", t[6].c_str(),
        "Copy saves before you change them by hand.", do_open_saves, "Open");
-  fill(B_LOGS, OV_OTHER, nullptr, "Logs", "Opens the log files in Finder.", t[7].c_str(), "None.", do_open_logs, "Open");
+  fill(B_LOGS, OV_OTHER, nullptr, "Logs", "Opens the log files in Finder, behind the game window: Cmd+Tab shows it.", t[7].c_str(), "None.", do_open_logs, "Open");
   fill(B_ABOUT, OV_OTHER, "About", t[0].c_str(), t[2].c_str(), t[3].c_str(), t[4].c_str(), nullptr, t[1].c_str());
   fill(B_RESET, OV_OTHER, nullptr, "All settings", "Puts every setting in this menu back to its default.",
        "All sections change back.", "Key choices and tweaks are reset too.", do_reset, "Reset to default");
@@ -766,7 +766,8 @@ void act(Act a) {
     case ACT_CLOSE: menu_close(); return;
     case ACT_TEST:
       menu_open();
-      c.sec = OV_CONTROLS; c.item = 0; c.zone = ZONE_ROWS; c.wait_key = false; c.modal = false; c.test = true;
+      c.sec = OV_CONTROLS; c.item = 0; c.mapi = 0; c.scroll = 0; c.follow = true;   // the picture and the status lines are at the top
+      c.zone = ZONE_ROWS; c.wait_key = false; c.modal = false; c.test = true; c.test_hold_t0 = -1;
       return;
     default: break;
   }
