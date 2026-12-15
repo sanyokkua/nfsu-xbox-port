@@ -843,7 +843,7 @@ void     xbox_kernel_depth_forget(void);
 uint32_t xbox_guest_thread_self(uint32_t kthread);
 void     xbox_guest_thread_register(uint32_t kthread, HANDLE thread);
 void     xbox_guest_thread_forget(void);
-HANDLE   xbox_guest_thread_handle(uint32_t kthread);  /* borrowed; NULL if unknown */
+HANDLE   xbox_guest_thread_open(uint32_t kthread);    /* a new handle the caller closes; NULL if unknown */
 uint32_t xbox_guest_thread_of_tid(DWORD tid);         /* 0 if unknown */
 
 /* Deferred start: a new guest thread runs once its creator blocks or yields. */

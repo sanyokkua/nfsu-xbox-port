@@ -169,6 +169,28 @@ static void test_dispatch(void)
     CHECK(xbox_kernel_depth_of(me) == -1);
 }
 
+/* A thread that ends while raised (and holding the guest lock) gives both back. */
+static DWORD WINAPI raised_exit_worker(LPVOID p)
+{
+    (void)p;
+    xbox_gil_enter();
+    xbox_dispatch_transition(PASSIVE_LEVEL, DISPATCH_LEVEL);
+    xbox_guest_thread_forget();                   /* what both exit paths call */
+    return 0;
+}
+
+static void test_exit_while_raised(void)
+{
+    HANDLE t = CreateThread(NULL, 0, raised_exit_worker, NULL, 0, NULL);
+    WaitForSingleObject(t, INFINITE);
+    CloseHandle(t);
+    xbox_gil_enter();                             /* would wait forever if kept */
+    xbox_dispatch_transition(PASSIVE_LEVEL, DISPATCH_LEVEL);
+    CHECK(xbox_dispatch_held_here());
+    xbox_dispatch_transition(DISPATCH_LEVEL, PASSIVE_LEVEL);
+    xbox_gil_leave();
+}
+
 /* ---- guest thread table ---- */
 
 static volatile long s_go;
@@ -192,10 +214,16 @@ static void test_thread_table(void)
     CHECK(tid != 0);
     xbox_guest_thread_register(0x00051000u, t);
     CHECK(xbox_guest_thread_of_tid(tid) == 0x00051000u);
-    CHECK(xbox_guest_thread_handle(0x00051000u) != NULL);
-    CHECK(GetThreadId(xbox_guest_thread_handle(0x00051000u)) == tid);
-    CHECK(xbox_guest_thread_handle(0x00052000u) == NULL);
-    CHECK(xbox_guest_thread_handle(0) == NULL);
+    {
+        HANDLE a = xbox_guest_thread_open(0x00051000u), b = xbox_guest_thread_open(0x00051000u);
+        CHECK(a != NULL && b != NULL);                /* each caller holds its own reference */
+        CHECK(GetThreadId(a) == tid);
+        CloseHandle(a);
+        CHECK(GetThreadId(b) == tid);                 /* closing one leaves the other */
+        CloseHandle(b);
+    }
+    CHECK(xbox_guest_thread_open(0x00052000u) == NULL);
+    CHECK(xbox_guest_thread_open(0) == NULL);
     ResumeThread(t);
     while (!s_self_seen)
         Sleep(1);
@@ -203,7 +231,7 @@ static void test_thread_table(void)
     s_go = 1;
     WaitForSingleObject(t, INFINITE);
     CHECK(xbox_guest_thread_of_tid(tid) == 0);    /* forgotten on exit */
-    CHECK(xbox_guest_thread_handle(0x00051000u) == NULL);
+    CHECK(xbox_guest_thread_open(0x00051000u) == NULL);
     CloseHandle(t);
 
     /* The main thread registers itself by its own TIB. */
@@ -255,6 +283,7 @@ int main(void)
     test_mutual_exclusion();
     test_fifo();
     test_dispatch();
+    test_exit_while_raised();
     test_thread_table();
     test_deferred_start();
     if (failures) {

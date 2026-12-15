@@ -23,6 +23,34 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifndef _WIN32
+#include <pthread.h>
+#endif
+
+/* The guest lock's wait is a condition-variable wait, a pthread cancellation
+ * point, and TerminateThread is pthread_cancel on POSIX. Cancelled there, the
+ * thread would leave the lock's mutex held. So cancellation is held off while
+ * the mutex is held; a pending cancel acts at the thread's next cancellation
+ * point outside it. */
+static int cancel_off(void)
+{
+#ifndef _WIN32
+    int old = 0;
+    pthread_setcancelstate(PTHREAD_CANCEL_DISABLE, &old);
+    return old;
+#else
+    return 0;
+#endif
+}
+
+static void cancel_restore(int old)
+{
+#ifndef _WIN32
+    pthread_setcancelstate(old, NULL);
+#else
+    (void)old;
+#endif
+}
 
 /* ==========================================================================
  * Guest lock
@@ -109,6 +137,7 @@ static void gl_acquire(void)
 {
     uint64_t ticket;
     int prio = 0;
+    int cancel = cancel_off();
 
     EnterCriticalSection(&s_gl_cs);
     ticket = s_gl_next;
@@ -139,6 +168,7 @@ static void gl_acquire(void)
         g_gil_contended = 0;              /* nobody queued behind */
     }
     LeaveCriticalSection(&s_gl_cs);
+    cancel_restore(cancel);
 }
 
 static void gl_release(void)
@@ -265,6 +295,16 @@ void xbox_dispatch_transition(KIRQL old_irql, KIRQL new_irql)
 int xbox_dispatch_held_here(void)
 {
     return t_disp_held;
+}
+
+/* A thread that ends while raised gives the dispatch lock back, or every
+ * other thread's next raise would wait forever. */
+static void dispatch_release_on_exit(void)
+{
+    if (t_disp_held) {
+        t_disp_held = 0;
+        LeaveCriticalSection(&s_disp_cs);
+    }
 }
 
 /* ==========================================================================
@@ -425,9 +465,17 @@ void xbox_guest_thread_forget(void)
     if (h)
         CloseHandle(h);
     xbox_kernel_depth_forget();
+    dispatch_release_on_exit();
+    if (t_gl_depth > 0) {            /* the same for the guest lock */
+        t_gl_depth = 0;
+        gl_release();
+    }
 }
 
-HANDLE xbox_guest_thread_handle(uint32_t kthread)
+/* A new handle to the thread, which the caller closes; NULL if unknown. It is
+ * duplicated under the table lock: the thread can exit and its table handle be
+ * closed (xbox_guest_thread_forget) at any moment after the lock is released. */
+HANDLE xbox_guest_thread_open(uint32_t kthread)
 {
     HANDLE h = NULL;
     int i;
@@ -437,7 +485,8 @@ HANDLE xbox_guest_thread_handle(uint32_t kthread)
     AcquireSRWLockShared(&s_gt_lock);
     for (i = 0; i < GT_SLOTS; i++)
         if (s_gt[i].tid && s_gt[i].kthread == kthread) {
-            h = s_gt[i].h;
+            if (s_gt[i].h)
+                h = gt_dup(s_gt[i].h);
             break;
         }
     ReleaseSRWLockShared(&s_gt_lock);
