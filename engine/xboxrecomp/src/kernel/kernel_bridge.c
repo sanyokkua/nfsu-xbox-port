@@ -2526,17 +2526,7 @@ static long long vblank_clock_us(void)
                        + (now.QuadPart % freq.QuadPart) * 1000000 / freq.QuadPart);
 }
 
-/* The tick runs on a microsecond clock (period: vblank_period_us), drift-free (next += period). */
-/* The emulated vblank period in microseconds, decided once (rules in vblank_sched.h). Environment:
- * NFSU2_PRESENT=free, RECOMP_VBLANK_HZ=120, RECOMP_VBLANK_US. */
-static long long vblank_period_us(void)
-{
-    static long long period;
-    if (!period)
-        period = vblank_pick_period_us(getenv("NFSU2_PRESENT"), getenv("RECOMP_VBLANK_HZ"), getenv("RECOMP_VBLANK_US"));
-    return period;
-}
-#define VBLANK_PERIOD_US vblank_period_us()
+/* clean-room: V1 (vblank period) */
 
 /* Vblanks delivered, and the rate since the last report (mtl_render.m). */
 static volatile LONG s_vblank_count;
@@ -2556,51 +2546,9 @@ static int vblank_display_locked(void)
     return 0;
 }
 
-static long long     s_vblank_due_us;                /* when the next vblank is due */
-/* Presenter hooks (nv2a_post.m): shift the next due vblank by us (positive = later). */
-void xbox_vblank_nudge(long long us)
-{
-    __atomic_fetch_add(&s_vblank_due_us, us, __ATOMIC_RELAXED);
-}
-long long xbox_vblank_period_us(void) { return VBLANK_PERIOD_US; }
-long long xbox_vblank_next_us(void) { return __atomic_load_n(&s_vblank_due_us, __ATOMIC_RELAXED); }
+/* clean-room: V2 (due time state and the exported nudge/period/next functions) */
 
-/* RECOMP_VBLANK: the timer's vblanks are on unless it is "0". */
-static int vblank_enabled(void)
-{
-    static int enabled = -1;
-    if (enabled < 0)
-        enabled = getenv("RECOMP_VBLANK") && strcmp(getenv("RECOMP_VBLANK"), "0");
-    return enabled;
-}
-
-/* Timeout of the timer thread's wait (rules in vblank_sched.h). */
-static DWORD kernel_vblank_wait_ms(void)
-{
-    long long due = __atomic_load_n(&s_vblank_due_us, __ATOMIC_RELAXED);
-#ifdef _WIN32
-    return (DWORD)vblank_wait_ms(due, vblank_clock_us(), 0);
-#else
-    return (DWORD)vblank_wait_ms(due, vblank_clock_us(), 1);
-#endif
-}
-
-/* The last stretch before the next timer vblank, slept to the microsecond. Runs before the timer thread raises
- * its IRQL, so no lock is held while it sleeps. */
-static void kernel_vblank_exact_sleep(void)
-{
-#ifndef _WIN32
-    long long due = __atomic_load_n(&s_vblank_due_us, __ATOMIC_RELAXED), now;
-    if (!vblank_enabled() || !due || vblank_display_locked())
-        return;
-    now = vblank_clock_us();
-    if (now < due && due - now <= VBLANK_EXACT_SLEEP_US) {
-        long long gap = due - now;
-        struct timespec ts = { (time_t)(gap / 1000000), (long)(gap % 1000000) * 1000 };
-        nanosleep(&ts, NULL);
-    }
-#endif
-}
+/* clean-room: V3 (enable switch, timer wait timeout, exact sleep: facts-vblank-pacing.md) */
 
 static void kernel_vblank_tick(void)
 {
