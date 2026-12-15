@@ -5,8 +5,10 @@
 #include <spawn.h>
 #include <strings.h>
 #include <sys/wait.h>
+#include <unistd.h>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -235,7 +237,9 @@ void change(int d) {
   Core &c = C();
   if (c.zone == ZONE_BAR) { c.bar = d < 0 ? 0 : 1; return; }
   if (c.zone == ZONE_SECTIONS) { if (d > 0) { c.zone = ZONE_ROWS; c.item = 0; c.mapi = 0; } return; }
-  Item it = items(c.sec)[c.item];
+  std::vector<Item> list = items(c.sec);
+  if (c.item < 0 || c.item >= (int)list.size()) return;
+  Item it = list[c.item];
   if (it.pad || row_n(it.row) <= 0) { if (d < 0) c.zone = ZONE_SECTIONS; return; }   // nothing to change: Left leaves
   set_value(it.row, row_value(it.row) + d, true);
 }
@@ -247,7 +251,9 @@ void accept() {
     if (c.bar) menu_close(); else { c.modal = true; c.modal_btn = 0; }
     return;
   }
-  Item it = items(c.sec)[c.item];
+  std::vector<Item> list = items(c.sec);
+  if (c.item < 0 || c.item >= (int)list.size()) return;
+  Item it = list[c.item];
   if (it.pad) { if (c.ncontrols > 0) { c.wait_key = true; c.wait_half = 0; } return; }
   const OverlayRow *r = it.row;
   if (r->action) r->action();
@@ -324,7 +330,7 @@ void ui_mouse(const Event &e) {
     if (px < h.x || px >= h.x + h.w || py < h.y || py >= h.y + h.h) continue;
     if (c.modal && h.kind != HIT_MODAL) return;
     switch (h.kind) {
-      case HIT_SECTION: c.sec = h.a; c.zone = ZONE_ROWS; c.item = 0; c.mapi = 0; c.scroll = 0; c.wait_key = false; break;
+      case HIT_SECTION: c.sec = h.a; c.zone = ZONE_ROWS; c.item = 0; c.mapi = 0; c.scroll = 0; c.wait_key = false; c.hits.clear(); break;   // the layout is stale until the next draw
       case HIT_ROW: c.zone = ZONE_ROWS; c.item = h.a; c.wait_key = false; accept(); break;
       case HIT_ARROW: c.zone = ZONE_ROWS; c.item = h.a; c.wait_key = false; change(h.b ? 1 : -1); break;
       case HIT_MAP: c.zone = ZONE_ROWS; c.item = h.b; c.mapi = h.a; c.wait_key = c.ncontrols > 0; c.wait_half = 0; break;
@@ -510,25 +516,28 @@ void core_init(double now_ms) {
 bool settings_save() {
   Core &c = core();
   if (!c.loaded) return false;
-  std::string dir = c.player_dir + "/player", path = settings_path(), tmp = path + ".tmp";
+  static std::atomic<unsigned> seq{0};
+  std::string dir = c.player_dir + "/player", path = settings_path();
+  std::string tmp = path + "." + std::to_string((long)getpid()) + "." + std::to_string(seq++) + ".tmp";   // unique per call
   std::error_code ec;
   fs::create_directories(dir, ec);
   {
+    std::lock_guard<std::mutex> g(c.lock);                  // c.cur and the map are read under the lock
     std::ofstream f(tmp, std::ios::trunc);
     if (!f) return false;
     f << "; " << c.info->title << "\n";
     for (int i = 0; i < c.nrows; i++)
       if (c.rows[i].key && c.rows[i].n > 0) f << c.rows[i].key << "=" << value_text(&c.rows[i], c.cur[i]) << "\n";
-    std::lock_guard<std::mutex> g(c.lock);
     for (size_t i = 0; i < c.map.key.size(); i++) {
       std::string name = "key." + control_key_name(c.map.console, (int)i);
       if (!c.map.key[i].empty()) f << name << "=" << input_map_keys_text(c.map.key[i]) << "\n";
       if (!c.map.key_neg[i].empty()) f << name << ".negative=" << input_map_keys_text(c.map.key_neg[i]) << "\n";
     }
     f.flush();
-    if (!f) return false;
+    if (!f) { f.close(); fs::remove(tmp, ec); return false; }
   }
   fs::rename(tmp, path, ec);
+  if (ec) fs::remove(tmp, ec);
   return !ec;
 }
 

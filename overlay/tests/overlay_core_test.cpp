@@ -598,6 +598,27 @@ static void test_draw_and_mouse() {
   CHECK(core().scroll >= 0);
 }
 
+// two clicks before the next draw: a section tab, then a row of the old layout. The stale row must not be used.
+static void test_stale_mouse_hits() {
+  fresh();
+  RecordingDraw d;
+  menu_open();
+  core().sec = OV_OTHER; core().item = 0; core().zone = ZONE_ROWS;
+  d.clear(); draw_menu(d, 1280, 720);
+  const Hit *hs = nullptr, *hr = nullptr;
+  for (const Hit &h : core().hits) {
+    if (h.kind == HIT_SECTION && h.a == OV_TWEAKS) hs = &h;
+    if (h.kind == HIT_ROW && h.a == 1) hr = &h;            // the second row of Other; Tweaks has one row
+  }
+  CHECK(hs != nullptr && hr != nullptr);
+  if (!hs || !hr) return;
+  float sx = (hs->x + 5) / 1280, sy = (hs->y + 5) / 720, rx = (hr->x + 3) / 1280, ry = (hr->y + 3) / 720;
+  post_mouse_button(sx, sy, true);
+  post_mouse_button(rx, ry, true);                         // same frame: no draw in between
+  drain(10);
+  CHECK(core().sec == OV_TWEAKS && core().item >= 0 && core().item < (int)items(OV_TWEAKS).size());
+}
+
 // ---- the game's own read ----
 static InputPad pad_with(int pos, float v) { InputPad p; p.connected = true; p.v[pos] = v; return p; }
 
@@ -822,6 +843,7 @@ int main() {
   test_event_queue_cap();
   test_text_helpers();
   test_draw_and_mouse();
+  test_stale_mouse_hits();
   test_game_read_ports();
   test_game_read_inject();
   test_keys_modes();
