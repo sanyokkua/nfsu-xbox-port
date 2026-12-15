@@ -1039,3 +1039,26 @@ checked.
 
 Not measured: Macs other than the M1 Pro (base M1, M2 and later), full screen, external displays, and a warm shader cache.
 
+
+## Settings menu fixes after the owner's playtest (2026-12-15)
+
+Kit commit `5b9980b` (overlay core), copied unchanged into `overlay/` here.
+
+- **Rows under the help panel.** The layout already ended the rows area where the help panel starts (`menu_layout`, now a
+  pure function with tests). What hid focused rows: the first list item forced the scroll to 0, so on the 18-line key table
+  of Controls the focused lines past the view were never scrolled to; a focus in the footer reset the scroll to 0; a resize
+  did not make the focus follow. Graphics at 2560x1440 and 3456x2234 was fine in the 0.2.0 code (shot `base/`), so that part
+  of the report is not reproduced; the same follow logic is used for every list. `nfsu1_table_test` checks every focus of
+  every section at 4 window shapes and fails on the old code.
+- **Test controller.** Hold B (east) for 1 s to leave the test; a short press only lights the button. Esc, a click and
+  Back + Start as before. Hint in the test, the footer and the row's help. Real pad presses not tried (no pad at hand);
+  the logic is tested with an injected pad (`NFSU1_OVERLAY_PAD`).
+- **Open folder.** The footer says "Opened in Finder. It is behind the game window." for 4 s; the help says Cmd+Tab.
+- **FPS counter** (`nv2a_post.m`, counter code only): no box, digits with a dark outline, corner and size rows (cell =
+  height/240, /160, /120; Large is the old size). Top number = presents counted in a window of at least 1 s divided by its
+  length; bottom = the longest interval between two presents in the window (slowest frame, not an average). Both are
+  measured at every present, not targets. Check over a 95 s run with the counter on (`RECOMP_FPS_LOG=1`, which now also logs
+  `[fps-counter]` lines, and `RECOMP_FRAME_CSV`): 92 counter windows = 3301 frames, the CSV 3302 flips in the same windows;
+  race windows 30 fps / 34 ms, front end 60 fps / 17 ms, as the CSV; hitches show in both. It reads exactly 30 or 60
+  because the step lock and the 60 Hz display pacing present at exactly those rates. The counter's time is taken when the
+  frame is encoded, not when the display shows it; over a window the two agree because of the pacing.

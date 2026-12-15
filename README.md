@@ -119,7 +119,9 @@ The sections, in order (the choices rise from left to right; the first one is th
 | Graphics | Display mode | Window, **Full Screen** | at once (F11 also switches it, for this run) |
 | | Resolution Scale | 1x, 1.5x, 2x, 2.5x, **4x** | at once |
 | | Picture | **Fit** (the whole 16:9 picture), Fill (a narrower screen filled, the sides cut) | after a restart |
-| | Show FPS | **Off**, On | at once (also **Cmd+Option+F**) |
+| | Show FPS | **Off**, On: two numbers in a corner without a box, the top one the frames shown each second, the bottom one the slowest frame of that second in milliseconds | at once (also **Cmd+Option+F**) |
+| | FPS Corner | **Top left**, Top right, Bottom left, Bottom right | at once |
+| | FPS Size | Small, **Medium**, Large (the old size) | at once |
 | | Anti-Aliasing | Off, **On** | at once |
 | | Anisotropic Filtering | Off, 2x, 4x, 8x, **16x** | at once |
 | | Square Pixels | Off, **On** | at once |
@@ -128,9 +130,9 @@ The sections, in order (the choices rise from left to right; the first one is th
 | | Effects | **Off**, Bloom, Bloom + AO (ambient occlusion) | at once |
 | Sound | Master Volume | 0% to 100% in tens, **100%** | at once |
 | Controls | Keyboard as Controller | Off, **Without a controller**, Always | at once |
-| | Pad and keyboard diagram, Test controller and keys, Keyboard keys: Reset to default | | |
+| | Pad and keyboard diagram, Test controller and keys, Keyboard keys: Reset to default | the test ends when you hold **B** for a second, or press Esc | |
 | Tweaks | 60 fps | **Off** (races at the Xbox's 30 fps), On (60 fps; changes the game: cars handle 1 to 3 % differently, experimental) | after a restart |
-| Other | Game files, Saves, Logs | open the folder in Finder | |
+| Other | Game files, Saves, Logs | open the folder in Finder (the window opens behind the game; the menu says "Opened in Finder") | |
 | | About | version, credits, the pause note | |
 | | All settings | Reset to default | |
 
