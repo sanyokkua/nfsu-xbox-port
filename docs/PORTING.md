@@ -309,6 +309,25 @@ link line loses `libxbox_nv2a.a` by itself. Untouched on purpose (another branch
 Verified 2026-12-14: clean release build, ctest 10/10, `tools/smoke.sh` OK (75 s, throwaway HOME), `tools/kit.py` runs on the new
 build. Not run: `tests/dmg_no_game_code.sh` (needs a DMG from `tools/make_dmg.sh`).
 
+## 3h. Installer feedback during long steps (2026-12-15, 0.2.0)
+
+Owner's test of the 0.2.0 installer: during "Translate the game code to C" the window showed only "working…" and the overall
+bar stayed at 11 % for minutes, and "Show details" opened an empty box.
+
+- Cause (script): `build_game.sh translate` printed one `PROGRESS 5` and sent the lifter's output (via `regen.sh`) to
+  `lift.log`; no `LOG` line at all. The lifter's own counter (`[i/N] Translating`) exists only with `-v`. Cause (app): the
+  step row showed the fixed text "working…" (no elapsed time, no step bar), and the details list took only `LOG` lines.
+- Fix (script): `translate` now runs the five lifter tools itself in `regen.sh`'s order and arguments (keep in step with
+  `engine/tools/regen.sh`; the engine is untouched), with `-v` on disasm and recomp, in the background; every 2 s it prints
+  a `PROGRESS` (phase, "functions N of total", "C files written N of total") and the new tool lines as `LOG`. `compile`
+  prints a `LOG` line at every 10 % and at the link. Tests: `tests/test_build_game.py`.
+- Fix (app, the kit's): step bar and ticking elapsed time, details list with step starts/ends and `LOG`, also after Done or
+  Failed; headless mode prints `progress:` and `log:` lines. 111 Swift tests (kit and port).
+- Measured 2026-12-15 (M1 Pro class machine, 8 jobs, shared with other agents' builds, so rough): translate 120 s (disasm
+  and friends 36 s, recomp loads data silently 36 s, translates 13016 functions 40 s, writes 53 files), compile 12 s
+  (55 files), the whole headless install 135 s. Not verified: how the window looks (no screenshot; the model tests cover
+  the state), and a run on a slower Mac.
+
 ## 4. A self-contained repository and the installer
 
 As for NFSU2: the patched tree is `engine/` (`git archive`), `tools/fetch.sh` is gone, `engine/gen/` is ignored. The patches
