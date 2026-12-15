@@ -15,7 +15,7 @@ the porting kit (https://github.com/sanyokkua/porting-kit): `docs/games/nfs-unde
 | Boot, menus, movies, Quick Race | work on an M1 Pro, macOS 27 |
 | Game speed | the Xbox's step lock: 30 steps a second, bit-identical races (determinism runs, `docs/PORTING.md` "Game clock") |
 | 60 fps tweak | experimental, off by default, physics differ about 1-3 % |
-| Settings menu (kit overlay) | all 13 rows proven or marked in `docs/settings-audit.md` |
+| Settings menu (kit overlay) | all 15 rows proven or marked in `docs/settings-audit.md` |
 | Pause from the menu | in a driven race only; not before the green light, not in a drag race's last seconds |
 | Installer (kit) | built in this repo; Swift tests 101/101; a clean install from the 0.2.0 DMG is a release check |
 | Own code | renderer, effects, Mac host, kernel, executor, USB written again (clean room); hooks written from facts |

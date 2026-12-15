@@ -27,7 +27,7 @@ int nfsu1_option_get(int) { return 0; }
 void nfsu1_option_set(int, int) {}
 void nv2a_mtl_post_reload(void) {}
 void xa2_set_master_volume(float) {}
-volatile int nv2a_mtl_fps_overlay;
+volatile int nv2a_mtl_fps_overlay, nv2a_mtl_fps_corner, nv2a_mtl_fps_size;
 int nfsu1_kit_pad_read(unsigned port, XBOX_GAMEPAD *pad);
 void nfsu1_pad_setup(void);
 void nfsu1_pad_set_chord_window(double ms);

@@ -35,7 +35,7 @@ int nfsu1_option_get(int which);
 void nfsu1_option_set(int which, int choice);
 void nv2a_mtl_post_reload(void);
 void xa2_set_master_volume(float v);
-extern volatile int nv2a_mtl_fps_overlay;
+extern volatile int nv2a_mtl_fps_overlay, nv2a_mtl_fps_corner, nv2a_mtl_fps_size;
 }
 
 enum { OPT_REFLECTIONS, OPT_SCALE, OPT_FXAA, OPT_ANISO, OPT_SQUARE };
@@ -58,6 +58,12 @@ static const char *const k_screen_v[] = {"fit", "crop"};
 
 
 static void apply_fps_counter(int choice, int) { nv2a_mtl_fps_overlay = choice; }
+static const char *const k_fps_corner[] = {"Top left", "Top right", "Bottom left", "Bottom right"};
+static const char *const k_fps_corner_v[] = {"top_left", "top_right", "bottom_left", "bottom_right"};
+static void apply_fps_corner(int choice, int) { nv2a_mtl_fps_corner = choice; }
+static const char *const k_fps_size[] = {"Small", "Medium", "Large"};
+static const char *const k_fps_size_v[] = {"small", "medium", "large"};
+static void apply_fps_size(int choice, int) { nv2a_mtl_fps_size = choice; }
 
 static int get_fxaa(void) { return nfsu1_option_get(OPT_FXAA); }
 static void set_fxaa(int choice) { nfsu1_option_set(OPT_FXAA, choice); }
@@ -114,10 +120,20 @@ static const OverlayRow g_rows[] = {
    "Fill hides the corners of the race display. Needs a restart.",
    k_screen, COUNT(k_screen), 0, 1, 0, "NFSU2_SCREEN", k_screen_v, 0, 0, 0, 0, 0, 0},
   {OV_GRAPHICS, 0, "Show FPS",
-   "Shows the frames per second and the slowest frame in a corner.",
-   "Two small numbers at the top left: the frames per second, then in white the slowest frame in milliseconds.",
-   "None. The races run at the Xbox's 30, so the first number is red there. Cmd+Option+F also switches it.",
+   "Shows two numbers in a corner: the top one is the frames shown each second, the bottom one is the slowest frame of that second, in milliseconds.",
+   "Small numbers with a thin dark outline, no box. At the Xbox's 30 pictures a second the slowest frame is about 33 ms; 60 pictures a second is about 17 ms.",
+   "None. The races run at the Xbox's 30, so the top number is red there. Cmd+Option+F also switches it.",
    k_off_on, COUNT(k_off_on), 0, 0, 0, "NFSU2_FPS_COUNTER", k_01, apply_fps_counter, 0, 0, 0, 0, 0},
+  {OV_GRAPHICS, 0, "FPS Corner",
+   "Chooses the corner of the screen where the two numbers are drawn.",
+   "The numbers move to the top or bottom, left or right corner of the screen.",
+   "None. It only matters while Show FPS is On.",
+   k_fps_corner, COUNT(k_fps_corner), 0, 0, 0, "NFSU2_FPS_CORNER", k_fps_corner_v, apply_fps_corner, 0, 0, 0, 0, 0},
+  {OV_GRAPHICS, 0, "FPS Size",
+   "Chooses how big the two numbers are.",
+   "Small is the least in the way. Large is easy to read from a distance.",
+   "None. It only matters while Show FPS is On.",
+   k_fps_size, COUNT(k_fps_size), 1, 0, 0, "NFSU2_FPS_SIZE", k_fps_size_v, apply_fps_size, 0, 0, 0, 0, 0},
 
   {OV_GRAPHICS, "Quality", "Anti-Aliasing",
    "Smooths the jagged edges of the picture.", "Cleaner edges on cars, buildings and menus.",

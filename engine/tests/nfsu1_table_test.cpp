@@ -23,7 +23,7 @@ int nfsu1_option_get(int which) { return g_opt[which]; }
 void nfsu1_option_set(int which, int choice) { g_opt[which] = choice; }
 void nv2a_mtl_post_reload(void) { g_reload++; }
 void xa2_set_master_volume(float) { g_volume_set++; }
-volatile int nv2a_mtl_fps_overlay;
+volatile int nv2a_mtl_fps_overlay, nv2a_mtl_fps_corner, nv2a_mtl_fps_size;
 }
 
 static bool filled(const char *s) { return s && *s; }
@@ -78,7 +78,7 @@ int main() {
       CHECK(r.get && r.set);
     }
   }
-  CHECK(n == 13);
+  CHECK(n == 15);
   CHECK(sections.count(OV_GRAPHICS) && sections.count(OV_SOUND) && sections.count(OV_CONTROLS) && !sections.count(OV_OTHER));   // Other: the core's own rows
   CHECK(sections.count(OV_TWEAKS));
 
@@ -119,6 +119,19 @@ int main() {
   CHECK(std::string(getenv("NFSU2_GAMMA")) == "modern" && g_reload == 4);
   row_choose(find("Show FPS"), 1);
   CHECK(nv2a_mtl_fps_overlay == 1);
+  {   // the counter's corner and size: rising order, the old look (top left) first, Medium by default and Large = the old size
+    const OverlayRow *corner = find("FPS Corner"), *size = find("FPS Size");
+    CHECK(corner && size && corner->def == 0 && std::string(size->choices[size->def]) == "Medium");
+    CHECK(size->n == 3 && std::string(size->choices[0]) == "Small" && std::string(size->choices[2]) == "Large");
+    CHECK(corner->n == 4 && std::string(corner->choices[0]) == "Top left");
+    for (int i = 0; i < corner->n; i++) { row_choose(corner, i); CHECK(nv2a_mtl_fps_corner == i); }
+    for (int i = 0; i < size->n; i++) { row_choose(size, i); CHECK(nv2a_mtl_fps_size == i); }
+    CHECK(std::string(getenv("NFSU2_FPS_CORNER")) == "bottom_right" && std::string(getenv("NFSU2_FPS_SIZE")) == "large");
+    row_choose(corner, 0); row_choose(size, 1);
+    // the help explains both numbers
+    const OverlayRow *fps = find("Show FPS");
+    CHECK(std::string(fps->what).find("frames") != std::string::npos && std::string(fps->what).find("milliseconds") != std::string::npos);
+  }
   row_choose(find("Master Volume"), 3);
   CHECK(std::string(getenv("NFSU2_VOLUME")) == "30" && g_volume_set >= 1);
   row_choose(find("Resolution Scale"), 2);
@@ -137,7 +150,7 @@ int main() {
   // The defaults, one by one (docs/settings-audit.md): the Xbox's own value where the game had the setting, otherwise the
   // port's choice. The game-owned rows must also name the game's own defaults (nfsu1_options_test).
   static const char *const defaults[][2] = {
-    {"Display mode", "Full Screen"}, {"Resolution Scale", "4x"}, {"Picture", "Fit"}, {"Show FPS", "Off"},
+    {"Display mode", "Full Screen"}, {"Resolution Scale", "4x"}, {"Picture", "Fit"}, {"Show FPS", "Off"}, {"FPS Corner", "Top left"}, {"FPS Size", "Medium"},
     {"Anti-Aliasing", "On"}, {"Anisotropic Filtering", "16x"}, {"Square Pixels", "On"}, {"Car Reflections", "On"},
     {"Gamma", "Original"}, {"Effects", "Off"}, {"Master Volume", "100%"}, {"60 fps", "Off"},
     {"Keyboard as Controller", "Without a controller"}};
@@ -157,6 +170,22 @@ int main() {
       d.clear();
       draw_menu(d, 1280, 720);
       CHECK(d.shapes > 10 && d.clips == 0 && d.has_text("What it does"));
+    }
+  }
+  // the focused row (and every line of the 18-line key table) is inside the rows area, which ends above the help panel,
+  // at several window shapes: the owner could not see the last rows of Graphics and Controls
+  for (float w : {960.0f, 1280.0f, 2560.0f, 3456.0f}) {
+    float h = w == 960.0f ? 720.0f : w == 3456.0f ? 2234.0f : w * 9 / 16;
+    for (int s : visible_sections()) {
+      core().sec = s;
+      for (int i = 0; i < (int)items(s).size(); i++)
+        for (int m = 0; m < (items(s)[i].pad ? core().ncontrols : 1); m++) {
+          core().item = i; core().mapi = m; core().zone = ZONE_ROWS; core().follow = true;
+          d.clear();
+          draw_menu(d, w, h);
+          CHECK(core().view_bottom <= core().help_top + 0.01f);
+          CHECK(core().focus_valid && core().focus_top >= core().view_top - 0.5f && core().focus_bottom <= core().view_bottom + 0.5f);
+        }
     }
   }
   return TEST_RESULT();

@@ -27,6 +27,7 @@ enum Act { ACT_NONE, ACT_OPEN, ACT_CLOSE, ACT_UP, ACT_DOWN, ACT_LEFT, ACT_RIGHT,
 enum Zone { ZONE_SECTIONS, ZONE_ROWS, ZONE_BAR };
 enum { MOD_SHIFT = 1, MOD_GUI = 2 };
 enum { REPEAT_FIRST_MS = 380, REPEAT_NEXT_MS = 110, EVENT_QUEUE_MAX = 256 };
+enum { TEST_EXIT_HOLD_MS = 1000, NOTICE_MS = 4000 };   // hold B (east) this long to end the input test; how long a notice stays
 enum { MAX_PADS = 4, SRC_KEYS = MAX_PADS };   // sources of presses: the adapter's pad slots, then the keyboard
 
 // What the last drawn frame put where, so a click can be turned into an action.
@@ -67,6 +68,13 @@ struct Core {
   int modal_btn = 0;                          // 0 Cancel, 1 Exit Game
   int sec = OV_GRAPHICS, zone = ZONE_ROWS, item = 0, mapi = 0, bar = 1;   // bar: 0 Exit Game, 1 Close Menu
   float scroll = 0;
+  float laid_h = 0;                           // the height at the last layout: a resize makes the focus follow again
+  // Where the last frame put the rows area, the help panel and the focused line (window pixels), for the tests.
+  float view_top = 0, view_bottom = 0, help_top = 0, focus_top = 0, focus_bottom = 0;
+  bool focus_valid = false;
+  double test_hold_t0 = -1;                   // the input test: when B (east) went down, -1 when it is up
+  std::string notice;                         // a short confirmation shown in the footer
+  double notice_until = 0;
   float width = 0, height = 0;                // of the last drawn frame
   std::vector<Hit> hits;
 
@@ -157,6 +165,20 @@ bool write_bmp(const char *path, int w, int h, const uint8_t *pixels, bool rgba)
 
 // overlay_draw.cpp
 void draw_menu(Draw &d, float width, float height);
+
+// Where the parts of the menu go for a window of W x H (pure: the tests check it for many sizes). The rows area ends where
+// the help panel starts, so no row is ever drawn under the panel; the footer comes after the panel.
+struct Layout {
+  float px, py, pw, ph;                       // the panel
+  float header_h, footer_h, sections_w, help_h;
+  float rx, ry, rw, rh;                       // the rows area
+  float hx, hy, hw, hh;                       // the help panel (directly under the rows)
+  float fx, fy, fw, fh;                       // the footer
+};
+Layout menu_layout(float W, float H);
+// The scroll (rows-area pixels) that shows the line [top, bottom] with `pad` around it, changing `scroll` as little as
+// possible; `total` is the height of all rows. Never below 0 nor past the end. A line taller than the view shows its top.
+float scroll_to_show(float scroll, float top, float bottom, float pad, float view, float total);
 
 // Text helpers of the layout (pure: the width of a text comes from `measure`, so the tests need no font).
 using Measure = std::function<float(const std::string &)>;
