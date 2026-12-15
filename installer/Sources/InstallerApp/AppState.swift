@@ -17,6 +17,7 @@ final class AppState: ObservableObject {
     @Published var removeSizes: [(label: String, bytes: Int64)] = []
     @Published var notice: String?
     @Published var freeBytes: Int64?
+    @Published var showDetails = false   // "Show details" on the installing, done and failed screens
 
     let session: InstallerSession
     let config: PortConfig

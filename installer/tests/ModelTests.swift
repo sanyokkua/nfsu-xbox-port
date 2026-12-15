@@ -222,4 +222,86 @@ struct ModelTests {
         #expect(m.steps.allSatisfy { $0.state == .waiting })
         #expect(m.log.last?.contains("nope") == true)
     }
+
+    // MARK: live feedback (progress, elapsed time, details)
+
+    @Test func stepPercentAndElapsedFollowTheRunningStep() throws {
+        var m = try installing()
+        #expect(m.stepPercent == nil)
+        #expect(m.stepElapsed(now: t0) == nil)
+        m.apply(.step("translate"), now: t0)
+        #expect(m.stepPercent == 0)
+        m.apply(.progress(37, "Translating: 3000 of 8000 functions"), now: t0.addingTimeInterval(61))
+        #expect(m.stepPercent == 37)
+        #expect(m.stepText == "Translating: 3000 of 8000 functions")
+        #expect(m.stepElapsed(now: t0.addingTimeInterval(125)) == 125)
+        m.apply(.done("translate"), now: t0.addingTimeInterval(130))
+        #expect(m.stepPercent == nil)
+        #expect(m.stepElapsed(now: t0.addingTimeInterval(131)) == nil)
+    }
+
+    @Test func overallBarMovesInsideALongStep() throws {
+        var m = try installing()
+        for id in ["clt", "disc", "copy"] { m.apply(.step(id), now: t0); m.apply(.done(id), now: t0) }   // 24 of 100
+        m.apply(.step("translate"), now: t0)                                                              // weight 22
+        var last = m.overall
+        for n in stride(from: 5, through: 100, by: 5) {
+            m.apply(.progress(n, nil), now: t0)
+            #expect(m.overall > last)
+            last = m.overall
+        }
+        #expect(abs(last - 0.46) < 0.0001)
+    }
+
+    @Test func clockText() {
+        #expect(InstallerModel.clock(0) == "0 s")
+        #expect(InstallerModel.clock(59.9) == "59 s")
+        #expect(InstallerModel.clock(60) == "1 min 00 s")
+        #expect(InstallerModel.clock(185) == "3 min 05 s")
+        #expect(InstallerModel.clock(-4) == "0 s")
+    }
+
+    @Test func detailsShowStepsAndLogLinesWhileRunningAndAfterwards() throws {
+        var m = try installing()
+        m.apply(.step("translate"), now: t0)
+        m.apply(.progress(10, "text only"), now: t0)
+        m.apply(.log("Disassembling the program"), now: t0)
+        m.apply(.log("  [501/8000] Translating sub_00012345..."), now: t0)
+        #expect(m.log == ["Step: Translate the game code to C", "Disassembling the program", "  [501/8000] Translating sub_00012345..."])
+        m.apply(.done("translate"), now: t0.addingTimeInterval(90))
+        #expect(m.log.last == "Done: Translate the game code to C (90 s)")
+        // the lines stay after the run ended, on Done and on Failed
+        m.runEnded(.success, now: t0.addingTimeInterval(91))
+        #expect(m.screen == .done)
+        #expect(m.log.count == 4)
+    }
+
+    @Test func detailsStayAfterAFailure() throws {
+        var m = try installing()
+        m.apply(.step("compile"), now: t0)
+        m.apply(.log("Compiled 100 of 800 files"), now: t0)
+        m.apply(.error("The game code could not be compiled."), now: t0)
+        m.runEnded(.failed("x"), now: t0)
+        m.rollbackFinished()
+        #expect(m.screen == .failed)
+        #expect(m.log.contains("Compiled 100 of 800 files"))
+        #expect(m.detailsText().contains("Compiled 100 of 800 files"))
+    }
+
+    @Test func logKeepsOnlyTheNewestLines() throws {
+        var m = try installing()
+        for i in 0..<(InstallerModel.logLimit + 50) { m.apply(.log("line \(i)"), now: t0) }
+        #expect(m.log.count == InstallerModel.logLimit)
+        #expect(m.log.first == "line 50")
+        #expect(m.log.last == "line \(InstallerModel.logLimit + 49)")
+    }
+
+    @Test func tryAgainClearsTheOldLogAndProgress() throws {
+        var m = try installing()
+        m.apply(.step("compile"), now: t0); m.apply(.progress(40, "x"), now: t0); m.apply(.log("a"), now: t0)
+        m.runEnded(.failed("boom"), now: t0); m.rollbackFinished()
+        let again = m.beginInstall(now: t0.addingTimeInterval(10))
+        #expect(again)
+        #expect(m.log.isEmpty && m.stepPercent == nil && m.stepElapsed(now: t0) == nil)
+    }
 }

@@ -282,22 +282,23 @@ struct InstallingView: View {
                                : "You can keep using your Mac. Stop at any time; nothing is left behind.")
         HStack { Text(rollback ? "Rolling back" : "Overall"); Spacer(); Text("\(Int(m.overall * 100))%") }.font(.callout)
         ProgressView(value: rollback ? nil : m.overall)
-        VStack(alignment: .leading, spacing: 6) {
-            ForEach(m.steps) { s in
-                HStack(spacing: 8) {
-                    icon(s.state).frame(width: 18)
-                    Text(s.title).fontWeight(s.state == .running && !rollback ? .semibold : .regular)
-                    Spacer()
-                    Text(time(s)).font(.callout).foregroundStyle(.secondary)
+        TimelineView(.periodic(from: Date(), by: 1)) { context in
+            VStack(alignment: .leading, spacing: 6) {
+                ForEach(m.steps) { s in
+                    HStack(spacing: 8) {
+                        icon(s.state).frame(width: 18)
+                        Text(s.title).fontWeight(s.state == .running && !rollback ? .semibold : .regular)
+                        Spacer()
+                        Text(time(s, m, context.date)).font(.callout).monospacedDigit().foregroundStyle(.secondary)
+                    }
                 }
-            }
-        }.padding(.vertical, 12)
-        if let t = m.stepText, !rollback { Text(t).font(.callout).foregroundStyle(.secondary) }
-        DisclosureGroup("Show details") {
-            ScrollView { Text(m.log.joined(separator: "\n")).font(.system(.caption, design: .monospaced))
-                .frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled) }
-                .frame(height: 100)
-        }.font(.callout)
+            }.padding(.vertical, 12)
+        }
+        if !rollback, let p = m.stepPercent {
+            HStack { Text(m.stepText ?? "Working"); Spacer(); Text("\(p)%").monospacedDigit() }.font(.callout).foregroundStyle(.secondary)
+            ProgressView(value: Double(p) / 100)
+        } else if let t = m.stepText, !rollback { Text(t).font(.callout).foregroundStyle(.secondary) }
+        DetailsToggle(lines: m.log, minHeight: 110)
         Spacer()
         Footer {
             if !rollback { Button("Stop…") { state.model.askStop() } }
@@ -315,13 +316,50 @@ struct InstallingView: View {
         }
     }
 
-    func time(_ s: InstallerModel.StepStatus) -> String {
+    func time(_ s: InstallerModel.StepStatus, _ m: InstallerModel, _ now: Date) -> String {
         if rollback { return s.state == .done || s.state == .running ? "removing…" : "" }
         switch s.state {
-        case .done: return "\(Int((s.seconds ?? 0).rounded())) s"
-        case .running: return "working…"
+        case .done: return InstallerModel.clock(s.seconds ?? 0)
+        case .running: return m.stepElapsed(now: now).map(InstallerModel.clock) ?? "working…"
         case .failed: return "failed"
         case .waiting: return ""
+        }
+    }
+}
+
+/// "Show details": the log lines the script printed (LOG lines, step starts and ends, errors), live while the install
+/// runs and after Done or Failed. The open/closed state lives in AppState, not in the view: SwiftUI's @State macro is
+/// not available with the Command Line Tools, and the view is rebuilt for every line.
+struct DetailsToggle: View {
+    @EnvironmentObject var state: AppState
+    let lines: [String]
+    var minHeight: CGFloat = 110
+
+    var body: some View {
+        Button {
+            state.showDetails.toggle()
+        } label: {
+            Label(state.showDetails ? "Hide details" : "Show details", systemImage: state.showDetails ? "chevron.down" : "chevron.right")
+        }
+        .buttonStyle(.plain).font(.callout).padding(.top, 6)
+        if state.showDetails {
+            ScrollViewReader { proxy in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 1) {
+                        if lines.isEmpty { Text("Nothing has been reported yet.").foregroundStyle(.secondary) }
+                        ForEach(Array(lines.enumerated()), id: \.offset) { _, l in
+                            Text(l).lineLimit(3).truncationMode(.middle)
+                        }
+                        Color.clear.frame(height: 1).id("end")
+                    }
+                    .font(.system(.caption, design: .monospaced))
+                    .frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled)
+                }
+                .frame(minHeight: minHeight, maxHeight: .infinity)
+                .padding(6)
+                .background(Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 6))
+                .onChange(of: lines.count) { _, _ in proxy.scrollTo("end") }
+            }
         }
     }
 }
@@ -334,6 +372,7 @@ struct DoneView: View {
         let m = state.model
         CenterMessage(symbol: "checkmark.circle.fill", color: .green, title: "\(m.config.title) is ready",
                       text: "Installed in \(duration(m.doneSeconds)). Your saves and logs are in the player folder.")
+        DetailsToggle(lines: m.log, minHeight: 110)
         Footer {
             Button("Show in Finder") { state.reveal(m.targets.app) }
             Button("Close") { NSApp.terminate(nil) }
@@ -363,6 +402,7 @@ struct FailedView: View {
             }
         }.padding(.vertical, 12)
         Text("We removed the files this attempt wrote. Nothing else on your Mac changed.").font(.callout).foregroundStyle(.secondary)
+        DetailsToggle(lines: m.log, minHeight: 90)
         Spacer()
         Footer(note: state.notice) {
             Button("Show log") { state.showLog() }

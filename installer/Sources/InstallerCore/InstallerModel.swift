@@ -60,6 +60,8 @@ public struct InstallerModel {
     public private(set) var steps: [StepStatus]
     public private(set) var stepText: String?
     public private(set) var log: [String] = []
+    /// The most lines `log` keeps; the oldest go first. A long build can print a great many.
+    public static let logLimit = 2_000
     public private(set) var failure: Failure?
     public private(set) var existing: Manifest?
     public private(set) var unusableText = ""
@@ -76,6 +78,7 @@ public struct InstallerModel {
     public private(set) var askingRemove = false
 
     private var current: (id: String, percent: Int)?
+    private var currentStarted: Date?
     private var pending: RunOutcome = .stopped
     private var startedAt = Date()
 
@@ -128,7 +131,7 @@ public struct InstallerModel {
         default: return false
         }
         askingCancel = false
-        failure = nil; log = []; stepText = nil; current = nil
+        failure = nil; log = []; stepText = nil; current = nil; currentStarted = nil
         for i in steps.indices { steps[i].state = .waiting; steps[i].seconds = nil; steps[i].startedAt = nil }
         startedAt = now
         screen = .installing
@@ -139,24 +142,31 @@ public struct InstallerModel {
         guard screen == .installing else { return }
         switch line {
         case .step(let id):
-            guard let i = index(id) else { log.append("(unknown step) \(id)"); return }
+            guard let i = index(id) else { append("(unknown step) \(id)"); return }
             steps[i].state = .running; steps[i].startedAt = now
-            current = (id, 0); stepText = nil
+            current = (id, 0); currentStarted = now; stepText = nil
+            append("Step: \(steps[i].title)")
         case .progress(let n, let text):
             if let c = current { current = (c.id, n) }
             if let text { stepText = text }
         case .done(let id):
-            guard let i = index(id) else { log.append("(unknown step) \(id)"); return }
+            guard let i = index(id) else { append("(unknown step) \(id)"); return }
             steps[i].state = .done
             steps[i].seconds = steps[i].startedAt.map { now.timeIntervalSince($0) }
-            if current?.id == id { current = nil; stepText = nil }
+            append("Done: \(steps[i].title) (\(Int((steps[i].seconds ?? 0).rounded())) s)")
+            if current?.id == id { current = nil; currentStarted = nil; stepText = nil }
         case .error(let message):
-            log.append(message)
+            append(message)
             if let c = current, let i = index(c.id) { steps[i].state = .failed }
             failure = Failure(stepID: current?.id, stepTitle: current.flatMap { index($0.id) }.map { steps[$0].title }, message: message)
-        case .log(let text): log.append(text)
+        case .log(let text): append(text)
         case .created: break
         }
+    }
+
+    private mutating func append(_ text: String) {
+        log.append(text)
+        if log.count > Self.logLimit { log.removeFirst(log.count - Self.logLimit) }
     }
 
     /// The script exited (or was killed). Failure and stop both go through undoing first.
@@ -226,6 +236,20 @@ public struct InstallerModel {
 
     public var overall: Double {
         OverallProgress.fraction(steps: config.steps, finished: Set(steps.filter { $0.state == .done }.map(\.id)), current: current)
+    }
+
+    /// The running step's own progress, 0 to 100 (nil when no step runs).
+    public var stepPercent: Int? { current?.percent }
+
+    /// Seconds the running step has been going (nil when no step runs). The screen asks again every second.
+    public func stepElapsed(now: Date = Date()) -> Double? {
+        currentStarted.map { max(0, now.timeIntervalSince($0)) }
+    }
+
+    /// "42 s" or "3 min 05 s".
+    public static func clock(_ seconds: Double) -> String {
+        let s = max(0, Int(seconds.rounded(.down)))
+        return s < 60 ? "\(s) s" : "\(s / 60) min \(String(format: "%02d", s % 60)) s"
     }
 
     public var installerIsNewer: Bool {
