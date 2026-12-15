@@ -206,6 +206,8 @@ static const char *const g_about[] = {
   "Built on xboxrecomp (sp00nz, MIT), parts of xemu (LGPL-2.1), nfsu1-sw (antoxa2584x; the recompilation setup), nfsu2-ios"
   " (myUdav4iik; the Mac host), with thanks to NFSU2Deadware (LeoDeadware) for the idea of building on your Mac.",
   "Not affiliated with Electronic Arts or Microsoft.",
+  "In a race, opening this menu pauses the game: its own pause menu stays when you close this one (Start drives on). In "
+  "the game's menus, the countdown and the results the game keeps running.",
   nullptr,
 };
 

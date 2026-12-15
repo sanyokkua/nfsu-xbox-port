@@ -85,7 +85,10 @@ game's frames is still seen once.
 | Change page | **LB / RB** | Q / E, Tab |
 | Close | **B** | Esc |
 
-While the menu is open the game gets no input. Under the list, the chosen setting says what it does, **where** you will see it
+While the menu is open the game gets no input. **In a race the game pauses:** it shows its own pause menu, which stays
+when you close the settings menu; press Start (Enter) to drive on, as on the Xbox. Before the green light, in the results and
+in the game's menus the game keeps running. Back or Start pressed alone reaches the game 0.12 s late (at once when you let
+go sooner), so the Back + Start chord that opens the menu never reaches the game. Under the list, the chosen setting says what it does, **where** you will see it
 and, after a change, whether it was applied at once or needs a restart. At the bottom: **Reset page**, **Close** and **Quit Game**.
 
 | Page | Setting | Choices | Applies |

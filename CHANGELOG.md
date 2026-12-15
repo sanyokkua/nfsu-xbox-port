@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Settings menu: opening it while driving in a race pauses the game. The menu sends the game one Start press, so the game
+  shows its own pause menu and the race timer stops; that pause menu stays when the settings menu closes (Start drives on).
+  No press is sent when the race clock is not running (before the green light, the game's own pause, the results) or
+  outside a race, so it can never un-pause the game or skip a screen.
+- Controls: the Back + Start chord that opens the settings menu no longer reaches the game (before, the first of the two
+  buttons could reach it). Back or Start alone now reaches the game 0.12 s late, or at
+  once when let go sooner.
 - Game speed: races now run exactly like the Xbox, at any Mac speed. Every game step gets the Xbox's frame time (two
   NTSC vblanks, 1001/30000 s) and the picture changes every two display refreshes, so the step sequence, the game's
   speed against the clock and the race timer match a console that never misses a frame. Before, each step took the
