@@ -22,6 +22,7 @@ void nfsu1_option_set(int, int) {}
 void nv2a_mtl_post_reload(void) {}
 void xa2_set_master_volume(float) {}
 volatile int nv2a_mtl_fps_overlay, nv2a_mtl_fps_corner, nv2a_mtl_fps_size;
+volatile float nfsu1_detail_distance = -1.0f;
 void overlay_host_quit(void) {}
 void overlay_host_fullscreen(int) {}
 }

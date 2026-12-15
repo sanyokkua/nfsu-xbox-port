@@ -47,6 +47,7 @@ extern void sub_00016460_gen(void);   /* 2D render of race and front end */
 extern void sub_000C1860_gen(void);   /* Menu Size row input */
 extern void sub_0011BC20_gen(void);   /* model binding node unlink */
 extern void sub_000AB510_gen(void);   /* MU_Main constructor */
+extern void sub_0004C0E0_gen(void);   /* scenery: an object's size on a 640x480 screen */
 extern void sub_000AAE80_gen(void);   /* MU_Main message handler */
 extern void sub_000BD7E0_gen(void);   /* profile list state */
 extern void sub_000BCD20_gen(void);   /* "load profile?" state */
@@ -666,6 +667,51 @@ void sub_000C1860(void)
 {
     sub_000C1860_gen();
     s_slider_word = MEM32(MENU_SIZE);
+}
+
+/* ---- Detail distance -------------------------------------------------------------------------------------------
+ * The game picks a model by an object's size on a 640x480 screen, so at our resolutions its switches to the coarser
+ * models (and, for the smallest scenery, to nothing) show as pops. Scenery: sub_0004C0E0 (cdecl: view, centre,
+ * radius) returns that size; its only caller, the instance drawer sub_0004C1B0, compares it with each model's four
+ * thresholds (+0x18 words) and takes the first model whose threshold it reaches. Cars: sub_001298F0 steps from the
+ * car's finest allowed model while its size is under the .rdata table {120, 45, 20, 0} (0x2047F4); at 0x204804 the
+ * same size under 18 takes the cheaper path. NFSU2_DETAIL_DISTANCE (1 = the original, 2, 4) multiplies the scenery
+ * size and divides those car sizes, so finer models hold that many times as far. Drawing only: no game logic reads
+ * either. */
+#define CAR_LOD_TABLE 0x2047F4u
+static const float k_car_lod[5] = {120.0f, 45.0f, 20.0f, 0.0f, 18.0f};
+volatile float nfsu1_detail_distance = -1.0f;
+
+static float detail_distance(void)
+{
+    static float applied = 1.0f;
+    static int table_ok = -1;
+    float k = nfsu1_detail_distance;
+
+    if (k < 0.0f) {                                /* not set by the menu: the variable, else the original */
+        k = nfsu1_detail_factor(getenv("NFSU2_DETAIL_DISTANCE"));
+        nfsu1_detail_distance = k;
+    }
+    if (table_ok < 0) {
+        table_ok = 1;
+        for (int i = 0; i < 5; i++)
+            table_ok &= getf(CAR_LOD_TABLE + 4u * (uint32_t)i) == k_car_lod[i];
+        fprintf(stderr, "[detail] distance x%.0f%s%s\n", k, k == 1.0f ? " (original)" : "",
+                table_ok ? "" : "; car table not as expected, cars keep the original distances");
+    }
+    if (table_ok && k != applied) {
+        for (int i = 0; i < 5; i++)
+            setf(CAR_LOD_TABLE + 4u * (uint32_t)i, k_car_lod[i] / k);
+        applied = k;
+    }
+    return k;
+}
+
+void sub_0004C0E0(void)
+{
+    float k = detail_distance();
+    sub_0004C0E0_gen();
+    eax = (uint32_t)nfsu1_detail_size((int)eax, k);
 }
 
 /* ---- Options > Camera: extra rows ---------------------------------------------------------------------------- */

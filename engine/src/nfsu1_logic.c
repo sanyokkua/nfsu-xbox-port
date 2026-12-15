@@ -8,6 +8,7 @@
 
 #include <dirent.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <strings.h>
 #include <sys/stat.h>
@@ -206,4 +207,22 @@ unsigned nfsu1_pause_read(Nfsu1Pause *s, unsigned gen, int open, int driving, in
         *event = NFSU1_PEV_NOT_CONFIRMED;
     }
     return 0;
+}
+
+/* ---- detail distance ---- */
+
+float nfsu1_detail_factor(const char *value)
+{
+    if (value && (!strcmp(value, "2") || !strcmp(value, "4")))
+        return (float)atoi(value);
+    return 1.0f;
+}
+
+int nfsu1_detail_size(int size, float factor)
+{
+    double s;
+    if (size <= 0 || !(factor > 1.0f && factor <= 8.0f))
+        return size;
+    s = (double)size * factor;
+    return s > 2e9 ? (size > 2000000000 ? size : 2000000000) : (int)s;
 }

@@ -24,6 +24,7 @@ void nfsu1_option_set(int which, int choice) { g_opt[which] = choice; }
 void nv2a_mtl_post_reload(void) { g_reload++; }
 void xa2_set_master_volume(float) { g_volume_set++; }
 volatile int nv2a_mtl_fps_overlay, nv2a_mtl_fps_corner, nv2a_mtl_fps_size;
+volatile float nfsu1_detail_distance = -1.0f;
 }
 
 static bool filled(const char *s) { return s && *s; }
@@ -78,7 +79,7 @@ int main() {
       CHECK(r.get && r.set);
     }
   }
-  CHECK(n == 15);
+  CHECK(n == 16);
   CHECK(sections.count(OV_GRAPHICS) && sections.count(OV_SOUND) && sections.count(OV_CONTROLS) && !sections.count(OV_OTHER));   // Other: the core's own rows
   CHECK(sections.count(OV_TWEAKS));
 
@@ -117,6 +118,15 @@ int main() {
   CHECK(getenv("NFSU2_FPS_CAP") == nullptr);                // and the old key is not passed on
   row_choose(find("Gamma"), 1);
   CHECK(std::string(getenv("NFSU2_GAMMA")) == "modern" && g_reload == 4);
+  {   // detail distance: Original first, live (the hook reads the value each call), 4x by default
+    const OverlayRow *dd = find("Detail Distance");
+    CHECK(dd && !dd->restart && !dd->tweak && dd->n == 3 && std::string(dd->choices[0]) == "Original");
+    CHECK(std::string(dd->key) == "NFSU2_DETAIL_DISTANCE" && std::string(dd->values[2]) == "4");
+    row_choose(dd, 0);
+    CHECK(nfsu1_detail_distance == 1.0f && std::string(getenv("NFSU2_DETAIL_DISTANCE")) == "1");
+    row_choose(dd, 2);
+    CHECK(nfsu1_detail_distance == 4.0f);
+  }
   row_choose(find("Show FPS"), 1);
   CHECK(nv2a_mtl_fps_overlay == 1);
   {   // the counter's corner and size: rising order, the old look (top left) first, Medium by default and Large = the old size
@@ -154,6 +164,7 @@ int main() {
   static const char *const defaults[][2] = {
     {"Display mode", "Full Screen"}, {"Resolution Scale", "4x"}, {"Picture", "16:9"}, {"Show FPS", "Off"}, {"FPS Corner", "Top left"}, {"FPS Size", "Medium"},
     {"Anti-Aliasing", "On"}, {"Anisotropic Filtering", "16x"}, {"Square Pixels", "On"}, {"Car Reflections", "On"},
+    {"Detail Distance", "4x"},
     {"Gamma", "Original"}, {"Effects", "Off"}, {"Master Volume", "100%"}, {"60 fps", "Off"},
     {"Keyboard as Controller", "Without a controller"}};
   for (const auto &d : defaults) {

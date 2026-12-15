@@ -149,6 +149,18 @@ static void test_hud(void)
     CHECK(nfsu1_hud_shift(0.0f, 4.0f / 3.0f) == 0.0f && nfsu1_hud_shift(640.0f, 4.0f / 3.0f) == 0.0f);
 }
 
+static void test_detail(void)
+{
+    /* the size the game sees: unchanged at x1, multiplied above, 0 and negatives (not in view) kept */
+    CHECK(nfsu1_detail_size(17, 1.0f) == 17 && nfsu1_detail_size(17, 4.0f) == 68 && nfsu1_detail_size(1, 2.0f) == 2);
+    CHECK(nfsu1_detail_size(0, 4.0f) == 0 && nfsu1_detail_size(-5, 4.0f) == -5);
+    CHECK(nfsu1_detail_size(2000000000, 4.0f) == 2000000000);       /* no overflow */
+    /* out of range factors act as the original */
+    CHECK(nfsu1_detail_size(17, 0.0f) == 17 && nfsu1_detail_size(17, 100.0f) == 17);
+    CHECK(nfsu1_detail_factor("2") == 2.0f && nfsu1_detail_factor("4") == 4.0f && nfsu1_detail_factor("1") == 1.0f);
+    CHECK(nfsu1_detail_factor(0) == 1.0f && nfsu1_detail_factor("x") == 1.0f && nfsu1_detail_factor("64") == 1.0f);
+}
+
 static void test_step_lock(void)
 {
     Nfsu1Lock s;
@@ -243,6 +255,7 @@ int main(void)
     test_saves();
     test_watchdog();
     test_hud();
+    test_detail();
     test_step_lock();
     test_pause();
     puts(s_failed ? "nfsu1_logic_test: FAILED" : "nfsu1_logic_test: ok");

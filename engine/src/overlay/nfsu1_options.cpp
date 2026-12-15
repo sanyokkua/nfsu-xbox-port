@@ -6,8 +6,8 @@
 // options and picture effects, the game's Options > Camera rows (src/nfsu1_options_game.c), the host's sound
 // volume and the keyboard.
 //
-// Not here, because they hook NFSU2's own code and have no NFSU1 version yet: 120 fps, Draw Distance, Vibration and
-// Motion Blur.
+// Not here, because they hook NFSU2's own code and have no NFSU1 version yet: 120 fps, Vibration and Motion Blur.
+// Detail Distance is NFSU1's own (nfsu1_hooks.c: sub_0004C0E0 and the car table).
 //
 // Live: every row except Picture and 60 fps, which the game reads at start.
 //
@@ -36,6 +36,7 @@ void nfsu1_option_set(int which, int choice);
 void nv2a_mtl_post_reload(void);
 void xa2_set_master_volume(float v);
 extern volatile int nv2a_mtl_fps_overlay, nv2a_mtl_fps_corner, nv2a_mtl_fps_size;
+extern volatile float nfsu1_detail_distance;   // nfsu1_hooks.c
 }
 
 enum { OPT_REFLECTIONS, OPT_SCALE, OPT_FXAA, OPT_ANISO, OPT_SQUARE };
@@ -74,6 +75,10 @@ static int get_square(void) { return nfsu1_option_get(OPT_SQUARE); }
 static void set_square(int choice) { nfsu1_option_set(OPT_SQUARE, choice); }
 static int get_refl(void) { return nfsu1_option_get(OPT_REFLECTIONS); }
 static void set_refl(int choice) { nfsu1_option_set(OPT_REFLECTIONS, choice); }
+
+static const char *const k_detail[] = {"Original", "2x", "4x"};
+static const char *const k_detail_v[] = {"1", "2", "4"};
+static void apply_detail(int choice, int) { static const float k[] = {1.0f, 2.0f, 4.0f}; nfsu1_detail_distance = k[choice]; }
 
 static const char *const k_gamma[] = {"Original", "Modern", "Warm"};
 static const char *const k_gamma_v[] = {"original", "modern", "warm"};
@@ -152,6 +157,12 @@ static const OverlayRow g_rows[] = {
    "Lets car paint and glass reflect the city around them.", "Shiny cars in races, the garage and the menus.",
    "A little slower when on.",
    k_off_on, COUNT(k_off_on), 1, 0, 0, 0, 0, 0, get_refl, set_refl, 0, 0, 0},
+  {OV_GRAPHICS, 0, "Detail Distance",
+   "Keeps the detailed models of buildings, trees, signs and cars on screen farther away. The game swaps to simpler models, "
+   "or hides small things, when they look small on the Xbox's 640x480 screen.",
+   "Fewer objects that change or pop in as you drive up to them. Original swaps at the Xbox's distances.",
+   "A little more to draw. The race itself does not change.",
+   k_detail, COUNT(k_detail), 2, 0, 0, "NFSU2_DETAIL_DISTANCE", k_detail_v, apply_detail, 0, 0, 0, 0, 0},
 
   {OV_GRAPHICS, "Look", "Gamma",
    "Changes how bright the whole picture is.", "Original is the Xbox's look. Modern is brighter. Warm is yellower and darker.",

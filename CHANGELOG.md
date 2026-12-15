@@ -25,6 +25,10 @@ and choose **Rebuild**: it does not ask for the disc again, and your saves and s
 
 ### Settings menu
 
+- New **Detail Distance** (Graphics: Original, 2x, **4x**). The game swaps buildings, trees, signs and cars to simpler models,
+  or hides small things, when they look small on the Xbox's 640x480 screen; at a Mac's resolution those swaps showed as
+  objects that "light up" or change as you drive up to them. 4x keeps the detailed models four times as far. Drawing only:
+  the race is the same step for step (checked), and no slowdown was measured.
 - **Picture** is now 4:3 (the Xbox's own), 16:9 (the default) or **Screen** (this display's shape, up to 16:9). The game is
   drawn at that shape: the wider view, the race display and the menus all fit it, so a 16:10 Mac fills its screen with no
   bars and nothing is cut off. The old Fill zoomed the 16:9 picture and cut its sides (the lap times, the standings, the

@@ -103,7 +103,7 @@ The two trees were compared file by file (nfsu1-sw's `xboxrecomp/` against the N
 - **Not taken, because they hook NFSU2's own code** (addresses in its `.text`/`.data`): 120 fps (the title's vblank counter and
   step floor), the game step locked to the display, draw distance, car LOD distances, the six reflection faces every frame, hold A
   to skip movies, HUD moved to the visible edges (`hud_wide.c`), PlayStation button glyphs (texture hashes). Each needs NFSU1's
-  equivalents found first.
+  equivalents found first. Draw distance and car LOD distances were found for NFSU1 on 2026-12-15 (see "Detail distance").
 - **NFSU1's options:** nfsu1-sw already had NFSU2's Video rows on its Options > Camera screen (Car Reflections, Resolution Scale,
   Anti-Aliasing, Anisotropic, Square Pixels), for its Vulkan build only. Metal reads the same variables, so they are on for Metal
   too, with a 4x step (the Metal default, as in NFSU2) and `nfsu1_option_get/set` for the menu (`src/overlay/nfsu1_options.c`).
@@ -640,6 +640,32 @@ frames; 0.2.0 = `d48004b`, 0.1.4 = `master` built from the same disc):
 **Not verified:** the yellow rectangle on one loading screen (owner's shot, at 4x scale): not seen on the route's loading
 screen nor in the 19-minute play recording, so it is not known whether this fix covers it. The fix was not run at the
 owner's settings (full screen, 4x scale, anti-aliasing, 16x anisotropic filtering) or with a person playing.
+
+## Detail distance: the game's model swaps moved out (2026-12-15)
+
+**Seen** (owner's play test, recording at 60 fps, 16:10 full screen): far road, barriers, buildings and trees seemed to
+"light up" or change between two frames, and a pickup in traffic changed its model as the player closed in.
+
+**Cause:** not the renderer. Frame by frame, the changes are whole objects swapping model on one frame, which is the game's
+own level of detail. It chooses a model by an object's size on a 640x480 screen, which was hard to see on a TV at 480 lines
+and is easy to see at 2234:
+- scenery: `sub_0004C0E0` (cdecl: view, centre, radius) returns that size (the view's projection scale / distance x radius,
+  truncated); its only caller, the instance drawer `sub_0004C1B0`, takes the first of the object's four models whose
+  threshold (signed words at model set +0x18, models at +0x24) the size reaches, else draws nothing;
+- cars: `sub_001298F0` steps down from the car's finest allowed model while its size is under the .rdata table
+  {120, 45, 20, 0} at 0x2047F4; at 0x204804 (18) the same size picks the cheaper path.
+The same design as NFSU2 (its `sub_001C6900` / `sub_001C69C0`, car table 0x35EBA4); the functions do not match byte for byte,
+they were found by their instruction shape.
+
+**Fix:** Graphics > **Detail Distance** (`NFSU2_DETAIL_DISTANCE`: Original 1, 2, **4**, live). `nfsu1_hooks.c` wraps
+`sub_0004C0E0` and multiplies the size it returns (`nfsu1_detail_size`; 0 and negatives, "not in view", stay), and divides
+the five car values by the factor (checked against the original values first; if they differ the cars keep the original).
+Nothing but the drawers reads either.
+
+**Evidence:** `nfsu1_logic_test` (sizes, factors), `nfsu1_table_test` (row, default, live). Scripted Quick Race with the race
+seeded, x1 against x4: all 1544 race steps identical in the step log; shots at the same race steps show the finer far cars,
+lamps and billboards at x4. Heaviest setup (4x scale, Bloom + AO, 60 fps), one run each: same frame times and GPU time
+(p50 about 9-10 ms, p99 under 16 ms, 0 missed vsyncs). Not measured: older Macs. The swaps still happen, four times farther.
 
 ## Picture shape: drawn at 4:3, 16:9 or the screen's shape, never cut (2026-12-15)
 

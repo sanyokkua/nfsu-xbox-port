@@ -126,6 +126,7 @@ The sections, in order (the choices rise from left to right; the first one is th
 | | Anisotropic Filtering | Off, 2x, 4x, 8x, **16x** | at once |
 | | Square Pixels | Off, **On** | at once |
 | | Car Reflections | Off, **On** | at once |
+| | Detail Distance | Original, 2x, **4x**: detailed buildings, trees, signs and cars hold that many times as far before the game swaps to simpler models | at once |
 | | Gamma | **Original**, Modern (brighter), Warm | at once |
 | | Effects | **Off**, Bloom, Bloom + AO (ambient occlusion) | at once |
 | Sound | Master Volume | 0% to 100% in tens, **100%** | at once |
@@ -187,11 +188,14 @@ To remove the game, use **Remove** in the installer, or delete **NFS Underground
   texts "movies stay as they were" and "movies change too" (Resolution Scale, Gamma) are not checked.
 - **Picture:** 16:9 (the default) shows thin bars on a 16:10 Mac; choose Screen to fill it. Screen gives 16:9 with bars on a
   display wider than 16:9 (ultrawide is not tested). The front end's 3D scenes are cropped top and bottom to the shape, as at
-  16:9 before. There is no 120 fps or draw distance setting (they need NFSU1's own addresses).
+  16:9 before. There is no 120 fps setting (it needs NFSU1's own addresses).
 - **Only the USA Xbox disc.** The installer refuses other editions.
 - **One loading screen showed a flat yellow rectangle** instead of its picture in a play test of 0.2.0; it was not seen again on
   the test route or in a recording, so the cause is unknown. Light glares can look soft or smeared: that is the
   game's own halo around lights and its speed blur (also with Effects Off), not compared with a real Xbox.
+- **Objects still swap to simpler models in the distance**, as on the Xbox: Detail Distance (4x by default) moves those
+  swaps four times farther out, where they are much smaller, but does not remove them. Its cost was measured on one M1 Pro
+  only (none seen).
 - **Licences** (see [docs/PORTING.md](docs/PORTING.md), "GPL and licence blockers"):
   - the sound chip (xemu's audio, in xboxrecomp) is **LGPL-2.1-or-later**: the installer links it on your Mac so it can be
     relinked, and its text is in [LICENSES/](LICENSES/);
