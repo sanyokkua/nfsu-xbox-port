@@ -176,6 +176,7 @@ To remove the game, use **Remove** in the installer, or delete **NFS Underground
 - **Only a PS4 controller was tested** by a person. Other pads (Xbox, MFi) and keyboard play are checked with injected pad
   and key events only: **real-pad and keyboard play are not verified by a person yet.** The controls list is not checked
   against the game's own controller screen.
+- **F11** (full screen on and off) was not tried with a real key press; the same function works from the settings menu's Display mode.
 - **Career is not fully played**, and neither are replays or split screen. The speed lock and the 60 fps tweak were not run
   in them.
 - **Frame times** were measured on one M1 Pro (see "Performance" in [docs/PORTING.md](docs/PORTING.md)). A 60 Hz display, an

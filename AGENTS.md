@@ -49,8 +49,8 @@ the porting kit (https://github.com/sanyokkua/porting-kit): `docs/games/nfs-unde
   the disc. Never touch `~/Library/Application Support/NFS Underground` of the owner or anything in the games folder.
 - **No game code or data** in a commit or release: no discs, `default.xbe`, `engine/gen/`, game files. Never run anything
   from an untrusted unpacked copy.
-- **Clean-room rule for foreign code.** Do not copy, translate or "adapt" code from other ports (nfsu2-ios, NFSU2Deadware,
-  nfsu1-android, the nfsu2-xbox-port and other Xbox ports' engines) into this repo. Ideas and facts may be used; a change
+- **Clean-room rule for foreign code.** Do not copy, translate or "adapt" code from other ports (nfsu2-ios, nfsu1-android, the
+  nfsu2-xbox-port and other Xbox ports' engines, any other port) into this repo. Ideas and facts may be used; a change
   that would come from their code is written from a behaviour description by someone who has not seen that code (method:
   porting kit `docs/migration.md`, "Removing other ports' code"). Recompilers, emulators and maintained MIT libraries stay,
   credited. Keep NOTICE, THIRD_PARTY_NOTICES.md and the README's Thanks in step with what is really in the tree.
