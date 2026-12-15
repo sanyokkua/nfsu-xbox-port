@@ -147,7 +147,7 @@ void nfsu1_pause_pad_state(uint32_t state)
     last_step = step;
     flow = G32(FLOW_STATE);
     owner = flow == 6 ? G32(RACE_CLOCK_OWNER) : 0;
-    rc = owner >= 0x10000u && owner < 0x04000000u ? G32(owner + 0x14) : 0;
+    rc = (owner >= 0x10000u && owner < 0x04000000u) || (owner >= 0x80000000u && owner < 0x84000000u) ? G32(owner + 0x14) : 0;
     in_race = flow == 6 && owner != 0;
     driving = in_race && have_rc && rc != 0 && rc != last_rc;
     stopped = in_race && have_rc && rc != 0 && rc == last_rc;
