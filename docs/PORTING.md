@@ -4,13 +4,65 @@ A log of the steps, the decisions and what went wrong. It follows the NFS Underg
 ([nfsu2-xbox-port](https://github.com/sanyokkua/nfsu2-xbox-port), its `docs/PORTING.md`), which was made first with the same
 engine; this file says where NFSU1 differs.
 
+**How to read it.** Sections 1 to 5 and "Verification" are the 0.1.x record (2026-11-19 to 2026-11-28): the host, the renderer,
+the old bash installer and the old overlay they describe have since been replaced (see the next section). Sections from
+"Settings overlay of the porting kit" on are the 0.2.0 work, newest last. Function count: 13,009 (12,899 at the first lift, 13,009
+since the 79 seeds of 0.1.2/0.1.3).
+
+## Migration to kit principles (0.2.0)
+
+**Cause.** The porting kit settled three principles after the first ports (porting kit, `docs/principles.md` and
+`docs/migration.md`): the **kit's installer** instead of a port-made bash installer, the **kit's
+settings overlay** instead of a port-made menu, and **own code**: no code from other ports. This repo had all three problems:
+the Mac host, the Metal renderer and its effects, the pushbuffer executor, the USB pad and the guest kernel and timing code
+came from nfsu2-ios, NFSU2Deadware and nfsu1-sw (nfsu2-ios and nfsu1-sw have no license file); the installer was the NFSU2 port's bash script
+and the menu its Dear ImGui widget; and the game's step followed the Mac's frame time, so the physics changed with the frame
+rate. The migration branch is `migrate/kit-installer-overlay`.
+
+**Fix.** Each in a section below:
+
+| Part | What | Section |
+|---|---|---|
+| Installer | the kit's SwiftUI installer, `installer/installer.json`, `installer/install_steps.sh` (saves moved to `saves/xboxrecomp`, old settings keys mapped, `install.json` and `paths.ini`) | [4](#4-a-self-contained-repository-and-the-installer) (old), `installer/README.md` |
+| Settings menu | the kit's overlay (`overlay/`) and this port's table | [Settings overlay of the porting kit](#settings-overlay-of-the-porting-kit-2026-12-14), [Settings audit](#settings-audit-2026-12-15) |
+| Pause | the menu pauses a driven race | [Pause](#pause-the-settings-menu-pauses-a-race-2026-12-15) |
+| Game clock | the Xbox's step lock, the 60 fps tweak, the step clock | [Game clock](#game-clock-xbox-step-lock-2026-12-15) |
+| Smoother picture | present pacing | [Present pacing](#present-pacing-every-frame-for-whole-refreshes-2026-12-15) |
+| Own code | effects, renderer, Mac host, USB and pad, pushbuffer executor, guest kernel | [effects](#own-picture-effects-2026-12-14), [renderer](#own-metal-renderer-2026-12-14), [host](#own-mac-host-2026-12-15), [USB](#own-usb-and-pad-code-2026-12-15), [executor](#own-pushbuffer-executor-2026-12-15), [kernel](#own-guest-kernel-code-2026-12-15) |
+
+**Evidence.** Per section, in the tables there. The common method: a throwaway `HOME`, a baseline binary built from the commit
+before each removal, one scripted route (a Quick Race of 95 s) compared by pixel on static frames, step logs with a fixed seed
+compared word by word (the Xbox step lock: 5365 and 10362 green steps identical, also with host stalls of 150-300 ms), unit
+tests that can fail (CTest 15 to 18 tests, one more for each package), and a name gate against a blocklist kept outside the
+repository (0 hits per package, the one exception noted in "Own Mac host"). The installer's Swift tests: 101 tests in 17 suites
+pass (run 2026-12-15 for this documentation). **Not proven, as a whole:** a person's play with a real pad and the keyboard,
+Career, a clean install from the final 0.2.0 DMG, any timing figure of 0.2.0 (see "Performance"), and that the gates
+(identifier and structure checks) show no copying beyond what the reviews found.
+
+## GPL and licence blockers
+
+What stops this project from being cleanly under one licence, as of 2026-12-15. Nothing here is a legal opinion.
+
+| Item | Where | Licence | State |
+|---|---|---|---|
+| nfsu1-sw by antoxa2584x: the lifter fixes (`engine/xboxrecomp/tools/disasm`, e.g. the D3D-immediate and jcc-target rules), and the runtime fixes that remain in `engine/xboxrecomp` | `engine/` (from `d597e08f`) | **none upstream** (no license file) | **blocker.** Used with credit under this project's GPL-3.0-or-later; the authors have not granted that. Fix: ask the author, or write the parts again. The hooks, the seed notes, the guest kernel and timing code are already ours |
+| nfsu2-ios by myUdav4iik: generic engine changes in `engine/xboxrecomp` (from `85d2cbf`), as far as they remain | `engine/xboxrecomp` | **none upstream** | **blocker**, size unmeasured. The Apple host, the Metal renderer, the executor additions, the USB additions and the kernel parts are removed; what else remains was not counted after the last rewrite (last gate results: 0 hits in `src/nv2a_metal`, `src/apple`, `src/usb`, `src/input`, `src/d3d` and the executor files; `src/platform/win32_compat.c` had 92 hits before its rewrite and the gate was not run again on the whole tree after the last merge) |
+| xemu's MCPX audio (the APU) and its type shim in xboxrecomp | `engine/xboxrecomp/src/apu` | **LGPL-2.1-or-later** | not a blocker for GPL-3.0-or-later, but it must stay relinkable: the installer ships it as object files and links it on the player's Mac (`LICENSES/LGPL-2.1-xemu.txt`) |
+| cherepavel's nfsu1-android (timer watchdog, R3 = next song, flip-retire read, KeSetTimer race, PulseEvent, 16:9 HUD) | ideas only | GPL-3.0-or-later | no code taken; our code was written from behaviour descriptions. Keep it that way |
+| NFSU2Deadware by LeoDeadware | none left | MIT | removed (renderer and effects rewritten); thanked in the README |
+| sp00nz's xboxrecomp | `engine/xboxrecomp` | MIT | fine; keep the headers |
+| reUndr-ps5 (disc check idea), Dear ImGui, Roboto, Capstone, SDL, sdl2-compat | see `THIRD_PARTY_NOTICES.md` | MIT, MIT, Apache-2.0, BSD-3-Clause, Zlib | fine |
+
+To make the whole tree MIT (as the kit's principle wants), the two "none upstream" rows must be cleared first; xemu's LGPL part
+stays separate either way.
+
 ## Sources (pinned)
 
 | What | Where | Pin |
 |---|---|---|
 | Base | [antoxa2584x/nfsu1-sw](https://github.com/antoxa2584x/nfsu1-sw), branch `main` | `d597e08f` (v0.4.0, Linux and Switch; a fork of nfsu2-sw) |
-| Apple host and at first the Metal renderer (both since replaced by our own; see "Own Mac host") | [myUdav4iik/nfsu2-ios](https://github.com/myUdav4iik/nfsu2-ios), branch `ios` | `85d2cbf` |
-| Engine patches, overlay menu, installer | [sanyokkua/nfsu2-xbox-port](https://github.com/sanyokkua/nfsu2-xbox-port) | v0.1.0 (NFSU2Deadware's patches inside; none of their code is left here, see "Own Metal renderer") |
+| At first the Apple host, the Metal renderer and generic engine changes (the host and the renderer are replaced by our own, see "Own Mac host" and "Own Metal renderer"; what generic changes remain is a licence blocker above) | [myUdav4iik/nfsu2-ios](https://github.com/myUdav4iik/nfsu2-ios), branch `ios` | `85d2cbf` |
+| At first the engine patches, the overlay menu and the installer (0.1.x). The overlay and the installer are now the porting kit's; none of the NFSU2 port's Metal patches (NFSU2Deadware's) is left, see "Own Metal renderer" | [sanyokkua/nfsu2-xbox-port](https://github.com/sanyokkua/nfsu2-xbox-port) | v0.1.0 |
 | Disc | Xbox USA, `default.xbe` title `0x45410047`, XDK 5558, entry `0x164356`, `.text` 1,819,996 bytes | section digests in `mac/xbe_check.py` |
 
 No NFSU1 Mac, Metal or iOS port existed when this started (2026-11-19): nfsu1-sw runs on Linux and the Switch with OpenGL or
@@ -28,7 +80,7 @@ Vulkan. reUndr-ps5 (bystritskiy) is a PS5 port of the same tree; only its disc c
 ## 2. Lift and build (first day)
 
 - **Lift:** nfsu1-sw's `tools/regen.sh` needed nfsu2-ios's hunk that writes the XBE parser's analysis JSON before the disassembly
-  (patch 0001; without it: "Analysis JSON not found"). Then: 82 s on the M1 Pro, 12,899 of 12,901 functions, 0 failed, 52 C files
+  (patch 0001; without it: "Analysis JSON not found"). Then: 82 s on the M1 Pro, 12,899 of 12,901 functions (13,009 since the seeds of 3d and 3e), 0 failed, 52 C files
   (81 MB), 77 unresolved call targets stubbed. Run it with `bash` (the file wasn't executable).
 - **Apple host and Metal (patch 0002):** nfsu1-sw is a fork of nfsu2-sw and keeps its renderer interface
   (`kernel/nv2a_backend.h` is identical), so nfsu2-ios's generic delta over nfsu2-sw (`git diff d3bbc30 85d2cbf`, without iOS
@@ -131,7 +183,7 @@ From `hpcos-xbox-port` `58773a1`, `33a2b93` and the stub check of `6ce58e0`.
 - **Pad hotplug abort** (CoS `e64d110`): the CoS release check aborted in `SDL_NumJoysticks` ("pointer being freed was not
   allocated") as a controller disconnected: `xbox_InputGetState` -> `xbox_InputInit` on the game's thread rescanned pads
   while the main thread refreshed sdl2-compat's unlocked pad list for the hotplug event. `xbox_input_rescan()` now opens and
-  closes pads on the main thread (`apple_main.c`, at start and on `SDL_JOYDEVICEADDED/REMOVED`); the game's thread reads them
+  closes pads on the main thread (in the 0.1.x host `apple_main.c`, now `mac_main.c`; at start and on `SDL_JOYDEVICEADDED/REMOVED`); the game's thread reads them
   under `g_pad_lock` without `SDL_GameControllerUpdate`; rumble takes the lock. Stress: `NFSU2_PAD_HOTPLUG_TEST=<ms>`.
   Rule: only the thread that pumps SDL's events opens, closes or enumerates pads. Checked: `tools/smoke.sh` OK; 120 s with
   `NFSU2_PAD_HOTPLUG_TEST=37` (about 3,600 pad rescans logged) exits by the timer, no abort.
@@ -232,7 +284,7 @@ The Mac build is `-DNFSU2_METAL=ON` only. Deleted, 25,961 lines in all (`git dif
 | `src/nv2a/` except `qemu_shim.h` | 4,812 | `libxbox_nv2a.a` was built but the linker pulled no member of it |
 | `src/video/` (Media Foundation player, GDI window) | 1,325 | replaced by `video_stub.c` (13 lines), see below |
 | `engine/cmake/apple_ffmpeg.cmake`, the `NFSU2_FFMPEG_DIR` block | 35 + 16 | the build never set `NFSU2_FFMPEG_DIR`; `src/movie_vp6.c` is not in the tree |
-| `NFSU2_VULKAN`, `XBOXRECOMP_VULKAN`, `XBOXRECOMP_USE_GL`, `XBOXRECOMP_D3D8_NULL` and `APPLE_HOST_GL` branches | n/a | in `engine/CMakeLists.txt`, `xboxrecomp/CMakeLists.txt`, `apple_main.c`, `nfsu1_main.c`, `nfsu1_game.h`, `nfsu1_options_game.c`; `nv2a_gl_install()` and `NFSU2_RENDERER=vulkan` went with them. Configuring without Metal is now an error |
+| `NFSU2_VULKAN`, `XBOXRECOMP_VULKAN`, `XBOXRECOMP_USE_GL`, `XBOXRECOMP_D3D8_NULL` and `APPLE_HOST_GL` branches | n/a | in `engine/CMakeLists.txt`, `xboxrecomp/CMakeLists.txt`, the old host file, `nfsu1_main.c`, `nfsu1_game.h`, `nfsu1_options_game.c`; `nv2a_gl_install()` and `NFSU2_RENDERER=vulkan` went with them. Configuring without Metal is now an error |
 
 Proof, before deleting: a linker map of `nfsu2_recomp` (`-Wl,-map`) listed from the xboxrecomp archives only `kernel`, `usb`,
 `input`, `apu`, `devbus`, `platform`, `nv2a_metal` (with `gl_vsh.c.o`, `gl_psh.c.o`) and two members of `libxbox_video.a`
@@ -264,12 +316,14 @@ were kept in `docs/upstream-patches/` as the record until 2026-12-14; that folde
 rewritten), and this file is the record of how `engine/` was made.
 nfsu1-sw's `CLAUDE.md` is `engine/docs/NFSU1_SW_AGENT_NOTES.md`.
 
-The release kit is the NFSU2 port's, renamed (app `NFS Underground.app`, executable `nfsu1`, folder
+**Replaced in 0.2.0** by the porting kit's installer (see "Migration to kit principles"); the text below is the 0.1.x state. The release kit was the NFSU2 port's, renamed (app `NFS Underground.app`, executable `nfsu1`, folder
 `~/Library/Application Support/NFS Underground`, installer variables `NFSU1_*`), with three NFSU1 changes: the disc check above
 (the import and the installer's "already installed" test), regen's `NFSU1_XBE`/`NFSU1_GEN_DIR`, and the DMG test's disc names
 (`*.BUN`, `*.mad`, `*.abk`, `TRACKS`, `FRONTEND`). SDL is the same pinned build for macOS 15.
 
 ## Verification
+
+The 0.1.x checks (the installer here is the old bash one; the 0.2.0 checks are in the sections below).
 
 - `tools/smoke.sh`: 75 s, the menu opened and closed, the last frame not black: OK.
 - Scripted menu shots (`NFSU1_OVERLAY_SCRIPT` + `NFSU1_OVERLAY_SHOT`): every page.
@@ -300,7 +354,7 @@ baseline (noise floor 48-49 dB: the pause menu's highlight). Restart rows throug
 
 | Row | How verified | Evidence | Verdict |
 |---|---|---|---|
-| Display | same host code as NFSU2 (`apple_main.c`, overlay byte-identical), proven there | Full Screen: `window over the whole panel` | works |
+| Display | same host code as NFSU2 (the 0.1.x host and menu, both replaced since), proven there | Full Screen: `window over the whole panel` | works |
 | Resolution Scale | live 4x -> 2.5x -> 4x | `[options] resolution scale 250%`, back to 400% | works |
 | Picture | settings.ini `screen=fit` vs `crop`, 1440x900 window (16:10) | Fit: the top 60 rows black (mean 0.0); Fill: picture there (mean 19.5) | works |
 | Frame Rate | settings.ini `fps=30` vs 60 | 30: menus 51-55 fps, race 30.0; 60: race 59.7-60.0 | works (replaced on 2026-12-15 by the step lock and the 60 fps Tweak: "Game clock") |
@@ -351,7 +405,7 @@ Test hooks are `NFSU1_OVERLAY_SCRIPT`, `NFSU1_OVERLAY_PAD`, `NFSU1_OVERLAY_SHOT`
 
 The old file lived in the working directory (`player/`); the overlay reads `<player folder>/player/settings.ini`, which is
 the same place for the installed app. Exit Game, the window's close button and the smoke timer all end in one function
-(`host_quit` in `mac_main.c` since the own Mac host; `quit_app` in the old `apple_main.c` before): log `[apple] quit`, save
+(`host_quit` in `mac_main.c` since the own Mac host; `quit_app` in the old host before): log `[apple] quit`, save
 `settings.ini`, `xa2_pause(1)`, wait for the game's file writes, wait up to 500 ms for the committed Metal frames
 (`nv2a_mtl_wait_gpu`), `_exit(0)`. No row posts a game job, so `overlay_drain_game_jobs()` is not wired.
 Game-owned rows (`nfsu1_option_set`) still run on the render thread, as before.
@@ -436,7 +490,7 @@ left in the engine (see below); its credit row and license file are removed.
    outside the repository); it now reports 0 hits.
 4. `docs/upstream-patches/` is removed. With the effects (written earlier) and this renderer, none of NFSU2Deadware's code is
    left, so their license file and credit row are gone (they are still thanked in the README for starting the Mac work).
-   nfsu2-ios stayed credited for the Apple host (`apple_main.c`, `apple_perf.m`) until it was replaced too ("Own Mac host").
+   nfsu2-ios stayed credited for the Apple host until it was replaced too ("Own Mac host").
 
 What this does not prove: a gate over identifiers cannot show that no structure was carried over by the first writer outside
 the rewritten blocks; the second writer read the first writer's tree (as instructed), so its layout influenced the result.
@@ -452,7 +506,7 @@ The behaviour is meant to be the same as before (same fact sheets), so similar b
 | `nv2a_metal/mtl_render.m`, `mtl_renderer.h` | the back end: targets and depth, passes, texture cache, samplers, state mapping, vertex staging, instancing, clears, flip, present, dumps, statistics |
 | `nv2a_metal/mtl_util.c/.h` | plain C helpers: primitives, texture layout, unswizzle, hashes, rectangles, BMP |
 | `nv2a_post.m` | the picture effects (written earlier); the FPS counter switch fix below |
-| `kernel_file_activity.c/.h`, `kernel_file.c`, `apple_main.c` (now `mac_main.c`) | quit waits for the game's file writes |
+| `kernel_file_activity.c/.h`, `kernel_file.c`, the host's main file (now `mac_main.c`) | quit waits for the game's file writes |
 
 ### Review findings fixed
 
@@ -585,7 +639,7 @@ frame is a good test bench: open the settings menu while driving, change one row
 
 ## Own Mac host (2026-12-15)
 
-The Mac host that came from nfsu2-ios (`apple_main.c`, `apple_perf.m`, and `apple_qos.c` in the platform library; no license
+The Mac host that came from nfsu2-ios (its main, performance report and QoS files; no license
 upstream) was removed unread (`19ef9f4`) and written again as this project's own MIT code. The writer worked clean room: only
 the fact sheet's "Mac host" section (boot order, threads and QoS, game files check, window, full screen and menu, overlay
 hooks, event loop, quit, env switches, log lines) and the declarations of the rest of this tree; never the removed files, the
@@ -942,3 +996,13 @@ wait timeout and the final exact sleep were written again from a behaviour descr
 | Front end and race in turn | 2 x 600 s (20 min): race, Pause, Quit, OK, car select, loading, race, twice per run; no hang or crash; the old kernel does the same. Only 2 round trips per run: `RECOMP_PAD_SCRIPT` takes at most 64 entries |
 | Extended VMA | reserved in every run; never used (no line) in boot, menus or races |
 | Clean-room gate | `src/kernel` hits only in `nv2a_pb_*` (another package), `src/platform` 0 |
+
+## Performance
+
+Measured in 0.2.0 on M1 Pro: see table. (Not filled yet. Method: `tools/bench.sh <binary> <stage> <label>` on a quiet Mac, 1 discarded
+warm-up and 3 timed runs per stage, the host's `RECOMP_FRAME_CSV` for the frame figures, the race part only, the median row
+reported; GPU ms from the `[gpu]` line of `RECOMP_FPS_LOG=1`. Say the Mac, the macOS version, the display, the load and the
+power state next to the table. A forced run is not a measurement.)
+
+| Stage | fps | p50 | p95 | p99 | stutters | GPU ms |
+|---|---|---|---|---|---|---|
