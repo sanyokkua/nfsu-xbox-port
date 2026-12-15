@@ -240,7 +240,8 @@ Help help_for(Frame &f, const std::vector<Item> &it) {
   if (c.test) {
     h.what = "Shows what the game receives from your controller and keyboard.";
     h.see = "Buttons light up, the sticks move, and the table shows the game action.";
-    h.risk = "The game ignores input while the test runs. Press Esc to end it.";
+    h.risk = std::string("The game ignores input while the test runs. To end it: hold ") + pad_glyph(f.pad.family, GLYPH_CLOSE) +
+             " for one second, or press Esc, or click.";
     return h;
   }
   if (c.zone == ZONE_SECTIONS) {
@@ -372,7 +373,13 @@ void status_lines(Frame &f, float x, float y, float w) {
                   f.vals[rx].axis / 32767.0, f.vals[ry].axis / 32767.0);
     fl.put(buf, kInk);
   }
-  fl.put("Esc ends the test.", kDim);
+  fl.put(std::string("To end the test: hold ") + pad_glyph(f.pad.family, GLYPH_CLOSE) + " for 1 s, or press Esc.", kDim);
+  if (c.test_hold_t0 >= 0) {                              // the hold so far, as a bar under the text
+    float frac = std::min(1.0f, (float)((c.now - c.test_hold_t0) / TEST_EXIT_HOLD_MS));
+    float by = fl.y + lh + fs(f, 4), bw = std::min(w, fs(f, 200));
+    f.d.round_rect(x, by, bw, fs(f, 8), fs(f, 4), rgba(255, 255, 255, 40));
+    f.d.round_rect(x, by, std::max(fs(f, 8), bw * frac), fs(f, 8), fs(f, 4), kAccent);
+  }
 }
 
 void pad_item(Frame &f, float x, float y, float w, float h, int idx, bool focused) {
@@ -442,17 +449,19 @@ void rows_area(Frame &f, const std::vector<Item> &it) {
     y = s.y + s.h;
     if ((int)i == c.item && c.zone == ZONE_ROWS) {
       fy0 = s.y; fy1 = s.y + s.h;
-      if (it[i].pad && c.mapi < c.ncontrols) { fy0 = s.y + fs(f, 30) + c.mapi * fs(f, 28); fy1 = fy0 + fs(f, 28); }
+      if (it[i].pad && c.mapi < c.ncontrols) { fy0 = s.y + fs(f, 4) + fs(f, 30) + c.mapi * fs(f, 28); fy1 = fy0 + fs(f, 28); }
     }
   }
   float total = y + pad;
-  if (c.follow) {
-    if (fy0 - pad < c.scroll) c.scroll = fy0 - pad;
-    if (fy1 + pad > c.scroll + f.rh) c.scroll = fy1 + pad - f.rh;
-    if (c.item == 0 && c.zone == ZONE_ROWS) c.scroll = 0;   // the first row: show its group title too
-    c.follow = false;
+  c.focus_valid = c.zone == ZONE_ROWS && fy1 > fy0;
+  if (c.follow && c.focus_valid) {
+    c.scroll = scroll_to_show(c.scroll, fy0, fy1, pad, f.rh, total);
+    if (c.item == 0 && (!it[0].pad || c.mapi == 0)) c.scroll = 0;   // the first row: show its group title too
   }
+  c.follow = false;
   c.scroll = std::max(0.0f, std::min(c.scroll, total - f.rh));
+  c.focus_top = f.ry + fy0 - c.scroll;
+  c.focus_bottom = f.ry + fy1 - c.scroll;
 
   // pass 2: draw
   d.push_clip(f.rx, f.ry, f.rw, f.rh);
@@ -527,8 +536,11 @@ void footer(Frame &f, float x, float y, float w, float h) {
 
   float size = fs(f, 15), cy = y + h / 2, hx = x + fs(f, 20), limit = exit_x - fs(f, 16);
   d.push_clip(x, y, limit - x, h);
-  if (c.test) {
-    text_c(f, hx, cy, size, kDim, std::string("Esc or ") + pad_glyph(f.pad.family, GLYPH_CHORD) + " ends the test.");
+  if (!c.notice.empty() && c.now < c.notice_until) {
+    text_c(f, hx, cy, size, kGreen, c.notice);
+  } else if (c.test) {
+    text_c(f, hx, cy, size, kDim, std::string("End the test: hold ") + pad_glyph(f.pad.family, GLYPH_CLOSE) +
+           " for 1 s, press Esc, or press " + pad_glyph(f.pad.family, GLYPH_CHORD) + ".");
   } else {
     if (f.pad.connected && !c.wait_key) {                  // prompts in the player's own pad's letters or symbols
       pad_face(f, f.pad.layout, POS_SOUTH, hx + fs(f, 10), cy, fs(f, 10));
@@ -602,9 +614,12 @@ void draw_menu(Draw &d, float W, float H) {
     }
   }
   float s = f.s;
-  f.px = W * 0.05f; f.py = H * 0.06f; f.pw = W * 0.90f; f.ph = H * 0.88f;
-  float hh = 56 * s, fh = 60 * s, sw = 200 * s, hs = 122 * s;
-  f.rx = f.px + sw; f.ry = f.py + hh; f.rw = f.pw - sw; f.rh = f.ph - hh - fh - hs;
+  Layout L = menu_layout(W, H);
+  f.px = L.px; f.py = L.py; f.pw = L.pw; f.ph = L.ph;
+  float hh = L.header_h, fh = L.footer_h, sw = L.sections_w;
+  f.rx = L.rx; f.ry = L.ry; f.rw = L.rw; f.rh = L.rh;
+  c.view_top = L.ry; c.view_bottom = L.ry + L.rh; c.help_top = L.hy;
+  if (H != c.laid_h) { c.laid_h = H; c.follow = true; }      // a resize: the focused row must still show
 
   d.rect(0, 0, W, H, rgba(0, 0, 0, 31));                     // the game is dimmed lightly
   d.round_rect(f.px, f.py, f.pw, f.ph, 14 * s, kPanel);
@@ -627,9 +642,28 @@ void draw_menu(Draw &d, float W, float H) {
   d.line(f.px + sw, f.py + hh, f.px + sw, f.py + f.ph - fh, 1, kLine);
   sections_column(f, f.px + 10 * s, f.py + hh + 10 * s, sw - 20 * s, secs);
   rows_area(f, it);
-  help_strip(f, it, f.rx, f.ry + f.rh, f.rw, hs);
+  help_strip(f, it, L.hx, L.hy, L.hw, L.hh);
   footer(f, f.px, f.py + f.ph - fh, f.pw, fh);
   if (c.modal) exit_box(f);
+}
+
+// ---------- layout (pure) ----------
+Layout menu_layout(float W, float H) {
+  float s = H / 720.0f;
+  Layout L;
+  L.px = W * 0.05f; L.py = H * 0.06f; L.pw = W * 0.90f; L.ph = H * 0.88f;
+  L.header_h = 56 * s; L.footer_h = 60 * s; L.sections_w = 200 * s; L.help_h = 122 * s;
+  L.rx = L.px + L.sections_w; L.ry = L.py + L.header_h; L.rw = L.pw - L.sections_w;
+  L.rh = std::max(0.0f, L.ph - L.header_h - L.footer_h - L.help_h);
+  L.hx = L.rx; L.hy = L.ry + L.rh; L.hw = L.rw; L.hh = L.help_h;
+  L.fx = L.px; L.fy = L.py + L.ph - L.footer_h; L.fw = L.pw; L.fh = L.footer_h;
+  return L;
+}
+
+float scroll_to_show(float scroll, float top, float bottom, float pad, float view, float total) {
+  if (bottom + pad > scroll + view) scroll = bottom + pad - view;
+  if (top - pad < scroll) scroll = top - pad;               // last: a line taller than the view shows its top
+  return std::max(0.0f, std::min(scroll, std::max(0.0f, total - view)));
 }
 
 // ---------- text helpers (pure) ----------

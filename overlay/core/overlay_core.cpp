@@ -91,9 +91,15 @@ void do_keys() {
   { std::lock_guard<std::mutex> g(C().lock); input_map_reset_keys(C().map); }
   settings_save();
 }
-void do_open_game() { request(OVERLAY_REQ_OPEN_FOLDER, C().game_dir); }
-void do_open_saves() { request(OVERLAY_REQ_OPEN_FOLDER, C().saves_dir); }
-void do_open_logs() { request(OVERLAY_REQ_OPEN_FOLDER, C().logs_dir); }
+// Opens a folder in Finder. The window opens behind a full-screen game, so the menu says so.
+void open_folder(const std::string &dir) {
+  request(OVERLAY_REQ_OPEN_FOLDER, dir);
+  C().notice = "Opened in Finder. It is behind the game window.";
+  C().notice_until = C().now + NOTICE_MS;
+}
+void do_open_game() { open_folder(C().game_dir); }
+void do_open_saves() { open_folder(C().saves_dir); }
+void do_open_logs() { open_folder(C().logs_dir); }
 
 void set_value(const OverlayRow *r, int choice, bool save);
 
@@ -120,9 +126,9 @@ void build_builtin() {
   if (const char *const *about = overlay_game_about())
     for (; *about; about++) t[3] += std::string(" ") + *about;
   t[4] = "Uses SDL (zlib licence), Dear ImGui (MIT licence) and the Roboto font (Apache-2.0 licence).";
-  t[5] = "A Finder window at " + c.game_dir + ".";
-  t[6] = "A Finder window at " + c.saves_dir + ".";
-  t[7] = "A Finder window at " + c.logs_dir + ".";
+  t[5] = "A Finder window at " + c.game_dir + ". It opens behind the game window: Cmd+Tab shows it.";
+  t[6] = "A Finder window at " + c.saves_dir + ". It opens behind the game window: Cmd+Tab shows it.";
+  t[7] = "A Finder window at " + c.logs_dir + ". It opens behind the game window: Cmd+Tab shows it.";
 
   OverlayRow z = {};
   c.builtin.assign(B_COUNT, z);
@@ -135,7 +141,7 @@ void build_builtin() {
   fill(B_TEST, OV_CONTROLS, nullptr, "Test controller and keys",
        "Shows on the picture what the game receives from your controller and keyboard.",
        "Buttons light up, the sticks move, and the table shows the game action.",
-       "None. The game ignores input while the test runs. Press Esc to end it.", do_test, "Start test");
+       "None. The game ignores input while the test runs. To end it hold B or Circle for one second, or press Esc.", do_test, "Start test");
   fill(B_KEYS, OV_CONTROLS, nullptr, "Keyboard keys",
        "Puts every keyboard key back to the port's default.", "The table above changes back.",
        "Your own key choices are lost.", do_keys, "Reset to default");
@@ -350,6 +356,14 @@ void ui_pad(const InputPad &p) {
   bool both = p.v[POS_BACK] >= kPressed && p.v[POS_START] >= kPressed;
   if (both && !c.combo_down) { if (c.open) menu_close(); else menu_open(); }
   c.combo_down = both;
+
+  // The input test: holding B (east) for a second ends it. A short press only lights the button, so it stays testable.
+  if (c.open && c.test && !both && p.v[POS_EAST] >= kPressed) {
+    if (c.test_hold_t0 < 0) c.test_hold_t0 = c.now;
+    else if (c.now - c.test_hold_t0 >= TEST_EXIT_HOLD_MS) { c.test = false; c.test_hold_t0 = -1; }
+  } else {
+    c.test_hold_t0 = -1;
+  }
 
   Act dir = ACT_NONE;                                        // the direction held now, by D-pad or left stick
   bool nav = c.open && !c.test && !c.wait_key && !both;
@@ -723,7 +737,7 @@ void menu_open() {
   if (c.open) return;
   c.open = true;
   c.open_mirror = 1;
-  c.modal = c.test = c.wait_key = false;
+  c.modal = c.test = c.wait_key = false; c.test_hold_t0 = -1;
   c.zone = ZONE_ROWS; c.item = 0; c.mapi = 0; c.follow = true;
   overlay_host_pause(1);
   build_builtin();                                         // About says whether the game can pause

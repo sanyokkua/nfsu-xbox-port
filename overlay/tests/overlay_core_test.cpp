@@ -818,12 +818,121 @@ static void test_choice_order() {
   CHECK(!order_ok({"Without a controller", "Always", "Off"}));
 }
 
+// ---- layout: the rows never go under the help panel, the focused line always shows ----
+static void test_layout_and_scroll() {
+  // the parts, for many window shapes: rows end where the help starts, the help ends where the footer starts
+  for (float h : {240.0f, 360.0f, 480.0f, 720.0f, 1080.0f, 2234.0f})
+    for (float ratio : {1.0f, 4.0f / 3, 1.6f, 16.0f / 9, 21.0f / 9}) {
+      Layout L = menu_layout(h * ratio, h);
+      CHECK(L.rh > 0);
+      CHECK(L.ry + L.rh <= L.hy + 0.01f && L.hy + L.hh <= L.fy + 0.01f && L.fy + L.fh <= L.py + L.ph + 0.01f);
+      CHECK(L.hh > 0 && L.hx == L.rx && L.hw == L.rw);
+    }
+  // scroll_to_show: no move when it shows, minimal move when not, clamped, a tall line shows its top
+  CHECK(scroll_to_show(0, 10, 50, 8, 300, 1000) == 0);
+  CHECK(scroll_to_show(0, 400, 450, 8, 300, 1000) == 158);
+  CHECK(scroll_to_show(500, 100, 150, 8, 300, 1000) == 92);
+  CHECK(scroll_to_show(0, 900, 990, 8, 300, 1000) == 698);
+  CHECK(scroll_to_show(50, 20, 900, 8, 300, 1000) == 12);
+  CHECK(scroll_to_show(0, 0, 10, 8, 300, 100) == 0);
+
+  // every section, every focus, at several sizes: the focused line is inside the rows area, which ends above the help
+  fresh();
+  RecordingDraw d;
+  menu_open();
+  for (float w : {640.0f, 960.0f, 1280.0f, 1280.0f, 2560.0f}) {
+    float h = w == 960.0f ? 720.0f : w * 9 / 16;           // one 4:3 size
+    for (int s : visible_sections()) {
+      core().sec = s;
+      int n = (int)items(s).size();
+      for (int i = 0; i < n; i++)
+        for (int m = 0; m < (items(s)[i].pad ? core().ncontrols : 1); m++) {
+          core().item = i; core().mapi = m; core().zone = ZONE_ROWS; core().follow = true;
+          d.clear(); draw_menu(d, w, h);
+          CHECK(core().view_bottom <= core().help_top + 0.01f);
+          CHECK(core().focus_valid);
+          if (!(core().focus_top >= core().view_top - 0.5f && core().focus_bottom <= core().view_bottom + 0.5f))
+            std::fprintf(stderr, "hidden: section %d item %d map %d at %gx%g\n", s, i, m, w, h);
+          CHECK(core().focus_top >= core().view_top - 0.5f && core().focus_bottom <= core().view_bottom + 0.5f);
+        }
+    }
+  }
+  // moving down with the keys to the last row of every section keeps it in view; so does a window that gets smaller
+  for (int s : visible_sections()) {
+    core().sec = s; core().item = 0; core().mapi = 0; core().zone = ZONE_ROWS; core().follow = true; core().scroll = 0;
+    d.clear(); draw_menu(d, 1280, 720);
+    for (int k = 0; k < 40; k++) { act(ACT_DOWN); d.clear(); draw_menu(d, 1280, 720); if (core().zone == ZONE_BAR) break; CHECK(core().focus_bottom <= core().view_bottom + 0.5f && core().focus_top >= core().view_top - 0.5f); }
+    core().zone = ZONE_ROWS; core().item = (int)items(s).size() - 1; core().mapi = std::max(0, core().ncontrols - 1); core().follow = true;
+    d.clear(); draw_menu(d, 1280, 720);
+    d.clear(); draw_menu(d, 640, 360);                    // the window shrinks: no key pressed, the focus must still show
+    CHECK(core().focus_top >= core().view_top - 0.5f && core().focus_bottom <= core().view_bottom + 0.5f);
+  }
+  // leaving the rows (the footer) must not throw the scroll back to the top
+  core().sec = OV_GRAPHICS; core().item = (int)items(OV_GRAPHICS).size() - 1; core().zone = ZONE_ROWS; core().follow = true;
+  d.clear(); draw_menu(d, 1280, 720);
+  float before = core().scroll;
+  act(ACT_DOWN); d.clear(); draw_menu(d, 1280, 720);
+  CHECK(core().zone == ZONE_BAR && core().scroll == before);
+}
+
+static void test_test_exit_hold() {
+  fresh();
+  menu_open(); act(ACT_TEST);
+  InputPad p; p.connected = true;
+  p.v[POS_EAST] = 1; post_pad(p); drain(100);
+  CHECK(core().test && core().test_hold_t0 == 100);
+  drain(600); CHECK(core().test);                          // half a second: still testing
+  p.v[POS_EAST] = 0; post_pad(p); drain(700);              // a short press only lit the button
+  CHECK(core().test && core().test_hold_t0 < 0 && core().open);
+  p.v[POS_EAST] = 1; post_pad(p); drain(2000);
+  drain(2999); CHECK(core().test);
+  drain(3000); CHECK(!core().test && core().open);         // held for a second: the test ends, the menu stays
+  drain(3500); CHECK(!core().test && core().open);         // still held: nothing closes the menu
+  p.v[POS_EAST] = 0; post_pad(p); drain(4000);
+  CHECK(!core().test && core().open);
+  // the hold is drawn as a bar, and the hint names the way out
+  RecordingDraw d;
+  act(ACT_TEST); p.v[POS_EAST] = 1; post_pad(p); drain(5000); drain(5400);
+  d.clear(); draw_menu(d, 1280, 720);
+  CHECK(d.has_text_containing("hold") && d.has_text_containing("Esc"));
+  CHECK(core().test);
+  // a mouse click and Esc still end it
+  p.v[POS_EAST] = 0; post_pad(p); drain(5500);
+  post_key("Escape", true, 0); drain(5600); CHECK(!core().test && core().open);
+}
+
+static void test_folder_notice() {
+  fresh();
+  menu_open();
+  int idx = -1;
+  std::vector<Item> it = items(OV_OTHER);
+  for (size_t i = 0; i < it.size(); i++) if (it[i].row && std::string(it[i].row->label) == "Saves") idx = (int)i;
+  CHECK(idx >= 0);
+  core().sec = OV_OTHER; core().item = idx; core().zone = ZONE_ROWS;
+  drain(1000);
+  act(ACT_ACCEPT);
+  Request r; CHECK(pop_request(r) && r.what == OVERLAY_REQ_OPEN_FOLDER);
+  CHECK(core().notice.find("Finder") != std::string::npos && core().notice.find("behind") != std::string::npos);
+  RecordingDraw d;
+  drain(2000); d.clear(); draw_menu(d, 1280, 720);
+  CHECK(d.has_text_containing("Opened in Finder"));
+  drain(1000 + NOTICE_MS + 10); d.clear(); draw_menu(d, 1280, 720);
+  CHECK(!d.has_text_containing("Opened in Finder"));       // it goes away by itself
+  // the rows' help says where the window is
+  for (const char *label : {"Game files", "Saves", "Logs"})
+    for (const Item &x : it)
+      if (x.row && std::string(x.row->label) == label) CHECK(std::string(x.row->see).find("behind the game window") != std::string::npos);
+}
+
 int main() {
   char tmpl[] = "/tmp/overlay_core_test_XXXXXX";
   if (!mkdtemp(tmpl)) return 2;
   g_dir = std::string(tmpl) + "/Test Racer";
   setenv("HOME", tmpl, 1);                                 // never the real home
   test_sections_and_items();
+  test_layout_and_scroll();
+  test_test_exit_hold();
+  test_folder_notice();
   test_choice_order();
   test_navigation();
   test_values_and_restart();

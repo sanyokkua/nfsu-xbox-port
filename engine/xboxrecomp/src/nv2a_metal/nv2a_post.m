@@ -716,6 +716,11 @@ static const uint8_t kDigits[10][5] = {
     { 7, 4, 7, 1, 7 }, { 7, 4, 7, 5, 7 }, { 7, 1, 1, 1, 1 }, { 7, 5, 7, 5, 7 }, { 7, 5, 7, 1, 7 },
 };
 
+/* The counter's corner (0 top left, 1 top right, 2 bottom left, 3 bottom right) and size (0 small, 1 medium, 2 large):
+ * set by the settings menu. The digit cell is 1/240, 1/160 or 1/120 of the drawable height (large is the old size). */
+volatile int nv2a_mtl_fps_corner = 0;
+volatile int nv2a_mtl_fps_size = 1;
+
 static void counter_rect(id<MTLRenderCommandEncoder> e, float x, float y, float w, float h, const float *rgba)
 {
     float r[4] = { x, y, w, h };
@@ -724,8 +729,14 @@ static void counter_rect(id<MTLRenderCommandEncoder> e, float x, float y, float 
     [e drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
 }
 
-/* One number (0..999) as digits from (x, y), cell c. */
-static void counter_number(id<MTLRenderCommandEncoder> e, unsigned v, float x, float y, float c, const float *rgba)
+static int counter_digits(unsigned v)
+{
+    return v > 99 ? 3 : v > 9 ? 2 : 1;
+}
+
+/* One number (0..999) as digits from (x, y), cell c; every lit cell grown by `grow` on each side (the dark outline). */
+static void counter_number(id<MTLRenderCommandEncoder> e, unsigned v, float x, float y, float c, float grow,
+                           const float *rgba)
 {
     char txt[8];
     int n = snprintf(txt, sizeof txt, "%u", v > 999 ? 999 : v);
@@ -734,7 +745,7 @@ static void counter_number(id<MTLRenderCommandEncoder> e, unsigned v, float x, f
         for (int row = 0; row < 5; row++)
             for (int col = 0; col < 3; col++)
                 if (g[row] & (4 >> col))
-                    counter_rect(e, x + (4 * i + col) * c, y + row * c, c, c, rgba);
+                    counter_rect(e, x + (4 * i + col) * c - grow, y + row * c - grow, c + 2 * grow, c + 2 * grow, rgba);
     }
 }
 
@@ -768,6 +779,9 @@ static void fps_measure(double now)
         return;
     s_fps.rate_out = (unsigned)lround(s_fps.window_frames / (now - s_fps.window_t0));
     s_fps.peak_out = (unsigned)lround(s_fps.window_peak_ms);
+    if (getenv("RECOMP_FPS_LOG"))       /* what the counter shows, to compare with the [perf] lines and RECOMP_FRAME_CSV */
+        fprintf(stderr, "[fps-counter] %u fps, slowest frame %u ms (%u frames, host time %.3f s)\n", s_fps.rate_out,
+                s_fps.peak_out, s_fps.window_frames, now);
     s_fps.window_frames = 0;
     s_fps.window_peak_ms = 0.0;
     s_fps.window_t0 = now;
@@ -775,24 +789,37 @@ static void fps_measure(double now)
 
 void nv2a_post_fps_counter(id<MTLCommandBuffer> cb, id<MTLTexture> dst)
 {
-    static const float panel[4] = { 0.0f, 0.0f, 0.0f, 0.6f }, white[4] = { 1.0f, 1.0f, 1.0f, 1.0f };
+    static const float edge[4] = { 0.0f, 0.0f, 0.0f, 0.85f }, white[4] = { 1.0f, 1.0f, 1.0f, 1.0f };
     static const float good[4] = { 0.2f, 1.0f, 0.3f, 1.0f }, fair[4] = { 1.0f, 0.8f, 0.2f, 1.0f },
                        poor[4] = { 1.0f, 0.25f, 0.2f, 1.0f };
+    static const float divisor[3] = { 240.0f, 160.0f, 120.0f };
     MTLRenderPassDescriptor *desc;
     id<MTLRenderCommandEncoder> enc;
-    float height, cell, margin, size[2];
-    unsigned rate;
+    float height, cell, margin, size[2], grow, x1, x2, y1, y2;
+    unsigned rate, peak;
+    int corner = nv2a_mtl_fps_corner, sz = nv2a_mtl_fps_size;
+    const float *col;
 
     fps_measure(CACurrentMediaTime());
     if (!nv2a_mtl_fps_overlay || !s_pipe.solid || !cb || !dst)
         return;
 
+    corner = corner < 0 || corner > 3 ? 0 : corner;
+    sz = sz < 0 || sz > 2 ? 1 : sz;
     height = (float)dst.height;
-    cell = fmaxf(2.0f, floorf(height / 120.0f));       /* one digit pixel */
+    cell = fmaxf(2.0f, floorf(height / divisor[sz]));  /* one digit pixel */
+    grow = fmaxf(1.0f, floorf(cell * 0.4f));           /* the dark outline: no box, the game shows through */
     margin = floorf(0.03f * height);
     size[0] = (float)dst.width;
     size[1] = height;
     rate = s_fps.rate_out;
+    peak = s_fps.peak_out;
+    /* two numbers, one under the other, 5 cells high with a 2 cell gap; right corners align the right edges */
+    x1 = (corner & 1) ? size[0] - margin - (4 * counter_digits(rate) - 1) * cell : margin;
+    x2 = (corner & 1) ? size[0] - margin - (4 * counter_digits(peak) - 1) * cell : margin;
+    y1 = (corner & 2) ? height - margin - 12 * cell : margin;
+    y2 = y1 + 7 * cell;
+    col = rate >= 58 ? good : rate >= 45 ? fair : poor;
 
     s_host.close_render();
     s_host.close_blit();
@@ -803,9 +830,10 @@ void nv2a_post_fps_counter(id<MTLCommandBuffer> cb, id<MTLTexture> dst)
     enc = [cb renderCommandEncoderWithDescriptor:desc];
     [enc setRenderPipelineState:s_pipe.solid];
     [enc setVertexBytes:size length:sizeof size atIndex:1];
-    counter_rect(enc, margin - cell, margin - cell, 15 * cell, 15 * cell, panel);
-    counter_number(enc, rate, margin, margin, cell, rate >= 58 ? good : rate >= 45 ? fair : poor);
-    counter_number(enc, s_fps.peak_out, margin, margin + 7 * cell, cell, white);
+    counter_number(enc, rate, x1, y1, cell, grow, edge);
+    counter_number(enc, peak, x2, y2, cell, grow, edge);
+    counter_number(enc, rate, x1, y1, cell, 0.0f, col);
+    counter_number(enc, peak, x2, y2, cell, 0.0f, white);
     [enc endEncoding];
 }
 
