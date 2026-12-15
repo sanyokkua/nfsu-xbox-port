@@ -6,7 +6,7 @@
  *
  * Gamma, FXAA, bloom, ambient occlusion with the scene detection and fade,
  * render scale and square pixels, mip level choice and sampler policy, the
- * 16:10 crop, the FPS counter and present pacing. Written from a behaviour
+ * present area, the FPS counter and present pacing. Written from a behaviour
  * description (formulas, constants, order of passes; docs/PORTING.md) and the
  * public FXAA 3.11 algorithm.
  *
@@ -33,9 +33,8 @@
 /* Renderer and game owned values (weak definitions live in mtl_render.m). */
 extern volatile int nv2a_vk_scale_pct, nv2a_vk_fxaa, nv2a_vk_aniso, nv2a_vk_square;
 extern volatile int nv2a_mtl_fps_overlay;
-extern volatile float recomp_hud_shown_fraction;    /* written here: share of the HUD width left on screen */
-extern volatile uint32_t recomp_movie_draw_count;   /* read here: grows while a movie plays */
 extern int xbox_video_widescreen(void);
+extern double xbox_video_aspect(void);
 extern long long xbox_vblank_period_us(void);
 extern long long xbox_vblank_next_us(void);
 extern void xbox_vblank_nudge(long long us);
@@ -449,7 +448,7 @@ void nv2a_post_init(const NvPostHost *h)
 }
 
 /* ======================================================================
- * Present: gamma, FXAA, crop
+ * Present: gamma, FXAA, present area
  * ====================================================================== */
 
 int nv2a_post_fxaa_on(void)
@@ -477,18 +476,6 @@ void nv2a_post_bind_copy(id<MTLRenderCommandEncoder> e, int force_fxaa)
     [e setFragmentBytes:s_cfg.curve length:sizeof s_cfg.curve atIndex:0];
 }
 
-/* Picture row "Fill (cut the sides)" = NFSU2_SCREEN=crop, the default on a Mac
- * when the variable is unset (NFSU1's menu always sets it). */
-static int sides_cut_wanted(void)
-{
-    static int want = -1;
-    if (want < 0) {
-        const char *e = getenv("NFSU2_SCREEN");
-        want = e ? !strcmp(e, "crop") : 1;
-    }
-    return want;
-}
-
 /* One log line per new drawable size, for the first eight sizes. */
 static void note_drawable(double win_w, double win_h)
 {
@@ -502,28 +489,15 @@ static void note_drawable(double win_w, double win_h)
     fprintf(stderr, "[metal] drawable %.0fx%.0f (%.3f)\n", win_w, win_h, win_w / win_h);
 }
 
-int nv2a_post_crop(double win_w, double win_h, double pic_w, double pic_h, uint32_t sw, uint32_t aa_sx,
-                   double *u0, double *u1)
+void nv2a_post_present_area(double win_w, double win_h, double pic_w, double pic_h, double *x, double *y,
+                            double *w, double *h)
 {
-    static uint32_t movie_count_before;
-    uint32_t movie_now = recomp_movie_draw_count;
-    int movie_playing = movie_now != movie_count_before;
-    double win_aspect = win_w / win_h, pic_aspect = pic_w / pic_h, kept;
-    /* only the layouts whose HUD is known to sit inside the kept columns */
-    int layout_ok = (sw == 640 && aa_sx <= 1) || (sw == 1280 && aa_sx == 2 && !movie_playing);
-    int narrower = win_aspect < pic_aspect - 0.01;
-
-    movie_count_before = movie_now;
+    double k = fmin(win_w / pic_w, win_h / pic_h);
     note_drawable(win_w, win_h);
-    if (!(sides_cut_wanted() && narrower && layout_ok)) {
-        recomp_hud_shown_fraction = 1.0f;
-        return 0;
-    }
-    kept = win_aspect / pic_aspect;     /* the part of the width that fits */
-    recomp_hud_shown_fraction = (float)kept;
-    *u0 = 0.5 - kept / 2.0;
-    *u1 = 0.5 + kept / 2.0;
-    return 1;
+    *w = floor(pic_w * k);
+    *h = floor(pic_h * k);
+    *x = (double)(int)((win_w - *w) / 2);
+    *y = (double)(int)((win_h - *h) / 2);
 }
 
 /* ======================================================================
@@ -819,7 +793,8 @@ void nv2a_post_fps_counter(id<MTLCommandBuffer> cb, id<MTLTexture> dst)
     x2 = (corner & 1) ? size[0] - margin - (4 * counter_digits(peak) - 1) * cell : margin;
     y1 = (corner & 2) ? height - margin - 12 * cell : margin;
     y2 = y1 + 7 * cell;
-    col = rate >= 58 ? good : rate >= 45 ? fair : poor;
+    /* coloured against the game's own 30: green at 29 or more (30 and 60 alike), yellow from 24, red below */
+    col = rate >= 29 ? good : rate >= 24 ? fair : poor;
 
     s_host.close_render();
     s_host.close_blit();
@@ -913,8 +888,10 @@ void nv2a_post_surface_dims(uint32_t w, uint32_t h, double scale, uint32_t max_d
                             uint32_t *out_w, uint32_t *out_h)
 {
     double k = scale_of_surface(w, h, scale);
-    /* square pixels widen 640 by 4/3; a 1280-wide (2x AA) surface is already twice as wide */
-    double widen = square_pixels() ? (w < 1280 ? 4.0 / 3.0 : 2.0 / 3.0) : 1.0;
+    /* square pixels widen 640 to the picture's shape (by 4/3 at 16:9); a 1280-wide (2x AA) surface is already
+     * twice as wide */
+    double wide = xbox_video_aspect() * 0.75;
+    double widen = square_pixels() ? (w < 1280 ? wide : wide / 2.0) : 1.0;
     *out_w = fit_axis(w, k * widen, max_dim);
     *out_h = fit_axis(h, k, max_dim);
 }

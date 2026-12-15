@@ -53,8 +53,8 @@ static const char *const k_scale[] = {"1x", "1.5x", "2x", "2.5x", "4x"};
 static int get_scale(void) { return nfsu1_option_get(OPT_SCALE); }
 static void set_scale(int choice) { nfsu1_option_set(OPT_SCALE, choice); }
 
-static const char *const k_screen[] = {"Fit", "Fill"};
-static const char *const k_screen_v[] = {"fit", "crop"};
+static const char *const k_screen[] = {"4:3", "16:9", "Screen"};
+static const char *const k_screen_v[] = {"4:3", "fit", "screen"};   // "fit" kept: the 16:9 of earlier versions
 
 
 static void apply_fps_counter(int choice, int) { nv2a_mtl_fps_overlay = choice; }
@@ -115,14 +115,14 @@ static const OverlayRow g_rows[] = {
    "Bigger scales need a faster Mac. Also in the game: Options > Camera.",
    k_scale, COUNT(k_scale), 4, 0, 0, 0, 0, 0, get_scale, set_scale, 0, 0, 0},
   {OV_GRAPHICS, 0, "Picture",
-   "Chooses what happens on a screen that is not as wide as the game's picture.",
-   "Fit shows the whole picture with thin bars. Fill has no bars but cuts off the sides.",
-   "Fill hides the corners of the race display. Needs a restart.",
-   k_screen, COUNT(k_screen), 0, 1, 0, "NFSU2_SCREEN", k_screen_v, 0, 0, 0, 0, 0, 0},
+   "Chooses the shape of the picture. 4:3 is the Xbox's own; 16:9 and Screen show more at the sides.",
+   "Screen takes this display's shape: no bars on a 16:10 Mac. Nothing is ever cut off.",
+   "None. Wider than 16:9 stays 16:9. Needs a restart.",
+   k_screen, COUNT(k_screen), 1, 1, 0, "NFSU2_SCREEN", k_screen_v, 0, 0, 0, 0, 0, 0},
   {OV_GRAPHICS, 0, "Show FPS",
    "Shows two numbers in a corner: the top one is the frames shown each second, the bottom one is the slowest frame of that second, in milliseconds.",
    "Small numbers with a thin dark outline, no box. At the Xbox's 30 pictures a second the slowest frame is about 33 ms; 60 pictures a second is about 17 ms.",
-   "None. The races run at the Xbox's 30, so the top number is red there. Cmd+Option+F also switches it.",
+   "None. The top number is green at the game's own 30 and above, yellow below 29, red below 24. Cmd+Option+F also switches it.",
    k_off_on, COUNT(k_off_on), 0, 0, 0, "NFSU2_FPS_COUNTER", k_01, apply_fps_counter, 0, 0, 0, 0, 0},
   {OV_GRAPHICS, 0, "FPS Corner",
    "Chooses the corner of the screen where the two numbers are drawn.",
@@ -219,13 +219,9 @@ static const OverlayControl g_controls[] = {
 };
 
 static const char *const g_about[] = {
-  "NFS Underground for Mac v" NFSU2_PORT_VERSION " (" NFSU2_PORT_COMMIT "), macOS arm64, Metal.",
-  "Built on xboxrecomp (sp00nz, MIT), parts of xemu (LGPL-2.1), nfsu1-sw (antoxa2584x; the recompilation setup), with thanks"
-  " to nfsu2-ios (myUdav4iik) for bringing the engine to Apple devices and NFSU2Deadware (LeoDeadware) for the idea of"
-  " building on your Mac.",
-  "Not affiliated with Electronic Arts or Microsoft.",
-  "In a race, opening this menu pauses the game: its own pause menu stays when you close this one (Start drives on). In "
-  "the game's menus, the countdown and the results the game keeps running.",
+  "Built on xboxrecomp (sp00nz, MIT), parts of xemu (LGPL-2.1) and nfsu1-sw (antoxa2584x). Thanks to nfsu2-ios"
+  " (myUdav4iik) and NFSU2Deadware (LeoDeadware). Full credits: the README.",
+  "Not affiliated with Electronic Arts or Microsoft. Build " NFSU2_PORT_COMMIT ", macOS arm64, Metal.",
   nullptr,
 };
 

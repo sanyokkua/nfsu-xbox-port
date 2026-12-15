@@ -119,12 +119,14 @@ void build_builtin() {
   std::string *t = c.text;
   t[0] = c.info->title;
   t[1] = "v" + c.port_version + (c.installed.empty() ? "" : " \xC2\xB7 " + c.installed);
+  // the three help columns share the About text, so none is too long to show: version, the port's own lines, licences
   t[2] = "Port version " + c.port_version + (c.installed.empty() ? "" : ", installed " + c.installed) +
-         (c.installer_version.empty() ? "" : " by installer " + c.installer_version) + ".";
-  t[3] = "No game files are part of this port.";
-  if (c.default_pause_used) t[3] += " The game keeps running while this menu is open.";
+         (c.installer_version.empty() ? "" : " by installer " + c.installer_version) + ". No game files are part of this port.";
+  if (c.default_pause_used) t[2] += " The game keeps running while this menu is open.";
+  t[3].clear();
   if (const char *const *about = overlay_game_about())
-    for (; *about; about++) t[3] += std::string(" ") + *about;
+    for (; *about; about++) t[3] += (t[3].empty() ? "" : " ") + std::string(*about);
+  if (t[3].empty()) t[3] = "A port made with the porting kit.";
   t[4] = "Uses SDL (zlib licence), Dear ImGui (MIT licence) and the Roboto font (Apache-2.0 licence).";
   t[5] = "A Finder window at " + c.game_dir + ".";
   t[6] = "A Finder window at " + c.saves_dir + ".";

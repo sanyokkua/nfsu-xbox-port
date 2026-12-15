@@ -855,6 +855,7 @@ void     xbox_deferred_start_older_than(unsigned ms);
 void     xbox_guest_pin(int interrupt);
 int      xbox_log_quiet(void);
 int      xbox_video_widescreen(void);
+double   xbox_video_aspect(void);
 
 KIRQL   __stdcall xbox_KeRaiseIrqlToDpcLevel(void);
 

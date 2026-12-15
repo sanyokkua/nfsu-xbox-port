@@ -102,14 +102,18 @@ int nfsu1_watch_pass(const Nfsu1WatchEnv *env, uint32_t table, uint32_t seen[NFS
 
 /* ---- race HUD ------------------------------------------------------------------------------------------------- */
 
-/* An object whose horizontal centre is left of 280 or right of 360 (on the 640-wide 4:3 screen) moves outward by
- * a sixth of the width, to the 16:9 edge; anything near the middle stays. */
-float nfsu1_hud_shift(float centre)
+/* An object whose horizontal centre is left of 280 or right of 360 (on the 640-wide 4:3 screen) moves outward to
+ * the edge of a picture `aspect` wide (width / height): by 320 * (aspect * 3/4 - 1), a sixth of 640 at 16:9;
+ * anything near the middle stays. */
+float nfsu1_hud_shift(float centre, float aspect)
 {
+    float by = 320.0f * (aspect * 0.75f - 1.0f);
+    if (by < 0.5f)                              /* 4:3 (3/4 * 4/3 is not exactly 1 in float) */
+        return 0.0f;
     if (centre < 280.0f)
-        return -(640.0f / 6.0f);
+        return -by;
     if (centre > 360.0f)
-        return 640.0f / 6.0f;
+        return by;
     return 0.0f;
 }
 

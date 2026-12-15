@@ -48,7 +48,7 @@ stage_def() {
     raw60)      SENV="NFSU2_FPS60=1" ;;                                                 # 4:3, the 60 fps tweak
     aspect169)  WIN=1280x720;  SENV="RECOMP_WIDESCREEN=1" ;;                           # 16:9 (Hor+ default)
     aspect1610) WIN=1280x800;  SENV="RECOMP_WIDESCREEN=1 NFSU2_SCREEN=fit" ;;           # 16:10, bars
-    fill1610)   WIN=1280x800;  SENV="RECOMP_WIDESCREEN=1 NFSU2_SCREEN=crop" ;;          # 16:10, sides cut
+    fill1610)   WIN=1280x800;  SENV="RECOMP_WIDESCREEN=1 NFSU2_SCREEN=screen" ;;        # 16:10 picture, no bars
     scale1)     ;;                                                                      # the base, named for the ladder
     scale2|scale3|scale4)                                                               # no scale= in the file: env rules
                 OPTS="reflections=1 fxaa=0 aniso=1 square=0"; SENV="RECOMP_GL_SCALE=${1#scale}" ;;

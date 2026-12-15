@@ -136,12 +136,17 @@ static void test_watchdog(void)
 
 static void test_hud(void)
 {
-    CHECK(fabsf(nfsu1_hud_shift(279.0f) + 640.0f / 6.0f) < 1e-4f);
-    CHECK(nfsu1_hud_shift(280.0f) == 0.0f);
-    CHECK(nfsu1_hud_shift(300.0f) == 0.0f);
-    CHECK(nfsu1_hud_shift(360.0f) == 0.0f);
-    CHECK(fabsf(nfsu1_hud_shift(361.0f) - 640.0f / 6.0f) < 1e-4f);
-    CHECK(nfsu1_hud_shift(0.0f) < 0.0f && nfsu1_hud_shift(640.0f) > 0.0f);
+    /* 16:9: a sixth of the 640 width, to the 16:9 edge (as before) */
+    CHECK(fabsf(nfsu1_hud_shift(279.0f, 16.0f / 9.0f) + 640.0f / 6.0f) < 1e-3f);
+    CHECK(nfsu1_hud_shift(280.0f, 16.0f / 9.0f) == 0.0f);
+    CHECK(nfsu1_hud_shift(300.0f, 16.0f / 9.0f) == 0.0f);
+    CHECK(nfsu1_hud_shift(360.0f, 16.0f / 9.0f) == 0.0f);
+    CHECK(fabsf(nfsu1_hud_shift(361.0f, 16.0f / 9.0f) - 640.0f / 6.0f) < 1e-3f);
+    /* 16:10: 320 * (1.6 * 0.75 - 1) = 64 */
+    CHECK(fabsf(nfsu1_hud_shift(100.0f, 1.6f) + 64.0f) < 1e-3f);
+    CHECK(fabsf(nfsu1_hud_shift(500.0f, 1.6f) - 64.0f) < 1e-3f);
+    /* 4:3: nothing moves */
+    CHECK(nfsu1_hud_shift(0.0f, 4.0f / 3.0f) == 0.0f && nfsu1_hud_shift(640.0f, 4.0f / 3.0f) == 0.0f);
 }
 
 static void test_step_lock(void)

@@ -490,6 +490,24 @@ void rows_area(Frame &f, const std::vector<Item> &it) {
   d.pop_clip();
 }
 
+// The width of one of the help strip's three text columns, for a strip w wide.
+static float help_col_w(Frame &f, float w) { return (w - fs(f, 52)) / 3.0f - fs(f, 18); }
+
+// The most lines any help text of this section (and the help shown now) needs at width w: the strip is made that
+// tall, so no help is ever cut off.
+static int help_lines_needed(Frame &f, const std::vector<Item> &it, float w) {
+  float colw = help_col_w(f, w), size = fs(f, 16.5f);
+  const char *home_env = std::getenv("HOME");
+  std::string home = home_env ? home_env : "";
+  size_t most = 0;
+  auto need = [&](const std::string &s) { most = std::max(most, wrap(f, size, colw, home_to_tilde(s, home)).size()); };
+  Help now = help_for(f, it);
+  need(now.what); need(now.see); need(now.risk);
+  for (const Item &i : it)
+    if (i.row && !i.pad) { need(safe(i.row->what)); need(safe(i.row->see)); need(safe(i.row->risk)); }
+  return (int)most;
+}
+
 void help_strip(Frame &f, const std::vector<Item> &it, float x, float y, float w, float h) {
   Draw &d = f.d;
   d.rect(x, y, w, h, kStrip);
@@ -502,7 +520,7 @@ void help_strip(Frame &f, const std::vector<Item> &it, float x, float y, float w
   std::string home = home_env ? home_env : "";
   for (int i = 0; i < 3; i++) {
     float cx = x + fs(f, 26) + i * (cw + fs(f, 0));
-    float colw = cw - fs(f, 18);
+    float colw = help_col_w(f, w);
     d.push_clip(cx, y, colw + fs(f, 6), h);
     text_c(f, cx, y + fs(f, 20), fs(f, 14), i == 2 ? kWarn : kInk, titles[i]);
     float ty = y + fs(f, 36);
@@ -614,7 +632,7 @@ void draw_menu(Draw &d, float W, float H) {
     }
   }
   float s = f.s;
-  Layout L = menu_layout(W, H);
+  Layout L = menu_layout(W, H, help_lines_needed(f, it, menu_layout(W, H).hw));
   f.px = L.px; f.py = L.py; f.pw = L.pw; f.ph = L.ph;
   float hh = L.header_h, fh = L.footer_h, sw = L.sections_w;
   f.rx = L.rx; f.ry = L.ry; f.rw = L.rw; f.rh = L.rh;
@@ -648,11 +666,12 @@ void draw_menu(Draw &d, float W, float H) {
 }
 
 // ---------- layout (pure) ----------
-Layout menu_layout(float W, float H) {
+Layout menu_layout(float W, float H, int help_lines) {
   float s = H / 720.0f;
+  int lines = std::max(4, std::min(16, help_lines));
   Layout L;
   L.px = W * 0.05f; L.py = H * 0.06f; L.pw = W * 0.90f; L.ph = H * 0.88f;
-  L.header_h = 56 * s; L.footer_h = 60 * s; L.sections_w = 200 * s; L.help_h = 122 * s;
+  L.header_h = 56 * s; L.footer_h = 60 * s; L.sections_w = 200 * s; L.help_h = (38 + 21 * lines) * s;
   L.rx = L.px + L.sections_w; L.ry = L.py + L.header_h; L.rw = L.pw - L.sections_w;
   L.rh = std::max(0.0f, L.ph - L.header_h - L.footer_h - L.help_h);
   L.hx = L.rx; L.hy = L.ry + L.rh; L.hw = L.rw; L.hh = L.help_h;

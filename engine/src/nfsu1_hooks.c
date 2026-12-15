@@ -471,10 +471,11 @@ void sub_0011BC20(void)
     esp += 4;
 }
 
-/* ---- Hor+ widescreen, 16:9 race HUD, menu size, garage camera ---------------------------------------------------- */
-/* Hor+ keeps the vertical field of view and widens the horizontal one on a 16:9 window; the front end instead
- * crops top and bottom. The race HUD is pushed out to the 16:9 edges by moving whole objects (one anchor per
- * object, so text moves as a unit); the pause and result menus keep the stretched 4:3 look. Everything here
+/* ---- Hor+ widescreen, wide race HUD, menu size, garage camera ---------------------------------------------------- */
+/* Hor+ keeps the vertical field of view and widens the horizontal one to the picture's shape (16:9, or the screen's
+ * own with Picture = Screen; xbox_video_aspect); the front end instead crops top and bottom. The race HUD is pushed
+ * out to the picture's edges by moving whole objects (one anchor per object, so text moves as a unit); the pause and
+ * result menus keep the stretched 4:3 look. "wide" below is the picture's width over the 4:3 width (4/3 at 16:9). Everything here
  * edits floats in matrices and quads only for the duration of a draw. */
 
 static int s_race_2d;       /* inside the race frame's 2D pass, wide HUD on */
@@ -483,11 +484,22 @@ static float s_shift;       /* the x shift of the object being drawn */
 static int s_object_draw;   /* inside an FEng object drawn in the race 2D pass */
 static uint32_t s_view;     /* the view sub_00018E60 is building a projection for */
 
+static float wide(void)
+{
+    return (float)(xbox_video_aspect() * 0.75);
+}
+
+/* 1 / wide(), worked out in double: exactly 0.75f at 16:9, as before the shape became a choice */
+static float narrow(void)
+{
+    return (float)(1.0 / (xbox_video_aspect() * 0.75));
+}
+
 static int hor_plus(void)
 {
     static int on = -1;
     if (on < 0)
-        on = xbox_video_widescreen() && !env_starts_with("RECOMP_HORPLUS", '0');
+        on = xbox_video_widescreen() && wide() > 1.0f && !env_starts_with("RECOMP_HORPLUS", '0');
     return on;
 }
 
@@ -497,8 +509,8 @@ static int wide_hud(void)
     if (on < 0) {
         on = hor_plus() && !env_starts_with("RECOMP_HUD_WIDE", '0');
         if (hor_plus())
-            fprintf(stderr, on ? "[hud] 16:9 racing HUD on (RECOMP_HUD_WIDE=0 for 4:3)\n"
-                               : "[hud] 16:9 racing HUD off\n");
+            fprintf(stderr, on ? "[hud] wide racing HUD on, picture %.3f (RECOMP_HUD_WIDE=0 for 4:3)\n"
+                               : "[hud] wide racing HUD off\n", xbox_video_aspect());
     }
     return on;
 }
@@ -537,7 +549,7 @@ void sub_00018E40(void)
     int front_end;
 
     if (from == 0x00016548 && s_race_2d)
-        setf(m + 0x40, getf(m + 0x40) * 0.75f);
+        setf(m + 0x40, getf(m + 0x40) * narrow());
     if (!s_view || from != 0x0001902A) {
         sub_00018E40_gen();
         return;
@@ -547,9 +559,9 @@ void sub_00018E40(void)
         uint32_t target = MEM32(s_view + 0x58), w = target ? MEM32(target + 0x1C) : 0, h = target ? MEM32(target + 0x20) : 0;
         if (w && w * 3 == h * 4) {     /* 4:3 targets only; the 128x128 environment maps stay as they are */
             if (front_end)
-                setf(m + 0x54, getf(m + 0x54) * (4.0f / 3.0f));
+                setf(m + 0x54, getf(m + 0x54) * wide());
             else
-                setf(m + 0x40, getf(m + 0x40) * 0.75f);
+                setf(m + 0x40, getf(m + 0x40) * narrow());
         }
     }
     if (front_end && (MEM32(s_view + 4) == 1 || MEM32(s_view + 4) == 4))
@@ -564,7 +576,7 @@ void sub_0014B510(void)
     uint32_t obj = ecx, raw = MEM32(obj + 0x68);
 
     if (s_race_2d && MEM32(FLOW_STATE) == FLOW_RACE) {
-        float x = getf(obj + 0x68), shift = nfsu1_hud_shift(x);
+        float x = getf(obj + 0x68), shift = nfsu1_hud_shift(x, (float)xbox_video_aspect());
         if (shift != 0.0f)
             setf(obj + 0x68, x + shift);
     }
@@ -604,7 +616,7 @@ void sub_000F8B80(void)
                 hi = x > hi ? x : hi;
             }
         if (node == head && count)
-            s_shift = nfsu1_hud_shift((lo + hi) / 2.0f);
+            s_shift = nfsu1_hud_shift((lo + hi) / 2.0f, (float)xbox_video_aspect());
     }
     ecx = obj;
     sub_000F8B80_gen();
@@ -626,7 +638,7 @@ void sub_000192C0(void)
     for (int i = 0; i < 4; i++) {
         float x = getf(quad + 0x10 + 16 * i);
         raw[i] = MEM32(quad + 0x10 + 16 * i);
-        setf(quad + 0x10 + 16 * i, s_menu_draw ? 320.0f + (x - 320.0f) * 4.0f / 3.0f : x + s_shift);
+        setf(quad + 0x10 + 16 * i, s_menu_draw ? 320.0f + (x - 320.0f) * wide() : x + s_shift);
     }
     sub_000192C0_gen();
     for (int i = 0; i < 4; i++)

@@ -137,6 +137,21 @@ int xbox_video_widescreen(void)
     return on;
 }
 
+/* The shape of the widescreen picture (width / height): RECOMP_ASPECT, limited to 4:3 .. 16:9, default 16:9 (the
+ * Mac host sets it from the Picture row). 4:3 when widescreen is off. Read once. */
+double xbox_video_aspect(void)
+{
+    static double a;
+    if (a == 0.0) {
+        const char *v = getenv("RECOMP_ASPECT");
+        double want = v ? strtod(v, NULL) : 0.0;
+        a = !xbox_video_widescreen() ? 4.0 / 3.0
+          : !(want > 0.0) ? 16.0 / 9.0
+          : want < 4.0 / 3.0 ? 4.0 / 3.0 : want > 16.0 / 9.0 ? 16.0 / 9.0 : want;
+    }
+    return a;
+}
+
 NTSTATUS __stdcall xbox_ExQueryNonVolatileSetting(
     ULONG ValueIndex, PULONG Type, PVOID Value, ULONG ValueLength, PULONG ResultLength)
 {

@@ -175,7 +175,8 @@ struct Layout {
   float hx, hy, hw, hh;                       // the help panel (directly under the rows)
   float fx, fy, fw, fh;                       // the footer
 };
-Layout menu_layout(float W, float H);
+// help_lines: lines of text the help strip must hold (4 to 16; the strip grows, the rows area shrinks).
+Layout menu_layout(float W, float H, int help_lines = 4);
 // The scroll (rows-area pixels) that shows the line [top, bottom] with `pad` around it, changing `scroll` as little as
 // possible; `total` is the height of all rows. Never below 0 nor past the end. A line taller than the view shows its top.
 float scroll_to_show(float scroll, float top, float bottom, float pad, float view, float total);

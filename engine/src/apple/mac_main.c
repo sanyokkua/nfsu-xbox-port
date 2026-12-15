@@ -142,6 +142,24 @@ void *nv2a_mtl_host_layer(void)
     return s_layer;
 }
 
+/* The Picture row (NFSU2_SCREEN) -> the picture's shape for the game: RECOMP_ASPECT, and 4:3 turns widescreen off.
+ * Set before the game starts, which reads both once. A RECOMP_* value set by hand wins. */
+static void set_picture_shape(void)
+{
+    SDL_DisplayMode mode = { 0 };
+    char text[32];
+    double aspect;
+    if (SDL_GetDesktopDisplayMode(0, &mode) != 0)
+        mode.w = mode.h = 0;
+    aspect = hc_picture_aspect(getenv("NFSU2_SCREEN"), mode.w, mode.h);
+    snprintf(text, sizeof text, "%.6f", aspect);
+    setenv("RECOMP_ASPECT", text, 0);
+    if (aspect < 4.0 / 3.0 + 1e-6)
+        setenv("RECOMP_WIDESCREEN", "0", 0);
+    fprintf(stderr, "[apple] picture %s: %.3f (display %dx%d)\n", getenv("NFSU2_SCREEN") ? getenv("NFSU2_SCREEN") : "16:9",
+            aspect, mode.w, mode.h);
+}
+
 static void make_window(void)
 {
     SDL_MetalView view;
@@ -288,6 +306,7 @@ int main(int argc, char **argv)
         return 1;
     }
     overlay_settings_load();
+    set_picture_shape();
     nfsu1_pad_setup();
 
     if (__builtin_available(macOS 14, *))

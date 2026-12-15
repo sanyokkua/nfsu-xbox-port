@@ -23,6 +23,10 @@ int hc_window_size(const char *value, int *w, int *h);
 // 1..1000) below that rate wins.
 double hc_target_ms(const char *fps_cap, const char *fps_limit);
 
+// The picture's shape (width / height) for the Picture row (NFSU2_SCREEN): "4:3" the Xbox's own, "screen" the
+// display's (disp_w x disp_h), limited to 4:3 .. 16:9; anything else (unset, "fit", the old "crop") 16:9.
+double hc_picture_aspect(const char *screen, int disp_w, int disp_h);
+
 // ---- frame times ----
 
 typedef struct {

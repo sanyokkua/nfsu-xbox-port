@@ -136,8 +136,10 @@ int main() {
   CHECK(std::string(getenv("NFSU2_VOLUME")) == "30" && g_volume_set >= 1);
   row_choose(find("Resolution Scale"), 2);
   CHECK(g_opt[1] == 2);                                    // OPT_SCALE
-  row_choose(find("Picture"), 1);
-  CHECK(std::string(getenv("NFSU2_SCREEN")) == "crop");
+  row_choose(find("Picture"), 2);
+  CHECK(std::string(getenv("NFSU2_SCREEN")) == "screen");
+  row_choose(find("Picture"), 0);
+  CHECK(std::string(getenv("NFSU2_SCREEN")) == "4:3");
   const OverlayRow *kb = find("Keyboard as Controller");
   CHECK(std::string(kb->values[kb->def]) == "1");          // the default stays "Without a controller"
   row_choose(kb, 2);
@@ -150,7 +152,7 @@ int main() {
   // The defaults, one by one (docs/settings-audit.md): the Xbox's own value where the game had the setting, otherwise the
   // port's choice. The game-owned rows must also name the game's own defaults (nfsu1_options_test).
   static const char *const defaults[][2] = {
-    {"Display mode", "Full Screen"}, {"Resolution Scale", "4x"}, {"Picture", "Fit"}, {"Show FPS", "Off"}, {"FPS Corner", "Top left"}, {"FPS Size", "Medium"},
+    {"Display mode", "Full Screen"}, {"Resolution Scale", "4x"}, {"Picture", "16:9"}, {"Show FPS", "Off"}, {"FPS Corner", "Top left"}, {"FPS Size", "Medium"},
     {"Anti-Aliasing", "On"}, {"Anisotropic Filtering", "16x"}, {"Square Pixels", "On"}, {"Car Reflections", "On"},
     {"Gamma", "Original"}, {"Effects", "Off"}, {"Master Volume", "100%"}, {"60 fps", "Off"},
     {"Keyboard as Controller", "Without a controller"}};
@@ -170,6 +172,25 @@ int main() {
       d.clear();
       draw_menu(d, 1280, 720);
       CHECK(d.shapes > 10 && d.clips == 0 && d.has_text("What it does"));
+    }
+  }
+  // every help text shows to its last word (the strip grows to fit; it used to drop lines past the fourth)
+  for (float w : {960.0f, 1280.0f, 3456.0f}) {
+    float h = w == 960.0f ? 720.0f : w == 3456.0f ? 2234.0f : 720.0f;
+    for (int s : visible_sections()) {
+      core().sec = s;
+      for (int i = 0; i < (int)items(s).size(); i++) {
+        const OverlayRow *r = items(s)[i].row;
+        if (!r || items(s)[i].pad) continue;
+        core().item = i; core().zone = ZONE_ROWS;
+        d.clear(); draw_menu(d, w, h);
+        for (const char *t : {r->what, r->see, r->risk}) {
+          std::string text = t ? t : "", last = text.substr(text.find_last_of(' ') + 1);
+          if (!d.has_text_containing(last.c_str()))
+            std::fprintf(stderr, "help cut: %s at %gx%g: \"%s\"\n", r->label, w, h, last.c_str());
+          CHECK(d.has_text_containing(last.c_str()));
+        }
+      }
     }
   }
   // the focused row (and every line of the 18-line key table) is inside the rows area, which ends above the help panel,

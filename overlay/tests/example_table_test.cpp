@@ -4,6 +4,7 @@
 // The sample table follows the rules of docs/settings-overlay.md: every row has its three help parts, keyed rows
 // have values, every default key is used once, and the whole menu draws with it.
 #include <cstdlib>
+#include <cstdio>
 #include <cstring>
 #include <set>
 #include <string>
@@ -76,6 +77,25 @@ int main() {
       d.clear();
       draw_menu(d, 1280, 720);
       CHECK(d.shapes > 10 && d.clips == 0 && d.has_text("What it does"));
+    }
+  }
+  // every help text shows to its last word (the strip grows to fit; it used to drop lines past the fourth)
+  for (float w : {960.0f, 1280.0f, 3456.0f}) {
+    float h = w == 960.0f ? 720.0f : w == 3456.0f ? 2234.0f : 720.0f;
+    for (int s : visible_sections()) {
+      core().sec = s;
+      for (int i = 0; i < (int)items(s).size(); i++) {
+        const OverlayRow *r = items(s)[i].row;
+        if (!r || items(s)[i].pad) continue;
+        core().item = i; core().zone = ZONE_ROWS;
+        d.clear(); draw_menu(d, w, h);
+        for (const char *t : {r->what, r->see, r->risk}) {
+          std::string text = t ? t : "", last = text.substr(text.find_last_of(' ') + 1);
+          if (!d.has_text_containing(last.c_str()))
+            std::fprintf(stderr, "help cut: %s at %gx%g: \"%s\"\n", r->label, w, h, last.c_str());
+          CHECK(d.has_text_containing(last.c_str()));
+        }
+      }
     }
   }
   act(ACT_TEST);                                           // and the live test

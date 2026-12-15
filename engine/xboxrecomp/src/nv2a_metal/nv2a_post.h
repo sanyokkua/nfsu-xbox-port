@@ -49,14 +49,14 @@ int nv2a_post_scene_active(void);                                               
 void nv2a_post_scene_draw(const NvPostSurf *s, const NvPostDepth *d, const uint32_t *regs);   /* every draw, before its pass */
 void nv2a_post_flip(const NvPostSurf *presented);                                             /* every flip, after present */
 
-/* ---- present: gamma, FXAA, crop, counter ---- */
+/* ---- present: gamma, FXAA, area, counter ---- */
 int nv2a_post_fxaa_on(void);
 /* After the plain copy pipeline is set on e: swap in the gamma / FXAA one when due. */
 void nv2a_post_bind_copy(id<MTLRenderCommandEncoder> e, int force_fxaa);
-/* 16:10 crop of a pic_w x pic_h picture in a win_w x win_h drawable: returns 1 and
- * the kept uv columns u0..u1 when the sides are cut, 0 when the whole width shows. */
-int nv2a_post_crop(double win_w, double win_h, double pic_w, double pic_h, uint32_t sw, uint32_t aa_sx,
-                   double *u0, double *u1);
+/* Where a pic_w x pic_h picture goes in a win_w x win_h drawable: the whole picture, as large as fits, centred
+ * (bars where the shapes differ; nothing is ever cut). */
+void nv2a_post_present_area(double win_w, double win_h, double pic_w, double pic_h, double *x, double *y,
+                            double *w, double *h);
 void nv2a_post_fps_counter(id<MTLCommandBuffer> cb, id<MTLTexture> dst);
 
 /* ---- render scale and square pixels ---- */

@@ -7,6 +7,7 @@
 #include <errno.h>
 #include <math.h>
 #include <stdlib.h>
+#include <string.h>
 
 int hc_flag(const char *value, int dflt)
 {
@@ -53,6 +54,18 @@ double hc_target_ms(const char *fps_cap, const char *fps_limit)
     if (limit && limit < fps)
         fps = (double)limit;
     return 1000.0 / fps;
+}
+
+double hc_picture_aspect(const char *screen, int disp_w, int disp_h)
+{
+    const double narrowest = 4.0 / 3.0, widest = 16.0 / 9.0;
+    double a;
+    if (screen && !strcmp(screen, "4:3"))
+        return narrowest;
+    if (!screen || strcmp(screen, "screen") || disp_w < 1 || disp_h < 1)
+        return widest;
+    a = (double)disp_w / disp_h;
+    return a < narrowest ? narrowest : a > widest ? widest : a;
 }
 
 uint32_t hc_percentile(const uint32_t *sorted, unsigned n, double q)

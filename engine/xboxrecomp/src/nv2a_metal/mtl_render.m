@@ -62,8 +62,6 @@ __attribute__((weak)) volatile int nv2a_vk_aniso = 16;
 __attribute__((weak)) volatile int nv2a_vk_square = 1;
 /* For title hooks: the visible fraction of the picture width (crop), and a counter of movie
  * draws the hooks bump. Nothing in NFSU1 reads the first or writes the second. */
-__attribute__((weak)) volatile float recomp_hud_shown_fraction = 1.0f;
-__attribute__((weak)) volatile uint32_t recomp_movie_draw_count = 0;
 volatile int nv2a_mtl_fps_overlay;
 void (*nv2a_mtl_overlay_hook)(void *command_buffer, void *texture);
 
@@ -81,7 +79,7 @@ static struct {
     int overlay_shot, invariant, want_bc, log_tex_changes, cube_maps, stencil_op_zero;
     int depth_clamp_pixel, clip_cull, poly_offset, slope_by_scale, atest_round;
     int draw_stats, fps_log, fps_cap, surf_log, early_cubes, mip_chains, keep_title_filter;
-    int probe, fill, instancing;                 /* instancing: 0 off, 1 on, 2 every other frame */
+    int probe, instancing;                 /* instancing: 0 off, 1 on, 2 every other frame */
     double compile_wait_ms;
     long pass_trace_from;
     size_t tex_budget;
@@ -146,7 +144,6 @@ static void load_options(void)
     Opt.mip_chains = env_flag("RECOMP_VK_MIPS", 1);
     Opt.keep_title_filter = env_flag("NFSU2_TITLE_NOMIP", 1);
     Opt.probe = env_flag("RECOMP_MTL_PROBE", 0);
-    Opt.fill = (e = getenv("NFSU2_SCREEN")) && !strcmp(e, "fill");
     Opt.instancing = (int)env_num("RECOMP_VK_INSTANCE", 1);
     /* RECOMP_MTL_COMPILE_WAIT=<ms>: the per-frame budget for draws waiting on their shaders
      * (default 200, reset at the flip); 0 = skip a draw while its shader compiles */
@@ -2856,19 +2853,12 @@ static void present(void)
     close_blit();
     if (R.drawn && R.shown_target >= 0) {
         RenderTarget *t = &g_targets[R.shown_target];
-        double pic_w = (double)t->title_w / t->aa_x, pic_h = (double)t->title_h / t->aa_y, u0, u1;
+        double pic_w = (double)t->title_w / t->aa_x, pic_h = (double)t->title_h / t->aa_y;
+        MTLViewport area = { 0, 0, 0, 0, 0, 1 };
         if (xbox_video_widescreen() && pic_w < 1.5 * pic_h)
-            pic_w = pic_h * 16.0 / 9.0;
-        if (nv2a_post_crop(win_w, win_h, pic_w, pic_h, t->title_w, t->aa_x, &u0, &u1)) {
-            float uv[4] = { (float)u0, 0.0f, (float)u1, 1.0f };
-            textured_quad(t->tex, drawable.texture, 0, uv, (MTLViewport){ 0, 0, win_w, win_h, 0, 1 }, 1, QUAD_PRESENT);
-        } else {
-            double k = fmin(win_w / pic_w, win_h / pic_h);
-            double out_w = Opt.fill ? win_w : floor(pic_w * k), out_h = Opt.fill ? win_h : floor(pic_h * k);
-            MTLViewport area = { (double)(int)((win_w - out_w) / 2), (double)(int)((win_h - out_h) / 2), out_w, out_h,
-                                 0, 1 };
-            textured_quad(t->tex, drawable.texture, 0, kWholeUV, area, 1, QUAD_PRESENT);
-        }
+            pic_w = pic_h * xbox_video_aspect();     /* the whole picture, at its shape: never cut */
+        nv2a_post_present_area(win_w, win_h, pic_w, pic_h, &area.originX, &area.originY, &area.width, &area.height);
+        textured_quad(t->tex, drawable.texture, 0, kWholeUV, area, 1, QUAD_PRESENT);
     } else {
         textured_quad(nil, drawable.texture, 0, NULL, (MTLViewport){ 0 }, 1, QUAD_PLAIN);
     }

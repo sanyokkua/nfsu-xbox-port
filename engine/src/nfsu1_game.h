@@ -48,7 +48,7 @@ void     nfsu1_steplock_probe(int kind, uint32_t ret, uint32_t ret2);  /* NFSU1_
 
 /* ---- decisions without runtime or guest (nfsu1_logic.c) ---- */
 int   nfsu1_scan_saves(const char *title_dir, char *stem, size_t cap);
-float nfsu1_hud_shift(float centre);
+float nfsu1_hud_shift(float centre, float aspect);
 
 /* Step lock (NFSU1_STEP_LOCK=30): every game step is the Xbox's frame time, and pictures are paced so that game time
  * keeps up with the display's vblanks. Counts are host vblanks. */

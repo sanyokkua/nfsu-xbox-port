@@ -98,6 +98,25 @@ static void frame_stats(void)
     CHECK(s.fps == 0);
 }
 
+static void picture_shape(void)
+{
+    const double w169 = 16.0 / 9.0, w43 = 4.0 / 3.0;
+    /* 4:3 is the Xbox's own shape; 16:9 (and the old "fit", and unset) the default */
+    CHECK(near(hc_picture_aspect("4:3", 1728, 1117), w43));
+    CHECK(near(hc_picture_aspect("fit", 1728, 1117), w169));
+    CHECK(near(hc_picture_aspect(NULL, 1728, 1117), w169));
+    CHECK(near(hc_picture_aspect("crop", 1728, 1117), w169));   /* the removed Fill: whole picture again */
+    CHECK(near(hc_picture_aspect("junk", 1728, 1117), w169));
+    /* Screen: the display's own shape (a 16:10 MacBook with its notch rows) */
+    CHECK(near(hc_picture_aspect("screen", 1728, 1117), 1728.0 / 1117.0));
+    CHECK(near(hc_picture_aspect("screen", 1920, 1200), 1.6));
+    CHECK(near(hc_picture_aspect("screen", 1920, 1080), w169));
+    /* limited to 4:3 .. 16:9: a wider screen gets 16:9 with bars, a narrower 4:3 */
+    CHECK(near(hc_picture_aspect("screen", 3440, 1440), w169));
+    CHECK(near(hc_picture_aspect("screen", 1024, 1280), w43));
+    CHECK(near(hc_picture_aspect("screen", 0, 0), w169));      /* display unknown */
+}
+
 static void top(void)
 {
     uint64_t v[] = { 5, 90, 0, 90, 30, 7, 100, 1 };
@@ -118,6 +137,7 @@ int main(void)
     percentiles();
     frame_stats();
     top();
+    picture_shape();
     if (fails)
         return 1;
     printf("host_calc: OK\n");
