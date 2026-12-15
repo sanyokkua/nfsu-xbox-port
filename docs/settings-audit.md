@@ -1,0 +1,141 @@
+# Settings audit (NFS Underground, Xbox, Mac port)
+
+One line per row of the settings menu (`engine/src/overlay/nfsu1_options.cpp`, plus the rows the kit's core adds). The
+rule it is checked against: a setting may only make the game better, never worse; what cannot be proven is off by
+default and marked experimental or hidden; the original stays; choices rise from left to right, the original, off or
+lowest first. Status words: `proven`, `partly` (what is missing is named), `not proven`. Audited 2026-12-15, port 0.1.4
+plus the fixes listed in section 5, Apple M1 Pro (3456 x 2234 panel), macOS 27.
+
+## 1. Method
+
+- **Throwaway HOME** for every run (`NFSU1_PLAYER_DIR`, `NFSU2_GAME_DIR` on a copy of the disc), one game at a time.
+- **A static race frame.** A scripted Quick Race (Olympic Square, Golf GTI, 4 racers) with the pad script cut after the
+  menus. The race starts about 48 s after launch. `NFSU1_OVERLAY_SCRIPT` opens the settings menu at 60 s while the car
+  is driving: log `[pause] menu opened while driving ... Start sent`, then `the game is paused`. The game keeps its
+  own pause menu on the screen and re-draws the same frame, so a row can be changed and the frame compared.
+- **One row per probe:** `open`, `down` n times, `left` / `right`, `close`, 2.6 s later `shot` (`NFSU1_OVERLAY_SHOT`:
+  the presented frame, menu closed, 3456 x 2234, effects included). Every change writes `[overlay] <row> = <value>`.
+  Then the row is put back and shot again: the **control**. Six controls against the first 4x shot differ by 0.00 to
+  0.09 (mean absolute difference per channel, 0-255), at most 0.1 % of pixels by more than 12. Two shots of the paused
+  frame 6 s apart: 0.00. So every difference below is the row's own.
+- **Numbers:** `diff` = mean absolute difference per channel against the control; `>12` = share of pixels with a
+  channel changed by more than 12; `bright` = change of mean brightness (0-255); `edge` = mean gradient magnitude
+  (sharpness; the control is 4.775).
+- **Cost:** a second run holds each state 21 s in the same paused frame; the `[gpu]` line (GPU execution per frame,
+  last full 10 s window) and the `[perf]` frame times are read. Noise: the same state measured 7.59 ms at the start
+  and 8.66 ms at the end, so read it as plus or minus 1 ms.
+- **Keys and pads:** no physical pad was at hand. The pad test used the kit's injected pad (`NFSU1_OVERLAY_PAD`); the
+  keyboard test posted key events to the game's process (`CGEventPostToPid`).
+- Evidence is stats and log lines; no images are kept in the repo.
+
+## 2. The rows
+
+Default `=` original means the default is what the Xbox game did. `Order` is "left to right rising": yes for all
+(`row_order_problem` in `nfsu1_table_test`, and read by hand: original, off or lowest on the left).
+
+### Graphics
+
+| Row (key) | Choices, default, order | Code | Proof | Default vs original; cost and risk | Status |
+|---|---|---|---|---|---|
+| Display mode (`NFSU2_FULLSCREEN`) | Window, **Full Screen**; rising | `nfsu1_options.cpp: apply_display` -> `overlay_request` -> `mac_main.c: overlay_host_fullscreen / apple_set_fullscreen` (`apple_window.m`); at start `main()` reads the variable | Full Screen: drawable 3456x2234. Started windowed (`NFSU2_FULLSCREEN=0`): 2560x1440. Live: `[apple] full screen off`, back: `full screen on`. **Bug found:** Window after Full Screen gave 3456x2104, not the 2560x1440 of a started window (fixed, section 5; after the fix `drawable 2560x1440`) | = original (the Xbox filled the TV). F11 not tried (a synthetic F11 does not reach the game) | proven (after the fix) |
+| Resolution Scale (`nfsu1x_options.txt` `scale=`, game-owned) | 1x, 1.5x, 2x, 2.5x, **4x**; rising | `nfsu1_options_game.c: nfsu1_option_set -> change -> apply_scale` -> `nv2a_vk_scale_pct`; `nv2a_post.m: nv2a_post_scale_flip` | `[MTL] rendering at 1x / 1.5x / 2x / 2.5x / 4x` per step; edge 3.104 (1x), 3.890 (2x), 4.775 (4x); diff 4.35 / 12.6 % at 1x, 2.18 / 4.9 % at 2x | not the original (1x): better, sharper. GPU per frame 4.65 ms (1x), 5.30 (2x), 7.59 (4x) of the 33.3 ms step, 30.0 fps in all | proven. "Movies stay as they were" not checked |
+| Picture (`NFSU2_SCREEN`) | **Fit**, Fill; rising | `nv2a_post.m: sides_cut_wanted / nv2a_post_crop` (read once, so "restart") | 16:10 panel, race: Fit has bars top and bottom (mean 0.0 in the top 5 % rows); Fill has none (mean 44.3) and cuts the sides of the 16:9 picture: the race display loses its edges ("Current:" -> "rrent:", the standings names, the speedometer's MPH) | = original (the whole picture). Fill hides the corners of the race display, as the help says | proven |
+| Show FPS (`NFSU2_FPS_COUNTER`) | **Off**, On; rising | `apply_fps_counter` -> `nv2a_mtl_fps_overlay`; `nv2a_post.m: nv2a_post_fps_counter` | On: top-left crop diff 13.57 / 17.7 %, the rest of the frame 0.09 (the control). Two numbers: the fps (30) in red, the slowest frame in white. The help said "green and white": at the Xbox's own 30 fps the first number is red (below 45) | = original. Colour: red looks like a warning at the normal 30 fps (cosmetic, help text corrected) | proven |
+| Anti-Aliasing (game-owned `fxaa=`) | Off, **On**; rising | `change -> apply_sampling` -> `nv2a_vk_fxaa`; `nv2a_post.m: nv2a_post_fxaa_on / nv2a_post_bind_copy` | Off: diff 0.29 / 0.7 %, edge 4.948 against 4.775 (more jagged); On restored 0.00 | not the original: better. GPU 7.60 against 7.59 ms | proven |
+| Anisotropic Filtering (`aniso=`) | Off, 2x, 4x, 8x, **16x**; rising | `apply_sampling` -> `nv2a_vk_aniso`; `mtl_render.m` sampler (`aniso_log2`) | log per step; Off: whole frame edge 4.478, diff 0.51 / 0.9 %; road crop (x 20-80 %, y 56-76 %) 4.495 against 5.005, diff 0.78; 4x: edge 4.752 (diff 0.05); only 4x and Off were shot, 2x and 8x by log line | not the original: better, slanted road sharper. GPU 7.60 | proven (2x and 8x by log only) |
+| Square Pixels (`square=`) | Off, **On**; rising | `apply_sampling` -> `nv2a_vk_square`; `nv2a_post.m: nv2a_post_surface_dims` | Off: diff 0.89 / 1.4 %, edge 4.617; the crop shows the same scene, softer across. The help said "More of the scene at the sides": **wrong**, the view is the same; only the width of the render surface changes (2560 -> 3413 at 4x). Help corrected | not the original: slightly sharper. GPU 7.67 against 7.59 | proven (help fixed) |
+| Car Reflections (`reflections=`) | Off, **On**; rising | `apply_reflections` -> `nv2a_vk_cube_maps`; `nfsu1_hooks.c: sub_00016050` switches the six environment-map views off | Off: car area (x 36-64 %, y 59-78 %) diff 5.72 / 21 %, the rest of the frame 0.02; whole frame bright -0.62 | = original (the game draws them). Off is the cheaper choice; no GPU gain measured in the paused scene (7.63) | proven (race only; garage and menus not shot) |
+| Gamma (`NFSU2_GAMMA`) | **Original**, Modern, Warm; Original first | `apply_gamma` -> `nv2a_mtl_post_reload`; `nv2a_post.m: load_settings` (curves) | Modern: bright +8.05, diff 8.07; Warm: bright -9.63, diff 9.63 / 58 %, R-B +0.29 -> +7.15; `[post] gamma modern` / `warm`. The help said Warm is "a little yellower": it is yellower **and 17 % darker** (the curve is 2.5/2.2). Help corrected | = original | proven (help fixed). "Movies change too" not checked |
+| Effects (`NFSU2_EFFECTS`) | Off, **Bloom**, Bloom + AO; rising | `apply_fx` sets `NFSU2_AO`, `NFSU2_BLOOM`; `nv2a_post.m: load_settings` | `[post] ... bloom 0.00` (Off), `ambient occlusion on` (AO); Off: bright -1.81, diff 1.84 / 7.3 %; AO: bright -1.29 against Bloom, diff 1.34 / 2.7 % | **not the original**: the default adds the bloom glow (Off is the original look). GPU: Off 8.67, Bloom 8.66, AO 13.42 (about +5 ms for AO) | proven. The default is the owner's choice, see section 6 |
+
+### Sound
+
+| Row | Choices, default, order | Code | Proof | Default vs original; cost and risk | Status |
+|---|---|---|---|---|---|
+| Master Volume (`NFSU2_VOLUME`) | 0% ... 100% in tens, **100%** (was 50%); rising | `apply_volume` -> `xa2_set_master_volume`; `apu_xaudio2.c: apu_output_safety` (gain, then a soft limiter at 16384) | `RECOMP_AUDIO_DUMP`, 80 s: 0% = RMS 0 for 12 s (seconds 39-51); the same boot audio at 50% and at 100%: RMS 664 / 1314, 814 / 1581, 613 / 1224, 1117 / 2068, 1494 / 2923, ratio 1.85-2.00 (the limiter flattens the loudest peaks, up to 12000 of 32767) | The default was 50 %, half the game's own level; now 100 % = the game's own level. A saved value stays | proven |
+
+### Controls
+
+| Row | Choices, default, order | Code | Proof | Default vs original; cost and risk | Status |
+|---|---|---|---|---|---|
+| Keyboard as Controller (`NFSU2_KEYBOARD`) | Off, **Without a controller**, Always; rising | `apply_keyboard` -> `overlay_set_keys_mode` (`overlay/input`) | no pad, intro movie: Return posted to the game's process 3 times at 26 s; at 40 s the run with "Without a controller" shows the title screen (the movie was skipped), the run with Off still shows the movie (diff 42 / 85 %); settings.ini `NFSU2_KEYBOARD` round trip and the three mode values in `nfsu1_table_test`; key-to-control map in `input_map_test` | = original (the Xbox has no keyboard; the default only adds). "Always" next to a pad (player 2 on the keyboard) | partly: "Always" was not run with a real pad. README said "after a restart": it is live (corrected) |
+| Controls list, pad diagram, "Test controller and keys" (core) | - | kit core `overlay_core.cpp: do_test`, `input_map` | injected pad `south=1`: the diagram lights A, the table row A turns green, "The game receives: A > E-brake; select in menus", sticks 0.00 | - | partly: no physical pad; the wording of the table (the manual's "Complete Controls") is not checked against the game's own controller screen |
+| Keyboard keys: Reset to default (core) | action | `do_keys`, `input_map_reset_keys` | `input_map_test` (key swap and reset); the settings.ini after a run holds the default `key.*` lines | - | proven (unit test) |
+
+### Tweaks
+
+| Row | Choices, default, order | Code | Proof | Default vs original; cost and risk | Status |
+|---|---|---|---|---|---|
+| 60 fps (`NFSU2_FPS60`) | **Off**, On; rising; tag "changes game", "restart" | `nfsu1_steplock.c: init` (mode 30 or 61), `nfsu1_steplock_dt`, flip pacing | section 3 | Off = original. On changes the physics step: cars differ 1-3 %, so lap times can change | proven as a tweak (Off by default, only row in Tweaks, labelled "changes game", help starts "Experimental"); the physics difference measured |
+
+### Other (the kit core's rows)
+
+| Row | Code | Proof | Status |
+|---|---|---|---|
+| Game files, Saves, Logs: Open | `do_open_game/saves/logs` -> `overlay_request(OPEN_FOLDER)` -> the host's `open` on the main thread | the "Where" line shows the real folder (the throwaway game folder in the run); the Finder window itself was not opened in this audit | partly |
+| About | `build_builtin` | shot: title, "v0.1.4", the credits line | proven |
+| All settings: Reset to default | `do_reset` | after Gamma Warm, Effects Off, Aniso 2x: Reset gave one `[overlay]` line per row (Display mode = Full Screen, Resolution Scale = 4x, Picture = Fit, Show FPS = Off, AA On, Aniso 16x, Square On, Reflections On, Gamma Original, Effects Bloom, Master Volume, 60 fps Off, Keyboard Without a controller), the frame equals the control (diff 0.07), settings.ini and `nfsu1x_options.txt` hold the defaults | proven |
+
+## 3. The 60 fps tweak
+
+Check: Off by default, labelled as changing the game, experimental, and the step sizes are the Xbox's at 30 and a
+constant 61 at 60 (PORTING, "Game clock: Xbox step lock").
+
+- **Default and label:** the table row is `def` Off, `tweak` 1, `restart` 1, the only row in Tweaks; `nfsu1_table_test`
+  pins this. The Tweaks page shows the row with the tag "changes game"; the help starts "Experimental" and says cars
+  handle 1 to 3 percent differently. settings.ini after a run holds `NFSU2_FPS60=0`.
+- **Step log** (`NFSU1_STEP_LOG`, same seed `NFSU1_SEED`, same step-indexed pad script, doubled for the 60 run):
+
+| Run | Log line | Green steps | `ticks` per step (1/3600 s) | `[perf]` race frames |
+|---|---|---|---|---|
+| default | `Xbox step lock: ... race 1001/30000 s, 30 fps` | 1529 | 121: 465, 122: 598, 123: 466 (the Xbox's 30-lock) | 30.0 fps, p50 33.33 ms, p99 34.2 |
+| 60 fps tweak | `60 fps tweak: every step 61 ticks ... (changes the game)` | 3214 | 61: 3214 (the 61-lock) | 60.0 fps, p50 16.67 ms, p99 17.4 |
+
+- **Physics cost**, same drive, compared at the same simulated time (cumulated ticks), player car: speed within 0.03-0.7 %
+  for seconds 1-5, position difference 0.03-0.2 m of 49 m; at 10 s 1.39 m of 107 m (1.3 % of the path); for seconds 6-12 the
+  path differs by 0.1-1.6 %. At the wall hit at about 6-8 s the speeds differ by 4-10 % for a moment, and the 30 run
+  stopped at 13 s while the 60 run was still at 1 m/s: any contact decides differently. This agrees with the 1-3 % of
+  the study. One scripted drive, no Career or replay.
+- Verdict: **proven as an experimental tweak.** The kit's "better, not worse" is not claimed for it: it changes the game.
+
+## 4. Order and help text
+
+- Order: all 13 rows rise from the original/off/lowest on the left; Gamma and Picture keep the original first;
+  Master Volume rises 0% to 100%.
+- Help text re-read against the proof: corrected for Square Pixels (wrong claim), Gamma (Warm darker), Show FPS (colour).
+  Others left: "Movies stay as they were" (Resolution Scale), "Movies and menus change too" (Gamma) were not checked.
+- Not in this port, on purpose: a Frame Rate row (the step lock; the 60 fps tweak is the only choice), 120 fps, Draw
+  Distance, Vibration, Motion Blur (they hook NFSU2's code; see the header of `nfsu1_options.cpp`).
+
+## 5. Bugs found and fixed on `wip/audit`
+
+1. **Display mode: Window after Full Screen left a window of 3456 x 2104** (nearly the whole screen) instead of the
+   2560 x 1440 of a started window. SDL does not know the full-panel window got the whole panel, so `SDL_SetWindowSize`
+   changed nothing. `apple_window_resize` now sets the content size and centres the window (`apple_window.m`, called
+   from `apple_set_fullscreen`). After the fix: `drawable 2560x1440`.
+2. **Square Pixels help was wrong** ("more of the scene at the sides"): rewritten from the measurement.
+3. **Gamma help:** Warm is yellower and darker. **Show FPS help:** the number is red at 30 fps.
+4. **Master Volume default was 50 %** (half the game's own level). It is 100 % now. Players who already have a
+   `settings.ini` keep their value. `nfsu1_table_test` now checks every default by name, `nfsu1_options_test` the
+   game-owned ones.
+5. **README settings table was out of date** (old page names, "Advanced", Keyboard "after a restart"): rewritten.
+
+## 6. Not proven, and decisions left to the owner
+
+- **Effects default Bloom** is not the original look (Off is). It adds a glow (+1.8 brightness); the README and the
+  screenshots present it as part of the port. If the default must be the original, change `def` of Effects to 0.
+  Resolution Scale 4x, Anti-Aliasing, Anisotropic 16x and Square Pixels are also on by default and are not the
+  original; each was shown to look sharper and costs at most 3 ms of GPU time on this Mac.
+- Movies (Resolution Scale, Gamma, Effects help claims), the garage and menus for Reflections, F11, the Finder windows
+  of the Open rows, the controls wording against the game's own screen, Keyboard "Always" with a pad, any real pad
+  (Xbox, PlayStation glyphs: the kit's note), older Macs ("a little slower"), full Career and replays with the 60 fps
+  tweak are **not proven**.
+- Costs were measured on one M1 Pro, in a paused scene (GPU) and a driven race (frame pacing), with noise of 1 ms.
+
+## 7. Repeat it
+
+`tools/build_release.sh`, then a run in a throwaway HOME with
+`NFSU1_OVERLAY_SCRIPT="60:open,61:close,63.6:shot,..." NFSU1_OVERLAY_SHOT=<prefix> RECOMP_FPS_LOG=1` and a pad script that
+stops pressing buttons after the menus (the race pauses at the first `open`); 60 fps: `NFSU1_STEP_LOG=<file>
+NFSU1_SEED=1234ABCD NFSU1_PAD_STEPS=<script>` with `NFSU2_FPS60=1` against the default. `ctest` (20/20) holds the table,
+option and input tests.
