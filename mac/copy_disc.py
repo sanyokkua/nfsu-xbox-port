@@ -29,6 +29,16 @@ class CopyError(Exception):
     pass
 
 
+def clean(text):
+    """Text for a protocol line: control characters (below 0x20, and DEL) are dropped, so a crafted file name cannot
+    end the line and start another (CREATED ...)."""
+    return "".join(c for c in str(text) if c >= " " and c != "\x7f")
+
+
+def say(kind, text):
+    print("%s %s" % (kind, clean(text)), flush=True)
+
+
 class Progress:
     def __init__(self, total):
         self.total, self.done, self.last = max(total, 1), 0, -1
@@ -38,7 +48,7 @@ class Progress:
         pct = min(self.done * 99 // self.total, 99)  # 100 is printed once, at the end
         if pct != self.last:
             self.last = pct
-            print("PROGRESS %d %s" % (pct, text), flush=True)
+            say("PROGRESS", "%d %s" % (pct, text))
 
 
 def _target(root, rel):
@@ -57,6 +67,10 @@ def _list_folder(src):
             if os.path.islink(full):
                 raise CopyError("The folder holds a symbolic link (%s). Copy the real files into the folder and try again."
                                 % n)
+        for n in dnames + fnames:
+            if clean(n) != n:
+                raise CopyError("The folder holds a file with an unusable name (%s). Copy the real game files and try again."
+                                % clean(n))
         rel_root = os.path.relpath(root, src)
         prefix = "" if rel_root == "." else rel_root.replace(os.sep, "/") + "/"
         dirs += [prefix + d for d in dnames]
@@ -161,13 +175,13 @@ def main(argv):
             raise CopyError("The disc image or folder could not be found.")
         run(argv[1], argv[2])
     except (CopyError, xdvdfs.DiscError) as e:
-        print("ERROR %s" % e, flush=True)
+        say("ERROR", e)
         return 1
     except OSError as e:
         if e.errno == errno.ENOSPC:
             print("ERROR There is not enough free space to copy the game. Free some space and try again.", flush=True)
         else:
-            print("ERROR The files could not be copied: %s." % (e.strerror or "read or write error"), flush=True)
+            say("ERROR", "The files could not be copied: %s." % (e.strerror or "read or write error"))
         return 1
     except Exception as e:  # never leave the installer without a plain line
         print("ERROR The copy failed unexpectedly (%s)." % type(e).__name__, flush=True)
