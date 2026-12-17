@@ -43,6 +43,8 @@ static uint32_t s_tot_words, s_tot_unknown, s_tot_jumps, s_tot_segments;
  * the executor writes to guest memory. */
 extern void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param);
 extern void nv2a_pb_exec_report(void);
+extern void nv2a_pb_freeze_note_run(uint32_t subch, uint32_t method, int noninc, const uint32_t *words,
+                                    uint32_t count);
 extern uint32_t nv2a_pb_exec_run(uint32_t subch, uint32_t method, int noninc,
                                  const uint32_t *words, uint32_t count);
 /* RECOMP_PB_EXEC and RECOMP_PB_SCAN, read on the first walk. */
@@ -318,6 +320,8 @@ void nv2a_pb_scan(uint32_t put_phys)
                 uint32_t took = nv2a_pb_exec_run(subch, method, noninc,
                                                  (const uint32_t *)(mem + (0x80000000u | s_get)), count);
                 if (took) {
+                    nv2a_pb_freeze_note_run(subch, method, noninc,
+                                            (const uint32_t *)(mem + (0x80000000u | s_get)), took);
                     s_get = (s_get + 4 * took) & PB_PHYS_MASK;
                     words += took;
                     unknown = 0;

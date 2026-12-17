@@ -134,6 +134,8 @@ struct ChooseView: View {
             if state.probing { ProgressView("Reading it…") }
             else { Button("Choose…") { state.openChoosePanel() }.keyboardShortcut(.defaultAction) }
             if let e = state.chooseError { Text(e).foregroundStyle(.red).font(.callout) }
+            Text("No need to copy this installer to Applications: it runs from its disk image.")
+                .font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
         }
         .padding(24)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -371,7 +373,9 @@ struct DoneView: View {
     var body: some View {
         let m = state.model
         CenterMessage(symbol: "checkmark.circle.fill", color: .green, title: "\(m.config.title) is ready",
-                      text: "Installed in \(duration(m.doneSeconds)). Your saves and logs are in the player folder.")
+                      text: "Installed in \(duration(m.doneSeconds)). Your saves and logs are in the player folder. "
+                          + "Play it from Applications: this installer is not needed for that and is safe to delete. "
+                          + "To update or remove the game later, open the installer from its disk image again.")
         DetailsToggle(lines: m.log, minHeight: 110)
         Footer {
             Button("Show in Finder") { state.reveal(m.targets.app) }
@@ -439,13 +443,20 @@ struct AlreadyInstalledView: View {
             card("This installer", c.version + (m.installerIsNewer ? "  (newer)" : ""), "", highlight: m.installerIsNewer)
         }
         if !changes.isEmpty {
+            // A legacy install lists every section of the changelog: it scrolls, so the buttons below stay on screen.
             GroupBox {
-                VStack(alignment: .leading, spacing: 4) {
-                    ForEach(changes, id: \.version) { e in
-                        Text("What changed in \(e.version)").bold().font(.callout)
-                        ForEach(e.items, id: \.self) { Text("• \($0)").font(.callout) }
-                    }
-                }.frame(maxWidth: .infinity, alignment: .leading)
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 4) {
+                        ForEach(changes, id: \.version) { e in
+                            Text("What changed in \(e.version)").bold().font(.callout)
+                            // the changelog's **bold** and `code` are shown as such, not as asterisks
+                            ForEach(e.items, id: \.self) {
+                                Text(LocalizedStringKey("• " + $0)).font(.callout)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
+                    }.frame(maxWidth: .infinity, alignment: .leading)
+                }.frame(maxHeight: 220)
             }.padding(.top, 10)
         }
         HStack {

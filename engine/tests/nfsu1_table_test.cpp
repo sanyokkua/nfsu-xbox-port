@@ -108,8 +108,9 @@ int main() {
   const OverlayRow *fx = find("Effects");
   CHECK(fx != nullptr);
   CHECK(fx->def == 0 && std::string(fx->values[fx->def]) == "off");   // the default is the original look
-  row_choose(fx, 2);
-  CHECK(std::string(getenv("NFSU2_AO")) == "1" && std::string(getenv("NFSU2_EFFECTS")) == "ssao" && g_reload == 1);
+  CHECK(fx->n == 2);                                        // Off, Bloom: Bloom + AO was removed (PORTING "Backport from NFS Underground 2")
+  row_choose(fx, 1);
+  CHECK(std::string(getenv("NFSU2_AO")) == "0" && std::string(getenv("NFSU2_EFFECTS")) == "bloom" && g_reload == 1);
   row_choose(fx, 0);
   CHECK(std::string(getenv("NFSU2_AO")) == "0" && std::string(getenv("NFSU2_BLOOM")) == "0" && std::string(getenv("NFSU2_EFFECTS")) == "off");
   row_choose(fx, 1);

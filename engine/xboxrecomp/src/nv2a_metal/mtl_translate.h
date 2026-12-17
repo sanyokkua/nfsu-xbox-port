@@ -50,6 +50,13 @@ typedef struct {
     uint32_t w[XL_CS_COUNT];
 } XlCombState;
 
+/* Debug views (the freeze tool, off for players): bits 24-27 of the stage program word, which the NV2A does not
+ * have (its register is 20 bits), select one input to show instead of the combiner's result. */
+enum { XL_VIEW_FINAL, XL_VIEW_V0, XL_VIEW_V1, XL_VIEW_T0, XL_VIEW_T1, XL_VIEW_T2, XL_VIEW_T3, XL_VIEW_FOG, XL_VIEW_A,
+       XL_VIEW_WHITE, XL_VIEW_COUNT };
+#define XL_VIEW_SHIFT 24
+unsigned xl_debug_view(const XlCombState *cs);
+
 /* Copy the 37 registers out of the method shadow (regs[method / 4]). */
 void xl_comb_capture(const uint32_t *regs, XlCombState *out);
 

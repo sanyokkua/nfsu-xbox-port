@@ -7,7 +7,7 @@ export PATH="$ROOT/.venv/bin:/opt/homebrew/bin:$PATH"
 mkdir -p build
 NFSU1_XBE="$ROOT/game/extracted/default.xbe" NFSU1_GEN_DIR="$ROOT/engine/gen" bash engine/tools/regen.sh \
   > build/regen.log 2>&1 || { tail -20 build/regen.log; exit 1; }
-grep -E "Translating|unresolved" build/regen.log || true
+grep -E "Translating|unresolved|flag consumers at joins" build/regen.log || true
 python3 tools/stubcheck.py > build/stubcheck.log 2>&1 || { tail -12 build/stubcheck.log; exit 1; }   # a real-code stub is a silent bug
 tail -1 build/stubcheck.log
 cmake --build build/release > build/build.log 2>&1 || { grep -E "error" build/build.log | head; exit 1; }

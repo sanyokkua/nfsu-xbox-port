@@ -18,7 +18,8 @@ DISC="${NFSU1_DISC:-$ROOT/game/extracted}"
 [ -e "$DISC" ] || { echo "dmg_no_game_code: no disc to compare with ($DISC). Set NFSU1_DISC to the disc image." >&2; exit 2; }
 
 MNT="$(mktemp -d "${TMPDIR:-/tmp}/nfsu1dmg.XXXXXX")"
-hdiutil attach -quiet -nobrowse -readonly -mountpoint "$MNT" "$DMG"
+hdiutil attach -quiet -nobrowse -readonly -mountpoint "$MNT" "$DMG" || {
+  rmdir "$MNT"; echo "dmg_no_game_code: could not mount $DMG (mounted already? hdiutil detach it first)" >&2; exit 2; }
 trap 'hdiutil detach -quiet "$MNT"; rmdir "$MNT"' EXIT
 
 if /usr/bin/python3 -IB "$ROOT/tests/dmg_scan.py" "$MNT" "$DISC"; then

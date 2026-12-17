@@ -3106,6 +3106,8 @@ static void swm_log_wait(uint32_t param, uint64_t *last)
  * rewrite DATA), so they are in place before the interrupt; the lock keeps a
  * handler call from seeing a half-raised trap. The level is re-asserted while
  * waiting, as hardware keeps it, in case the ack thread cleared it. */
+void nv2a_pb_freeze_tick(void);
+
 static void swm_with_hook(uint32_t param)
 {
     uint64_t last = GetTickCount64();
@@ -3123,6 +3125,7 @@ static void swm_with_hook(uint32_t param)
             nv2a_pb_trap_unlock();
         }
         swm_log_wait(param, &last);
+        nv2a_pb_freeze_tick();          /* a held game answers no trap: keep redrawing meanwhile */
         drv_wake_wait();
     }
     xbox_set_irq_line(NV_IRQ_GPU, 0);
@@ -3146,6 +3149,7 @@ static void swm_without_hook(uint32_t param)
     while (*nv_reg(NV_PGRAPH_FIFO) == 2) {
         swm_level();
         swm_log_wait(param, &last);
+        nv2a_pb_freeze_tick();
         SwitchToThread();
     }
     nv_clear(NV_PMC_INTR_0, NV_PMC_PGRAPH);
@@ -3243,9 +3247,82 @@ static void gpu_power_on(void)
     s_gpu.attr_const_gen = 1;
 }
 
+/* ---- freeze tool (see nv2a_backend.h) ---- */
+void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param);
+typedef struct { uint32_t sm, param; } FzWord;          /* sm: subchannel << 16 | method */
+static struct {
+    volatile int rec, hold;
+    int replaying;
+    FzWord *cur, *last;
+    size_t ncur, capcur, nlast, caplast;
+    uint64_t at_ms;
+} s_fz;
+
+void nv2a_pb_freeze_record(int on) { s_fz.rec = on; }
+void nv2a_pb_freeze_hold(int on) { s_fz.hold = on; }
+
+static void fz_note(uint32_t subch, uint32_t method, uint32_t param)
+{
+    if (!s_fz.rec || s_fz.replaying)
+        return;
+    if (s_fz.ncur == s_fz.capcur) {
+        size_t cap = s_fz.capcur ? 2 * s_fz.capcur : (size_t)1 << 16;
+        FzWord *p = realloc(s_fz.cur, cap * sizeof *p);
+        if (!p)
+            return;
+        s_fz.cur = p;
+        s_fz.capcur = cap;
+    }
+    s_fz.cur[s_fz.ncur++] = (FzWord){ subch << 16 | method, param };
+}
+
+void nv2a_pb_freeze_note_run(uint32_t subch, uint32_t method, int noninc, const uint32_t *words, uint32_t count)
+{
+    for (uint32_t i = 0; i < count; i++)
+        fz_note(subch, noninc ? method : method + 4 * i, words[i]);
+}
+
+/* The frame just ended at its FLIP_STALL: it becomes the one to replay. */
+static void fz_frame_done(void)
+{
+    FzWord *p = s_fz.last;
+    size_t c = s_fz.caplast;
+    if (!s_fz.rec || s_fz.replaying)
+        return;
+    s_fz.last = s_fz.cur;
+    s_fz.caplast = s_fz.capcur;
+    s_fz.nlast = s_fz.ncur;
+    s_fz.cur = p;
+    s_fz.capcur = c;
+    s_fz.ncur = 0;
+}
+
+void nv2a_pb_freeze_tick(void)
+{
+    uint64_t now;
+    if (!s_fz.hold || !s_fz.nlast)
+        return;
+    now = GetTickCount64();
+    if (now - s_fz.at_ms < 16)
+        return;
+    s_fz.at_ms = now;
+    s_fz.replaying = 1;
+    for (size_t i = 0; i < s_fz.nlast; i++) {
+        uint32_t subch = s_fz.last[i].sm >> 16, m = s_fz.last[i].sm & 0xFFFFu;
+        /* Not what the title would see: its fences, traps and flip counters. */
+        if (m == 0x1D70 || (m == 0x0100 && subch == 0) || (subch != 0 && m == 0x0310)
+            || (subch == 0 && m >= 0x0120 && m <= 0x012C))
+            continue;
+        nv2a_pb_exec_method(subch, m, s_fz.last[i].param);
+    }
+    s_fz.replaying = 0;
+}
+
 void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
 {
     static int inited;
+
+    fz_note(subch, method, param);
 
     /* The register file is the 3D class's alone: other subchannels (2D
      * surfaces, blits) reuse the same offsets -- NV062's SET_OFFSET_SOURCE is
@@ -3443,10 +3520,13 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
         return;
 
     case NV097_FLIP_STALL:
-        stall_for_retire();
-        /* And this is a completed swap, which is what a title's own swap
-         * counter counts -- see xbox_Nv2aFrameCounterFlip. */
-        xbox_Nv2aFrameCounterFlip();
+        if (!s_fz.replaying) {
+            fz_frame_done();
+            stall_for_retire();
+            /* And this is a completed swap, which is what a title's own swap
+             * counter counts -- see xbox_Nv2aFrameCounterFlip. */
+            xbox_Nv2aFrameCounterFlip();
+        }
         /* Hand the window a copy of the frame just finished: the surface the
          * last batch drew into. By the flip the colour offset has already
          * moved on to the next buffer. */

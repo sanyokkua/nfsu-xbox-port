@@ -38,6 +38,14 @@ struct RemoveTests {
         #expect(!r.d.exists(r.player + "/saves") && !r.d.exists(r.player + "/player"))
     }
 
+    @Test func removeWithTheTickLeavesNoEmptyPlayerFolder() throws {
+        let r = Rig()
+        #expect(try r.run(["SR_IMPORT_ISO": r.disc()]).code == 0)
+        _ = play(r)
+        #expect(try r.run(["SR_ACTION": "remove", "SR_DELETE_SAVES": "1"]).code == 0)
+        #expect(!r.d.exists(r.player))
+    }
+
     @Test func removeNeverTouchesOtherFilesInThePlayerFolder() throws {
         let r = Rig()
         #expect(try r.run(["SR_IMPORT_ISO": r.disc()]).code == 0)

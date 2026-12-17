@@ -281,7 +281,7 @@ static struct {
 
 /* ---- statistics ---- */
 static struct {
-    uint32_t draws, calls, appended, passes, blit_splits, depthless;
+    uint32_t draws, calls, appended, passes, blit_splits, depthless, cube_faces;
     double load_mb, store_mb;
 } Stat;
 static struct {
@@ -788,6 +788,7 @@ static void refresh_face(TargetCube *c, int f, int ti)
     c->face[f].src = ti;
     c->face[f].src_version = t->version;
     c->face[f].src_addr = t->addr;
+    Stat.cube_faces++;
 }
 
 /* The pass on target ti ended and the next one draws elsewhere: copy its cube faces now,
@@ -1451,6 +1452,7 @@ typedef struct {
     id<MTLTexture> tex[4];
     id<MTLSamplerState> sampler[4];
     int self_sample[4];                 /* samples the target it draws into: gets the copy */
+    int src_target[4];                  /* the render target a 2D stage samples, -1 none */
 } StageSet;
 
 static id<MTLSamplerState> plain_sampler(void) { return sampler_for(0, 0, 0, 0, 0, 0); }
@@ -1487,6 +1489,7 @@ static void prepare_stage(const Nv2aRawBatch *b, const XlCombState *cs, int t, i
     set->tex[t] = nil;
     set->sampler[t] = nil;
     set->self_sample[t] = 0;
+    set->src_target[t] = -1;
     if (Opt.probe)
         Note.modes_seen[t] |= 1u << xl_stage_mode(cs, t);
     if (kind == XL_SAMPLE_NONE)
@@ -1521,6 +1524,7 @@ static void prepare_stage(const Nv2aRawBatch *b, const XlCombState *cs, int t, i
             const RenderTarget *rt = &g_targets[ti];
             float logical_w = (float)rt->title_w / (float)rt->aa_x, logical_h = (float)rt->title_h / (float)rt->aa_y;
             from_target = 1;
+            set->src_target[t] = ti;
             /* the title samples a sub-rectangle of a larger target */
             if ((float)w < logical_w)
                 pp->coord[t][0] *= (float)w / logical_w;
@@ -1594,6 +1598,114 @@ static id<MTLTexture> self_sample_copy(int ti)
     if (pass_traced())
         fprintf(stderr, "[pass] f%u feedback copy %08X %ux%u\n", R.frame, t->addr, t->store_w, t->store_h);
     return R.self_copy;
+}
+
+/* ======================================================================
+ * NFSU2's speed blur (Settings > Motion Blur)
+ *
+ * At speed the title lays a 320x240 copy of its picture over the full-size picture with a
+ * constant-alpha blend (source factor CONSTANT_ALPHA, destination ONE_MINUS_CONSTANT_ALPHA):
+ * the composite. Motion Blur Off drops exactly that draw: into a target at least 640 wide,
+ * sampling a 320x240 render target, with that blend. The small picture is still drawn, so
+ * turning the row back on shows the blur at the next frame. The title's other uses of its
+ * 320x240 targets (opaque 3D draws, an additive constant-alpha pass) do not match.
+ * RECOMP_MTL_BLUR_LOG=1: the first composites, and every 300 frames how many frames had one
+ * plus every draw from a 320x240 target into a 640-wide one, by target pair and blend.
+ * ====================================================================== */
+
+#define BLEND_CONSTANT_ALPHA           0x8003u
+#define BLEND_ONE_MINUS_CONSTANT_ALPHA 0x8004u
+
+volatile int nv2a_mtl_no_speed_blur;           /* 0 the title's blur (Original), 1 its composite dropped */
+
+static struct {
+    int log;                              /* -1 not read yet */
+    uint32_t printed, seen_frame, frames, draws, dropped, window_start, alpha_lo, alpha_hi;
+    struct { uint32_t dst, src, blend, draws; } pair[8];   /* this window, by target pair and blend */
+    int npairs;
+} Blur = { .log = -1 };
+
+static int is_small_target(int ti)
+{
+    return ti >= 0 && g_targets[ti].title_w == 320 && g_targets[ti].title_h == 240;
+}
+
+static void blur_note_pair(const Nv2aRawBatch *b, int ti, int src_ti)
+{
+    uint32_t src = g_targets[src_ti].addr, dst = g_targets[ti].addr, blend = 0;
+    int k;
+    if (b->regs[0x304 / 4])
+        blend = (b->regs[0x344 / 4] & 0xFFFFu) << 16 | (b->regs[0x348 / 4] & 0xFFFFu);
+    for (k = 0; k < Blur.npairs; k++)
+        if (Blur.pair[k].dst == dst && Blur.pair[k].src == src && Blur.pair[k].blend == blend)
+            break;
+    if (k == Blur.npairs && k < 8)
+        Blur.pair[Blur.npairs++] = (typeof(Blur.pair[0])){ dst, src, blend, 0 };
+    if (k < 8)
+        Blur.pair[k].draws++;
+}
+
+static void blur_note_composite(const Nv2aRawBatch *b, int ti, int src_ti)
+{
+    if (Blur.seen_frame != R.frame) {
+        Blur.frames++;
+        Blur.seen_frame = R.frame;
+    }
+    Blur.draws++;
+    Blur.dropped += nv2a_mtl_no_speed_blur != 0;
+    {
+        uint32_t a = b->regs[0x34C / 4] >> 24;
+        Blur.alpha_lo = Blur.draws == 1 || a < Blur.alpha_lo ? a : Blur.alpha_lo;
+        Blur.alpha_hi = Blur.draws == 1 || a > Blur.alpha_hi ? a : Blur.alpha_hi;
+    }
+    if (Blur.printed < 16) {
+        Blur.printed++;
+        fprintf(stderr, "[blur] frame %u: composite %08X %ux%u -> %08X %ux%u, constant alpha %u/255%s\n", R.frame,
+                g_targets[src_ti].addr, g_targets[src_ti].title_w, g_targets[src_ti].title_h, g_targets[ti].addr,
+                g_targets[ti].title_w, g_targets[ti].title_h, b->regs[0x34C / 4] >> 24,
+                nv2a_mtl_no_speed_blur ? " (dropped)" : "");
+    }
+}
+
+static void blur_window(void)
+{
+    if (Blur.log != 1 || R.frame - Blur.window_start < 300)
+        return;
+    fprintf(stderr, "[blur] frames %u-%u: %u with the composite (%u draws, %u dropped", Blur.window_start, R.frame - 1,
+            Blur.frames, Blur.draws, Blur.dropped);
+    if (Blur.draws)
+        fprintf(stderr, ", constant alpha %u-%u", Blur.alpha_lo, Blur.alpha_hi);
+    fprintf(stderr, ")");
+    for (int k = 0; k < Blur.npairs; k++)
+        fprintf(stderr, "; %08X<-%08X blend %08X x%u", Blur.pair[k].dst, Blur.pair[k].src, Blur.pair[k].blend,
+                Blur.pair[k].draws);
+    fprintf(stderr, "\n");
+    Blur.window_start = R.frame;
+    Blur.frames = Blur.draws = Blur.dropped = 0;
+    Blur.npairs = 0;
+}
+
+/* The draw into target ti with these stages is the blur composite. */
+static int speed_blur_composite(const Nv2aRawBatch *b, int ti, const StageSet *set)
+{
+    int src_ti = -1, hit;
+    if (g_targets[ti].title_w < 640)
+        return 0;
+    for (int s = 0; s < 4 && src_ti < 0; s++)
+        if (is_small_target(set->src_target[s]))
+            src_ti = set->src_target[s];
+    if (src_ti < 0)
+        return 0;
+    hit = b->regs[0x304 / 4] && (b->regs[0x344 / 4] & 0xFFFFu) == BLEND_CONSTANT_ALPHA &&
+          (b->regs[0x348 / 4] & 0xFFFFu) == BLEND_ONE_MINUS_CONSTANT_ALPHA;
+    if (Blur.log < 0)
+        Blur.log = env_flag("RECOMP_MTL_BLUR_LOG", 0);
+    if (Blur.log) {
+        blur_note_pair(b, ti, src_ti);
+        if (hit)
+            blur_note_composite(b, ti, src_ti);
+    }
+    return hit;
 }
 
 /* ======================================================================
@@ -2202,6 +2314,8 @@ static void draw_one(const Nv2aRawBatch *b)
         prepare_stage(b, &cs, s, ti, &pp, &stages);
         self_sampled |= stages.self_sample[s];
     }
+    if (speed_blur_composite(b, ti, &stages) && nv2a_mtl_no_speed_blur)
+        return;                           /* Motion Blur Off: the composite is not drawn */
     if (self_sampled) {
         id<MTLTexture> copy = self_sample_copy(ti);
         for (int s = 0; s < 4; s++)
@@ -2367,9 +2481,170 @@ static void draw_one(const Nv2aRawBatch *b)
     }
 }
 
+/* ---- the freeze tool's draw controls (nv2a_mtl_debug_ctl; tests only) ----
+ * Draws are numbered from 0 in each frame. A new control text is taken at the next flip, so one frame never mixes
+ * two settings. Off (the default) costs one test per draw. */
+typedef struct { unsigned n; uint32_t v[256]; } DbgList;
+typedef struct {
+    int on;
+    DbgList hide, only, pick;       /* draw indices */
+    DbgList consts;                 /* vertex constants to add to each draw list line */
+    int match;                      /* pick by the stage program word too */
+    uint32_t match_shp;
+    int view, blend, ztest, zwrite, fog;     /* -1: as the title set it */
+    int vc_idx;                     /* -1: none */
+    float vc[4];
+    char dump[512];                 /* draw list of the next frame */
+} DbgCtl;
+static DbgCtl g_dbg, g_dbg_next;
+static int g_dbg_pending;
+static pthread_mutex_t g_dbg_lock = PTHREAD_MUTEX_INITIALIZER;
+static unsigned g_dbg_draw;
+static FILE *g_dbg_out;
+
+static void dbg_list(DbgList *l, const char *v)
+{
+    char *e;
+    l->n = 0;
+    while (*v && l->n < 256) {
+        long a = strtol(v, &e, 10), z = a;
+        if (e == v)
+            break;
+        if (*e == '-') {
+            v = e + 1;
+            z = strtol(v, &e, 10);
+        }
+        for (long i = a; i <= z && l->n < 256; i++)
+            l->v[l->n++] = (uint32_t)i;
+        v = *e == ',' ? e + 1 : e;
+    }
+}
+
+static int dbg_has(const DbgList *l, uint32_t i)
+{
+    for (unsigned k = 0; k < l->n; k++)
+        if (l->v[k] == i)
+            return 1;
+    return 0;
+}
+
+void nv2a_mtl_debug_ctl(const char *text)
+{
+    static const char *const views[] = { "final", "v0", "v1", "t0", "t1", "t2", "t3", "fog", "a", "white" };
+    DbgCtl c;
+    const char *line = text;
+    memset(&c, 0, sizeof c);
+    c.view = c.blend = c.ztest = c.zwrite = c.fog = c.vc_idx = -1;
+    c.on = text != NULL;
+    while (line && *line) {
+        char key[32], val[600];
+        const char *end = strchr(line, '\n');
+        size_t n = end ? (size_t)(end - line) : strlen(line);
+        if (n < sizeof val && sscanf(line, "%31[a-z0-9_]=%599[^\n]", key, val) == 2) {
+            if (!strcmp(key, "hide")) dbg_list(&c.hide, val);
+            else if (!strcmp(key, "only")) dbg_list(&c.only, val);
+            else if (!strcmp(key, "pick")) dbg_list(&c.pick, val);
+            else if (!strcmp(key, "consts")) dbg_list(&c.consts, val);
+            else if (!strcmp(key, "match")) c.match = sscanf(val, "shp:%x", &c.match_shp) == 1;
+            else if (!strcmp(key, "blend")) c.blend = atoi(val);
+            else if (!strcmp(key, "ztest")) c.ztest = atoi(val);
+            else if (!strcmp(key, "zwrite")) c.zwrite = atoi(val);
+            else if (!strcmp(key, "fog")) c.fog = atoi(val);
+            else if (!strcmp(key, "dump")) snprintf(c.dump, sizeof c.dump, "%s", val);
+            else if (!strcmp(key, "vconst"))
+                sscanf(val, "%d:%f,%f,%f,%f", &c.vc_idx, &c.vc[0], &c.vc[1], &c.vc[2], &c.vc[3]);
+            else if (!strcmp(key, "view"))
+                for (int v = 0; v < (int)(sizeof views / sizeof views[0]); v++)
+                    if (!strcmp(val, views[v]))
+                        c.view = v;
+        }
+        line = end ? end + 1 : NULL;
+    }
+    pthread_mutex_lock(&g_dbg_lock);
+    g_dbg_next = c;
+    g_dbg_pending = 1;
+    pthread_mutex_unlock(&g_dbg_lock);
+}
+
+/* At the flip: the settings for the next frame, and the draw list file. */
+static void dbg_flip(void)
+{
+    if (g_dbg_out) {
+        fclose(g_dbg_out);
+        g_dbg_out = NULL;
+    }
+    g_dbg_draw = 0;
+    if (!g_dbg_pending)
+        return;
+    pthread_mutex_lock(&g_dbg_lock);
+    g_dbg = g_dbg_next;
+    g_dbg_pending = 0;
+    g_dbg_next.dump[0] = 0;         /* one list per request */
+    pthread_mutex_unlock(&g_dbg_lock);
+    if (g_dbg.dump[0] && (g_dbg_out = fopen(g_dbg.dump, "w")))
+        fprintf(g_dbg_out, "# idx prim nidx nvtx shp vp xform surf zeta blend(en:src:dst) zt:zf:zw fog tex0..3 "
+                           "a0..a3(guest:type:size:stride)\n");
+    g_dbg.dump[0] = 0;
+}
+
+static void dbg_draw(const Nv2aRawBatch *b)
+{
+    static uint32_t regs[0x800];
+    static float consts[192][4];
+    static uint32_t gen = 0x80000000u;
+    const uint32_t *r = b->regs;
+    uint32_t i = g_dbg_draw++, shp = r[0x1E70 / 4];
+    int sel = dbg_has(&g_dbg.pick, i) || (g_dbg.match && shp == g_dbg.match_shp) || (!g_dbg.pick.n && !g_dbg.match);
+    Nv2aRawBatch c;
+
+    if (g_dbg_out) {
+        fprintf(g_dbg_out, "%u %u %u %u %08X %u %u %08X %08X %u:%04X:%04X %u:%04X:%u %u %08X %08X %08X %08X", i, b->prim,
+                b->index_count, b->vertex_count, shp, b->vp_start, b->xform, b->color_va, b->zeta_va, r[0x304 / 4],
+                r[0x344 / 4] & 0xFFFFu, r[0x348 / 4] & 0xFFFFu, r[0x30C / 4], r[0x354 / 4] & 0xFFFFu, r[0x35C / 4],
+                r[0x29C / 4], b->tex_va[0], b->tex_va[1], b->tex_va[2], b->tex_va[3]);
+        for (int a = 0; a < 4; a++)
+            fprintf(g_dbg_out, " %08X:%u:%u:%u",
+                    b->direct[a].ptr ? (uint32_t)(b->direct[a].ptr - guest_ptr(0)) : 0u, b->direct[a].type,
+                    b->direct[a].size, b->direct[a].stride);
+        for (unsigned k = 0; k < g_dbg.consts.n; k++) {
+            uint32_t ci = g_dbg.consts.v[k];
+            if (b->vp_consts && ci < b->vp_const_count)
+                fprintf(g_dbg_out, " c%u=%g,%g,%g,%g", ci, b->vp_consts[ci][0], b->vp_consts[ci][1], b->vp_consts[ci][2],
+                        b->vp_consts[ci][3]);
+        }
+        fputc('\n', g_dbg_out);
+    }
+    if (dbg_has(&g_dbg.hide, i) || (g_dbg.only.n && !dbg_has(&g_dbg.only, i)))
+        return;
+    if (!sel || (g_dbg.view < 0 && g_dbg.blend < 0 && g_dbg.ztest < 0 && g_dbg.zwrite < 0 && g_dbg.fog < 0
+                 && g_dbg.vc_idx < 0)) {
+        draw_one(b);
+        return;
+    }
+    c = *b;
+    memcpy(regs, r, sizeof regs);
+    if (g_dbg.view >= 0)
+        regs[0x1E70 / 4] = (shp & 0xFFFFFu) | (uint32_t)g_dbg.view << XL_VIEW_SHIFT;
+    if (g_dbg.blend >= 0) regs[0x304 / 4] = (uint32_t)g_dbg.blend;
+    if (g_dbg.ztest >= 0) regs[0x30C / 4] = (uint32_t)g_dbg.ztest;
+    if (g_dbg.zwrite >= 0) regs[0x35C / 4] = (uint32_t)g_dbg.zwrite;
+    if (g_dbg.fog >= 0) regs[0x29C / 4] = (uint32_t)g_dbg.fog;
+    if (g_dbg.vc_idx >= 0 && g_dbg.vc_idx < 192 && b->vp_consts && b->vp_const_count <= 192) {
+        memcpy(consts, b->vp_consts, b->vp_const_count * sizeof consts[0]);
+        memcpy(consts[g_dbg.vc_idx], g_dbg.vc, sizeof g_dbg.vc);
+        c.vp_consts = (const float (*)[4])consts;
+        c.vp_const_gen = gen++ | 0x80000000u;
+    }
+    c.regs = regs;
+    draw_one(&c);
+}
+
 static void draw_raw(const Nv2aRawBatch *b)
 {
-    draw_one(b);
+    if (g_dbg.on)
+        dbg_draw(b);
+    else
+        draw_one(b);
     g_in_draw_pass = 0;
 }
 
@@ -2752,12 +3027,43 @@ static void dump_listed_targets(const char *stem)
     }
 }
 
+/* A picture asked for by the title side (a proof tool: frames at fixed race steps): the
+ * presented target, and the RECOMP_GL_DUMP_SURF targets, written at the next flip. */
+static pthread_mutex_t g_shot_lock = PTHREAD_MUTEX_INITIALIZER;
+static char g_shot_stem[600];
+
+void nv2a_mtl_shot(const char *stem)
+{
+    pthread_mutex_lock(&g_shot_lock);
+    snprintf(g_shot_stem, sizeof g_shot_stem, "%s", stem);
+    pthread_mutex_unlock(&g_shot_lock);
+}
+
+static void write_shot(void)
+{
+    char stem[600], path[700];
+    pthread_mutex_lock(&g_shot_lock);
+    snprintf(stem, sizeof stem, "%s", g_shot_stem);
+    g_shot_stem[0] = 0;
+    pthread_mutex_unlock(&g_shot_lock);
+    if (!stem[0])
+        return;
+    snprintf(path, sizeof path, "%s.bmp", stem);
+    write_texture_bmp(g_targets[R.shown_target].tex, path);
+    if (Opt.dump_targets[0])
+        dump_listed_targets(stem);
+    nv2a_ft_dump_written();
+    fprintf(stderr, "[shot] frame %u: %s\n", R.frame, path);
+}
+
 static void write_dumps(void)
 {
     char stem[600];
     int have = R.drawn && R.shown_target >= 0;
     if (!have)
         return;
+    if (g_shot_stem[0])
+        write_shot();
     if (Opt.dump_at_count > 0 && R.first_flip_ms > 0 && (now_ms() - R.first_flip_ms) / 1000.0 >= Opt.dump_at_secs) {
         char path[700];
         snprintf(stem, sizeof stem, "%sat%05u", Opt.dump_stem[0] ? Opt.dump_stem : "f", R.frame);
@@ -3012,9 +3318,9 @@ static void frame_logs(double now)
         static uint32_t since;
         uint32_t n = R.frame - since ? R.frame - since : 1;
         fprintf(stderr, "[mtl] per frame: %u draws -> %u draw calls (%u instances appended), %u passes (%u split by "
-                "blits, %u without depth), load %.1f MB store %.1f MB\n", Stat.draws / n, Stat.calls / n,
-                Stat.appended / n, Stat.passes / n, Stat.blit_splits / n, Stat.depthless / n, Stat.load_mb / n,
-                Stat.store_mb / n);
+                "blits, %u without depth), load %.1f MB store %.1f MB, %.2f cube faces copied\n", Stat.draws / n,
+                Stat.calls / n, Stat.appended / n, Stat.passes / n, Stat.blit_splits / n, Stat.depthless / n,
+                Stat.load_mb / n, Stat.store_mb / n, (double)Stat.cube_faces / n);
         fprintf(stderr, "[mtl] last %u frames: staging %u spare buffers, %u GPU flushes, %u dropped; shader waits "
                 "worst %.0f ms in a frame, %u draws skipped\n", n, Run.spills, Run.flushes, Run.dropped,
                 Run.worst_wait_ms, Run.skipped);
@@ -3061,6 +3367,8 @@ static void flip(void)
         fprintf(stderr, "  [MTLT] flip %u\n", R.frame);
     }
     frame_logs(now);
+    dbg_flip();
+    blur_window();
     R.prev_flip_ms = now;
     close_render();
     close_blit();

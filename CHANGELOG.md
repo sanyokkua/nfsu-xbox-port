@@ -1,5 +1,43 @@
 # Changelog
 
+## 0.2.1 (2026-12-17)
+
+Fixes and tools from NFS Underground 2 0.2.0, which shares this port's engine, lifter, renderer, settings menu and
+installer. Installed 0.2.0? Open the new installer and choose **Rebuild**: it does not ask for the disc again, and your
+saves and settings stay.
+
+### For players
+
+- **Bloom + AO is removed** from Effects (now Off or Bloom). Its ambient occlusion is a picture effect of this port, not
+  of the game, and it shaded flat road in hard, straight grey bands, under overpasses and along the road (the same fault
+  NFS Underground 2's play test found). A saved Bloom + AO becomes Bloom.
+- **Installer**: the update screen's changelog scrolls and shows wrapped lines whole; Remove with "delete my saves" no
+  longer leaves an empty folder.
+- Races, physics and pictures are otherwise unchanged (checked step by step against 0.2.0, below).
+- **Play-tested** with a pad (Quick Race circuits, drift, drag and Career, 2026-12-17): no glitches. With the 60 fps tweak
+  on an M1 Pro, 3x stays at 60 fps; 4x dips to about 50 fps when many lights or particles are on screen. The Resolution
+  Scale help and the README say so.
+
+### Technical
+
+- **Lifter: flag joins.** A conditional jump reached from paths that set the flags with different instructions or widths
+  (`cmp` of 8 and 32 bits, `test` of 8 and 32 bits, `xor` against `cmp` or `add`) lifted to a fallback that was never
+  taken. Each path now hands over the flags it set, or the compare snapshot is read; a join that still has no answer is a
+  lift-time warning (none on this disc). On NFS Underground this changes 3 of 13,016 functions: a race-start cue choice
+  (`sub_00045D90`), a toggle that also mirrors a pair of vectors in a car's frame (`sub_000837D0`, an event handler) and
+  the USB library's transfer completion (`sub_001EF455`). None of them ran in the checked routes (boot, menus, the
+  Customize garage, Quick Race), and the race is identical to 0.2.0's step for step (`docs/PORTING.md`, "Backport from
+  NFS Underground 2"). Lifter tests: the 16 new ones pass; 11 older ones fail as before.
+- **Proof and debug tools** (off unless set): `NFSU1_PAD_RECORD` / `NFSU1_PAD_REPLAY` (pad 1 by game step in menus, by race
+  step in a race), `NFSU1_SHOTS` (pictures at race steps), `NFSU1_FREEZE` with `NFSU1_DEBUG_CTL` (hold a race at a step,
+  redraw the last frame, per-draw views and overrides). The engine also carries NFS Underground 2's speed-blur switch
+  (off; drawing only).
+- **Disc reader**: the image is opened unbuffered; Python 3.14's 128 KB read-ahead hid a short read
+  (`test_short_read_after_open` failed on 3.14 and 3.15, passes now).
+- **DMG check**: says why when the DMG cannot be mounted.
+- Checked and not needed here: NFS Underground 2's HUD fixes (this port's HUD already sits at the screen edges and follows
+  a Picture change in a race), the About line and the Resolution Scale help (both fit at 960x720).
+
 ## 0.2.0 (2026-12-15)
 
 The port moves to the porting kit's installer and settings menu, runs races at the Xbox's own speed, and most of the code

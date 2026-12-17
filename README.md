@@ -2,14 +2,14 @@
 
 *Need for Speed: Underground* (EA Black Box, 2003), the original Xbox version, running natively on Apple Silicon Macs.
 
-![A night race in Olympic City, Resolution Scale 4x, Bloom and ambient occlusion](docs/screenshots/race-city.webp)
+![A night race in Olympic City, Resolution Scale 4x, Bloom and ambient occlusion (0.2.0; AO is removed in 0.2.1)](docs/screenshots/race-city.webp)
 
 **[Download the installer](https://github.com/sanyokkua/nfsu-xbox-port/releases/latest)** ·
 [Install](#install) · [Settings menu](#the-settings-menu) · [Performance](#performance) ·
 [Known issues](#known-issues-and-limits) · [How it works](#how-it-works) · [Build from source](#build-from-source) ·
 [Changelog](CHANGELOG.md)
 
-**Version 0.2.0** (2026-12-15). Experimental, worked on when time allows; **not actively supported**.
+**Version 0.2.1** (2026-12-17). Experimental, worked on when time allows; **not actively supported**.
 
 ## Contents
 
@@ -46,7 +46,7 @@ On top of the original it adds what makes it play well on a Mac:
   same as on the console. 60 fps is an optional tweak (it changes the physics by 1 to 3 %).
 - **A sharper, wider picture**: 4:3, 16:9 or your screen's own shape (nothing is ever cut off), up to 8x the Xbox's
   resolution, anti-aliasing, 16x texture filtering, and a Detail Distance setting that keeps detailed models farther away.
-- **Optional effects**: bloom and ambient occlusion, and a choice of gamma.
+- **Optional effects**: bloom, and a choice of gamma.
 - **A settings menu over the game**, opened with Back + Start or F1. Every setting changes at once, with help on each.
 - **Controllers and keyboard**: any controller macOS knows, with vibration; the keyboard, with keys you can change.
 - **An installer app** that checks your disc, builds the game and can rebuild or remove it later, keeping your saves.
@@ -75,7 +75,7 @@ Only the **USA Xbox disc** works (the European edition has another program). Onl
 | ![Choosing a car](docs/screenshots/car-select.webp) | ![The garage](docs/screenshots/garage.webp) |
 | Quick Race: choosing a car | The garage, with the game's soundtrack |
 
-Taken from a recording on an M1 Pro (full screen, 16:10 display, Picture "Screen", 4x, Bloom + AO, Show FPS on in the
+Taken from a recording on an M1 Pro (full screen, 16:10 display, Picture "Screen", 4x, Bloom + AO (0.2.0; removed in 0.2.1), Show FPS on in the
 bottom-right corner).
 
 ## What you need
@@ -92,7 +92,9 @@ bottom-right corner).
 ## Install
 
 1. **Download** `NFS-Underground-0.2.0.dmg` from [Releases](https://github.com/sanyokkua/nfsu-xbox-port/releases/latest),
-   open it and drag **NFS Underground Installer** to Applications.
+   open it. **NFS Underground Installer** runs right from the disk image: copying it to Applications is not
+   needed. It is not a launcher: once the game is installed you can delete it; open it from the DMG again to update or
+   remove the game.
 2. **Open it.** The installer isn't notarized by Apple, so the first time macOS refuses. Close that message (don't move it to
    the Trash), go to **System Settings > Privacy & Security**, scroll to the message about it, click **Open Anyway** and
    confirm.
@@ -192,7 +194,7 @@ Keys can be changed in the settings menu (Controls: choose a control, press Acce
 | | Car Reflections | Off, **On** |
 | | Detail Distance | Original, 2x, **4x**, 6x, 8x: how far detailed buildings, trees, signs and cars stay before the game swaps to simpler models |
 | | Gamma | **Original**, Modern (brighter), Warm |
-| | Effects | **Off**, Bloom, Bloom + AO (ambient occlusion) |
+| | Effects | **Off**, Bloom |
 | Sound | Master Volume | 0% to 100%, **100%** (the game's own music and effects sliders are in its Options > Audio) |
 | Controls | Keyboard as Controller | Off, **Without a controller**, Always |
 | | Pad diagram, key list, Test controller and keys, Reset keys | the test ends when you hold **B** for a second, or press Esc |
@@ -216,13 +218,17 @@ Measured on a MacBook Pro M1 Pro (32 GB), macOS 27, 3456x2234 display, in races:
 | Setting | Frames | GPU time per frame | Graphics memory |
 |---|---|---|---|
 | Defaults (4x, 16:9, Effects Off) | 30 fps, 33.3 ms each (p99 33.6 ms) | 10 to 13 ms | 0.45 to 0.5 GB |
-| 4x with Bloom + AO, 60 fps tweak | 60 fps, no missed frames | 9 to 11 ms | about 0.5 GB |
+| 4x with Bloom + AO (0.2.0), 60 fps tweak | 60 fps, no missed frames | 9 to 11 ms | about 0.5 GB |
 | 1x (the Xbox's resolution) | 30 fps | 6 ms | 0.4 GB |
 | 6x | 30 fps | 20 ms | 0.7 GB |
 | 8x | 28 fps: **the game runs about 8 % slower** | 38 ms | 1 GB |
 
 - The races are paced by frames, as on the Xbox. A Mac that can't draw a frame in time makes the whole game slower, not just
   the picture: choose a lower Resolution Scale if the FPS counter shows less than 30 (or 60 with the tweak).
+- **Play test on that Mac (2026-12-17, 0.2.1, 60 fps tweak):** 3x held 60 fps all the time. 4x held 60 too, but with a lot
+  of lights or particles (smoke, sparks) it dipped to about 50 fps, and the game slowed a little with it. At 30 fps, 6x
+  holds (measured above); the player expects 8x to feel fine at 30 fps too, though the bench shows it about 8 % slow.
+  **Advice:** with 60 fps choose 3x, or 4x if short dips are fine; at 30 fps up to 6x.
 - Each scale gives exactly the same race (checked step by step).
 - Install: 2 minutes 14 seconds. The game itself (the process) peaks at about 0.47 GB of memory.
 - Older Macs (M1, M2 without Pro), external displays and 60 Hz-only displays were not measured.
@@ -248,8 +254,10 @@ To remove the game, use **Remove** in the installer, or delete **NFS Underground
 
 ## Known issues and limits
 
-- **The settings menu pauses only a race in progress**: not before the green light (a button there would skip the
-  intro), not in a drag race's last seconds, not in the results or the game's menus.
+- **The settings menu pauses only a race in progress**: not before the green light, not in a drag race's last seconds, not
+  in the results or the game's menus. The game itself does take Start in the race intro and the countdown (its pause menu
+  holds the race); the menu does not send it there yet, because the port cannot yet tell that pause from a running intro
+  and a press could close a pause you opened yourself (docs/PORTING.md, "Backport from NFS Underground 2").
 - **The 60 fps tweak changes the physics** by about 1 to 3 %: cars handle a little differently and lap times can change.
   It is off by default. The default (30 fps) is the Xbox's own. There is no 120 fps.
 - **Only a PS4 controller was tested by a person.** Other pads and keyboard play were checked with injected input only.

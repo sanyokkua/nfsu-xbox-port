@@ -93,11 +93,13 @@ static void apply_gamma(int, int at_start) {          // the core has already se
   if (!at_start) nv2a_mtl_post_reload();
 }
 
-static const char *const k_fx[] = {"Off", "Bloom", "Bloom + AO"};
-static const char *const k_fx_v[] = {"off", "bloom", "ssao"};
+// Bloom + AO was removed in 0.2.1: the screen-space AO shaded flat road in hard bands under bridges and along walls
+// (docs/PORTING.md "Backport from NFS Underground 2"). The renderer keeps NFSU2_AO for tests only.
+static const char *const k_fx[] = {"Off", "Bloom"};
+static const char *const k_fx_v[] = {"off", "bloom"};
 static void apply_fx(int choice, int at_start) {
   // NFSU2_AO and NFSU2_BLOOM are what the renderer reads. At start a value set by hand wins; on a change always.
-  setenv("NFSU2_AO", choice == 2 ? "1" : "0", !at_start);
+  setenv("NFSU2_AO", "0", !at_start);
   setenv("NFSU2_BLOOM", choice == 0 ? "0" : "0.35", !at_start);
   if (!at_start) nv2a_mtl_post_reload();
 }
@@ -125,7 +127,8 @@ static const OverlayRow g_rows[] = {
   {OV_GRAPHICS, 0, "Resolution Scale",
    "Draws the game with more dots than the Xbox did.", "A sharper picture in races and menus. Movies stay as they were.",
    "Bigger scales need a faster Mac and more graphics memory (8x: about 1 GB). If the Mac cannot keep up, the whole game "
-   "runs slower; on an M1 Pro, 6x still holds 30 fps and 4x holds 60. Also in the game: Options > Camera.",
+   "runs slower. On an M1 Pro: 30 fps holds up to 6x; with 60 fps, 3x is steady and 4x dips in heavy effects. "
+   "Also in the game: Options > Camera.",
    k_scale, COUNT(k_scale), 5, 0, 0, 0, 0, 0, get_scale, set_scale, 0, 0, 0},
   {OV_GRAPHICS, 0, "Picture",
    "Chooses the shape of the picture. 4:3 is the Xbox's own; 16:9 and Screen show more at the sides.",
@@ -177,9 +180,9 @@ static const OverlayRow g_rows[] = {
    "Movies and menus change too.",
    k_gamma, COUNT(k_gamma), 0, 0, 0, "NFSU2_GAMMA", k_gamma_v, apply_gamma, 0, 0, 0, 0, 0},
   {OV_GRAPHICS, 0, "Effects",
-   "Adds a glow to bright lights, and optionally soft shadows in corners and under objects.",
-   "Races and the garage look softer and deeper. The 2D menus and movies do not change.",
-   "Bloom + AO costs the most speed, mostly at big scales.",
+   "Adds a glow to bright lights.",
+   "Races and the garage look softer. The 2D menus and movies do not change.",
+   "Costs a little speed, mostly at big scales.",
    k_fx, COUNT(k_fx), 0, 0, 0, "NFSU2_EFFECTS", k_fx_v, apply_fx, 0, 0, 0, 0, 0},
 
   // Sound

@@ -49,7 +49,7 @@ Default `=` original means the default is what the Xbox game did. `Order` is "le
 | Car Reflections (`reflections=`) | Off, **On**; rising | `apply_reflections` -> `nv2a_vk_cube_maps`; `nfsu1_hooks.c: sub_00016050` switches the six environment-map views off | Off: car area (x 36-64 %, y 59-78 %) diff 5.72 / 21 %, the rest of the frame 0.02; whole frame bright -0.62 | = original (the game draws them). Off is the cheaper choice; no GPU gain measured in the paused scene (7.63) | proven (race only; garage and menus not shot) |
 | Detail Distance (`NFSU2_DETAIL_DISTANCE`) | Original, 2x, **4x**, 6x, 8x; rising | `apply_detail` -> `nfsu1_detail_distance`; `nfsu1_hooks.c: sub_0004C0E0` multiplies the scenery size the model choice sees (`nfsu1_detail_size`), and the car table at 0x2047F4 ({120, 45, 20, 0}, 18) is divided by the factor (live) | 2026-12-15, scripted Quick Race (`NFSU1_PAD_STEPS`, seed 1234ABCD), shots at race steps 150-900: x1 against x4, the far cars, lamps and billboards keep their detailed models at x4 (largest frame difference 4.6 of 255, in the far scene only). Step log: all 1544 race steps identical (player car, 8 cars, random numbers). Default boot logs `[detail] distance x4`; `nfsu1_table_test` (live apply, default, order). Heaviest setup (4x scale, Bloom + AO, 60 fps), one run each: GPU p50 9.2-10.7 ms (x1) against 8.9-10.1 ms (x4), p99 under 16 ms, 0 missed vsyncs in both | not the original (x1): better, fewer pops; the swaps still happen, farther out. No cost measured on the M1 Pro; older Macs not measured | proven |
 | Gamma (`NFSU2_GAMMA`) | **Original**, Modern, Warm; Original first | `apply_gamma` -> `nv2a_mtl_post_reload`; `nv2a_post.m: load_settings` (curves) | Modern: bright +8.05, diff 8.07; Warm: bright -9.63, diff 9.63 / 58 %, R-B +0.29 -> +7.15; `[post] gamma modern` / `warm`. The help said Warm is "a little yellower": it is yellower **and 17 % darker** (the curve is 2.5/2.2). Help corrected | = original | proven (help fixed). "Movies change too" not checked |
-| Effects (`NFSU2_EFFECTS`) | **Off**, Bloom, Bloom + AO; rising | `apply_fx` sets `NFSU2_AO`, `NFSU2_BLOOM`; `nv2a_post.m: load_settings` | `[post] ... bloom 0.00` (Off), `ambient occlusion on` (AO); Off: bright -1.81, diff 1.84 / 7.3 %; AO: bright -1.29 against Bloom, diff 1.34 / 2.7 % | the default (Off) is the original look. GPU: Off 8.67, Bloom 8.66, AO 13.42 (about +5 ms for AO) | proven. The default is the owner's choice, see section 6 |
+| Effects (`NFSU2_EFFECTS`) | **Off**, Bloom; rising (Bloom + AO removed 2026-12-17: its AO shades flat road in hard bands, PORTING "Backport from NFS Underground 2"; `NFSU2_AO=1` by hand for tests) | `apply_fx` sets `NFSU2_AO`, `NFSU2_BLOOM`; `nv2a_post.m: load_settings` | `[post] ... bloom 0.00` (Off), `ambient occlusion on` (AO); Off: bright -1.81, diff 1.84 / 7.3 %; AO: bright -1.29 against Bloom, diff 1.34 / 2.7 % | the default (Off) is the original look. GPU: Off 8.67, Bloom 8.66, AO 13.42 (about +5 ms for AO) | proven. The default is the owner's choice, see section 6 |
 
 ### Sound
 
@@ -100,6 +100,10 @@ constant 61 at 60 (PORTING, "Game clock: Xbox step lock").
   stopped at 13 s while the 60 run was still at 1 m/s: any contact decides differently. This agrees with the 1-3 % of
   the study. One scripted drive, no Career or replay.
 - Verdict: **proven as an experimental tweak.** The kit's "better, not worse" is not claimed for it: it changes the game.
+
+Owner's play test of 0.2.1 (2026-12-17, M1 Pro, pad, recorded): with the 60 fps tweak, Resolution Scale 3x held 60 fps;
+4x dipped to about 50 fps with many lights or particles on screen. The Resolution Scale help now says so (it fits the panel,
+`nfsu1_table` test).
 
 ## 4. Order and help text
 

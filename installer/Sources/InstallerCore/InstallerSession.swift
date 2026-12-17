@@ -274,6 +274,8 @@ public final class InstallerSession {
         }
         try? fm.removeItem(at: pathsIniURL)
         try? fm.removeItem(at: manifestURL)
+        // the player folder itself goes only when nothing is left in it (rmdir refuses a folder that is not empty)
+        _ = playerFolder.withUnsafeFileSystemRepresentation { $0.map { rmdir($0) } }
         return r.kept + r.refused
     }
 

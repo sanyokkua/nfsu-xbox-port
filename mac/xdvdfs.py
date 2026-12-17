@@ -50,7 +50,7 @@ class _Source:
 
     def __init__(self, path):
         try:
-            self._f = open(path, "rb")
+            self._f = open(path, "rb", buffering=0)  # no read-ahead: a file that shrinks must read short
             self.source_size = os.fstat(self._f.fileno()).st_size
             head = self._f.read(16)
         except OSError as e:
