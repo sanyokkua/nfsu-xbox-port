@@ -88,6 +88,11 @@ void xl_comb_capture(const uint32_t *regs, XlCombState *out)
     }
 }
 
+unsigned xl_debug_view(const XlCombState *cs)
+{
+    return (cs->w[XL_CS_STAGES] >> XL_VIEW_SHIFT) & 0xF;
+}
+
 unsigned xl_stage_mode(const XlCombState *cs, int t)
 {
     return (cs->w[XL_CS_STAGES] >> (5 * t)) & 0x1F;
@@ -774,8 +779,16 @@ int xl_emit_pixel(XlText *out, const XlCombState *cs, int atest_round)
                 t, t);
         }
     }
+    add(out, "    float4 c = xl_combine(st, in.col0, in.col1, in.fogv, P);\n");
+    {   /* a debug view (the freeze tool): one input in place of the combiner's result */
+        static const char *const view[XL_VIEW_COUNT] = {
+            NULL, "in.col0", "in.col1", "st[0]", "st[1]", "st[2]", "st[3]",
+            "float4(float3(saturate(in.fogv)), 1.0)", "float4(in.col0.aaa, 1.0)", "float4(1.0)" };
+        unsigned v = xl_debug_view(cs);
+        if (v && v < XL_VIEW_COUNT)
+            add(out, "    c = float4((%s).rgb, 1.0);\n", view[v]);
+    }
     add(out,
-        "    float4 c = xl_combine(st, in.col0, in.col1, in.fogv, P);\n"
         "    if (P.test.z != 0.0 && in.zw.y > 0.0) {\n"
         "        float z = in.zw.x / in.zw.y;\n"
         "        if (z < P.zrange.x || z > P.zrange.y) discard_fragment();\n"

@@ -25,6 +25,19 @@ void nv2a_mtl_host_gate(void);          /* blocks while GPU work is not allowed 
 extern void (*nv2a_mtl_overlay_hook)(void *command_buffer, void *texture);
 extern volatile int nv2a_mtl_fps_overlay;
 
+/* NFSU2's speed blur: 1 drops the composite of the 320x240 blur target over the picture
+ * (Motion Blur Off), 0 draws it (the title's own, the default). Read at every draw. */
+extern volatile int nv2a_mtl_no_speed_blur;
+/* Proof tool: write the next presented picture (and the RECOMP_GL_DUMP_SURF targets) as
+ * <stem>.bmp at the next flip. Any thread. */
+void nv2a_mtl_shot(const char *stem);
+/* Freeze tool (tests only): the draw controls, as "key=value" lines; NULL turns them off. Taken at the next flip.
+ * hide=/only=/pick=<idx list, a-b ranges>  match=shp:<stage word hex>  view=final|v0|v1|t0..t3|fog|a|white
+ * blend=/ztest=/zwrite=/fog=<0|1>  vconst=<idx>:x,y,z,w  dump=<file> (the next frame's draw list; consts=<idx list>
+ * adds those vertex constants). view and the overrides apply to the picked or matched draws, or to every draw when
+ * neither is given. Any thread. */
+void nv2a_mtl_debug_ctl(const char *text);
+
 #ifdef __cplusplus
 }
 #endif

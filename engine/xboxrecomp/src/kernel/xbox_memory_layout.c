@@ -1192,6 +1192,8 @@ int nv2a_exec_busy_percent(void)
     return (int)InterlockedCompareExchange(&s_pb_load_pct, 0, 0);
 }
 
+extern void nv2a_pb_freeze_tick(void);
+
 static DWORD WINAPI nv2a_ack_thread(LPVOID param)
 {
     volatile uint32_t *regs = (volatile uint32_t *)param;
@@ -1322,6 +1324,7 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
                 }
             }
         }
+        nv2a_pb_freeze_tick();          /* the freeze tool's redraw; nothing unless held */
         if (s_nv2a_trace && !xbox_log_quiet()) {
             static uint32_t last_start = 0xFFFFFFFFu;
             uint32_t start = *(volatile uint32_t *)((char *)regs + 0x600800);

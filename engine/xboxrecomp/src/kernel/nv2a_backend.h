@@ -168,4 +168,14 @@ int nv2a_backend_decode_texture(const Nv2aTexture *tex, uint32_t *argb_out);
  * the semaphore context DMA object through RAMIN. */
 void nv2a_pb_set_semaphore_target(uint32_t guest_va);
 
+/* Freeze tool (tests only; nothing happens until nv2a_pb_freeze_record(1)).
+ * record: keep the methods of the last complete frame (up to its FLIP_STALL).
+ * hold: while on (the title is stopped), the executor's thread runs that frame
+ * again every 1/60 s, without the semaphore, trap and flip-counter side effects,
+ * so the picture keeps redrawing with the renderer's debug settings. Any thread. */
+void nv2a_pb_freeze_record(int on);
+void nv2a_pb_freeze_hold(int on);
+void nv2a_pb_freeze_tick(void);                 /* the executor's thread, each pass */
+void nv2a_pb_freeze_note_run(uint32_t subch, uint32_t method, int noninc, const uint32_t *words, uint32_t count);
+
 #endif /* NV2A_BACKEND_H */
