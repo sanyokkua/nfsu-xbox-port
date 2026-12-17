@@ -4,7 +4,7 @@ NFS Underground for Mac
 You need: an Apple Silicon Mac (M1 or newer) with macOS 15 or later, about 2.5 GB of free disk space, and your own disc
 image (.iso) of Need for Speed: Underground for the original Xbox, USA.
 
-1. Drag "NFS Underground Installer" to Applications and open it.
+1. Open "NFS Underground Installer" right here in this disk image. There is no need to copy it to Applications.
    The first time, macOS blocks it (it isn't signed by Apple): open System Settings > Privacy & Security,
    scroll down and click "Open Anyway" next to the installer, then confirm.
 2. Drop your disc image (or a folder with the game's files) on the installer window, or click to choose it.
@@ -22,5 +22,8 @@ image (.iso) of Need for Speed: Underground for the original Xbox, USA.
    In a race, opening the menu pauses the game.
 
 Your files: ~/Library/Application Support/NFS Underground (the game's saves are in saves/xboxrecomp/UDATA).
+
+The installer is not a launcher: the game runs without it. If you copied it somewhere, it is safe to delete. To update or
+remove the game later, open the installer from this disk image (or a newer one) again.
 
 This DMG holds no game code and no game data. Details, credits and the source: https://github.com/sanyokkua/nfsu-xbox-port
