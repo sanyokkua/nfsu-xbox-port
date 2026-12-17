@@ -23,24 +23,41 @@ import sys
 from .config import va_to_file_offset, is_code_address
 from . import config as _config
 from .disasm import Disassembler
+from .lifter import ANY_WIDTH_SETTERS, EFLAGS_STATE
+from .lifter import _edge_flag_stmt, flag_bit_exprs
 from .lifter import (Lifter, lift_basic_block, detect_seh_helpers,
                      _RESULT_SNAPSHOT_SETTERS, _as_addr_set,
                      detect_setjmp_helpers, _func_ident, _operand_width)
 
 
-def _merge_flag_states(states):
+_ANY_WIDTH_BASE = {marker: kind for kind, marker in ANY_WIDTH_SETTERS.items()}
+# Join states that answer only some conditions (see _merge_flag_states).
+_JOIN_MARKERS = frozenset(ANY_WIDTH_SETTERS.values()) | {"__zf_from_dest"}
+
+
+def _merge_flag_states(states, markers=True):
     """Merge comparable snapshots without requiring identical source operands.
 
     CMP/TEST save their operands into function-local _fa/_fb/_fas/_fbs at
     runtime. A shared consumer can use whichever predecessor executed. Keep
     operation and width equal because sign/parity handling depends on them;
     arithmetic states still reconstruct operands and cannot use this merge.
+
+    Paths that set the flags in ways no one expression answers (`sub` and `cmp`,
+    `test` and `cmp`, `inc` and `add`) give the materialized state: each path
+    writes its flags into _e*f at its end (_materialized_state). With markers
+    off, the partial markers below are skipped for it as well.
     """
     if not states or any(not state or not state[0] for state in states):
         return None
     first = states[0]
     if all(state == first for state in states[1:]):
         return first
+    if not markers:
+        from .lifter import SSE_COMPARES
+        if not (first[0] in SSE_COMPARES
+                and all(kind in SSE_COMPARES for kind, _ in states[1:])):
+            return _materialized_state(states)
     # comiss/ucomiss (ss and sd) all snapshot into the same _fca/_fcb, so a
     # consumer after a join reads whichever compare ran. The operands only
     # feed the comment. Refusing this merge turned the jb after two comiss
@@ -49,16 +66,42 @@ def _merge_flag_states(states):
     if first[0] in SSE_COMPARES:
         if all(kind in SSE_COMPARES for kind, _ in states[1:]):
             return first
+        return _materialized_state(states)
+    kind = _ANY_WIDTH_BASE.get(first[0], first[0])
+    if kind in ("cmp", "test") and len(first[1]) == 2:
+        widths = set()
+        for setter, ops in states:
+            if _ANY_WIDTH_BASE.get(setter, setter) != kind or len(ops) != 2:
+                return _materialized_state(states)
+            widths.add(None if setter in _ANY_WIDTH_BASE
+                       else _operand_width(ops[0]) or _operand_width(ops[1]))
+        if len(widths) == 1 and None not in widths:
+            return first
+        # The edges compare at different widths: `cmp cl, 5` on one and
+        # `cmp edi, eax` on the other, both feeding one jne. The snapshot
+        # already holds each edge's operands zero- and sign-extended from its
+        # own width, so every condition read from it is exact on both edges --
+        # except SF, the top bit of the result at the compare's width, which a
+        # single expression cannot know. The marker carries that restriction
+        # to _make_condition. Refusing the merge instead lifted the jne to the
+        # `_flags` fallback, never taken: every part passed the shop filter.
+        return (ANY_WIDTH_SETTERS[kind], first[1])
+    return _merge_zero_flag(states) or _materialized_state(states)
+
+
+def _materialized_state(states):
+    """The join state of paths that each write their own flags.
+
+    Its operands are the flags every path can write (letters of ZCSOP, a
+    tuple); a consumer needing another one gets no condition and a warning.
+    """
+    if any(not state or not state[0] for state in states):
         return None
-    if first[0] in ("cmp", "test") and len(first[1]) == 2:
-        width = _operand_width(first[1][0]) or _operand_width(first[1][1])
-        for kind, ops in states[1:]:
-            if kind != first[0] or len(ops) != 2:
-                return None
-            if (_operand_width(ops[0]) or _operand_width(ops[1])) != width:
-                return None
-        return first
-    return _merge_zero_flag(states)
+    common = None
+    for setter, ops in states:
+        bits = set(flag_bit_exprs(setter, ops))
+        common = bits if common is None else common & bits
+    return (EFLAGS_STATE, tuple(b for b in "ZCSOP" if b in common))
 
 
 def _merge_zero_flag(states):
@@ -92,7 +135,7 @@ def _merge_zero_flag(states):
     return ("__zf_from_dest", [states[0][1][0]])
 
 
-def _incoming_flag_state(sources, known, is_entry):
+def _incoming_flag_state(sources, known, is_entry, markers=True):
     """The flag state a block inherits, or None when it cannot be known.
 
     A predecessor with no computed state yet makes the result unknown rather
@@ -102,7 +145,7 @@ def _incoming_flag_state(sources, known, is_entry):
         return None
     if not all(p in known for p in sources):
         return None
-    return _merge_flag_states([known[p] for p in sources])
+    return _merge_flag_states([known[p] for p in sources], markers)
 
 
 def write_if_changed(path, text):
@@ -591,6 +634,10 @@ class FunctionTranslator:
         self.trace_functions = set(trace_functions or ())
         self.force_returns = dict(force_returns or {})
         self.disasm = Disassembler()
+        # Join consumers left on the `_flags` fallback (one line each), and
+        # the count of other fallbacks (no flag state at all).
+        self.flag_join_warnings = []
+        self.flag_fallbacks = 0
         self.lifter = Lifter(func_db=func_db, label_db=label_db, abi_db=abi_db,
                              xbe_data=xbe_data, seh_prolog=seh_prolog,
                              setjmp_fn=setjmp_fn, longjmp_fn=longjmp_fn,
@@ -1408,6 +1455,58 @@ class FunctionTranslator:
         if "thiscall" in name or func_info.get("calling_convention") == "thiscall":
             return "thiscall"
         return "cdecl"
+
+    def _plan_flag_edges(self, blocks, preds, incoming, out, reads):
+        """{block: flags it writes at its end} for joins that materialize.
+
+        A block hands its flags over when a successor inherits the
+        materialized state and the block itself has real flags (one that
+        already holds the materialized state has them in _e*f). Only the flags
+        some consumer reads from that state are written.
+        """
+        plan = {}
+        for bb in blocks:
+            state = incoming.get(bb.start)
+            if not state or state[0] != EFLAGS_STATE:
+                continue
+            for p in preds[bb.start]:
+                own = out.get(p)
+                if own and own[0] != EFLAGS_STATE:
+                    plan.setdefault(p, set()).update(
+                        set(flag_bit_exprs(*own)) & set(reads))
+        return {p: "".join(b for b in "ZCSOP" if b in bits)
+                for p, bits in plan.items() if bits}
+
+    def _warn_flag_misses(self, name, misses, preds, incoming, out):
+        """Warn, loudly, of each join consumer left on the `_flags` fallback.
+
+        A consumer that reads the materialized state, or a join marker, or
+        that sits at a join where some paths have known flags and others not,
+        lifts to `_flags` -- a never-taken branch or a 0. Consumers with no
+        flag state at all (a function entered mid-code, data decoded as code)
+        are not joins and are only counted.
+        """
+        starts = sorted(incoming)
+        for addr, mnemonic, setter in misses:
+            k = bisect.bisect_right(starts, addr) - 1
+            b = starts[k] if k >= 0 else None
+            reason = None
+            if setter == EFLAGS_STATE:
+                reason = "a path cannot give the flag it reads"
+            elif setter in _JOIN_MARKERS:
+                reason = f"the join marker {setter} cannot answer it"
+            elif setter is None and b is not None:
+                states = [out.get(p) for p in preds.get(b, ())]
+                if (len(states) > 1 and any(states)
+                        and not all(states)):
+                    reason = "a path into the join has unknown flags"
+            if reason:
+                msg = (f"WARNING flag join: {name} 0x{addr:08X} {mnemonic}:"
+                       f" {reason}; lifted to the _flags fallback")
+                self.flag_join_warnings.append(msg)
+                print("  " + msg, file=sys.stderr)
+            else:
+                self.flag_fallbacks += 1
 
     _CARRY_CC = frozenset({
         "b", "nae", "c", "ae", "nb", "nc", "be", "na", "a", "nbe",
@@ -2390,6 +2489,12 @@ class FunctionTranslator:
         # corrupts multi-word arithmetic (add/adc pairs) and the shr/adc
         # idiom MSVC emits for odd trailing elements.
         self.lifter.needs_cf = has_carry
+        # Whether a jb/jae with no flag state reads _cf: decided here, so a
+        # join that switches _cf on later does not change those branches.
+        self.lifter.cf_fallback = has_carry
+        # A join that materializes its flags declares its _e*f here, and _cf
+        # when a path hands over a carry (both decided after the flag pass).
+        flag_decl_at = len(lines)
         self.lifter.publishes_ebp = self._func_owns_a_frame(instructions)
 
         # SSE and MMX are architectural state, declared globally by the
@@ -2491,28 +2596,84 @@ class FunctionTranslator:
         # settled_state onto the dict that pass fills is what makes the two
         # cases one loop: it then reads exactly the states it has computed
         # itself, which is what this function did before the probe existed.
-        out_state = {}
-        settled_state = out_state
-        if any(p >= bb.start for bb in blocks for p in preds[bb.start]):
-            saved_unimplemented = {
-                k: list(v) for k, v in self.lifter.unimplemented.items()
-            }
-            for _ in range(3):
+        #
+        # The pass also always runs once without a back edge now: a join
+        # whose paths set the flags differently (`sub` on one, `cmp` on the
+        # other) has each of those paths write its flags at its end, and that
+        # must be known before the first of them is emitted.
+        has_back_edge = any(p >= bb.start for bb in blocks
+                            for p in preds[bb.start])
+        saved_unimplemented = {
+            k: list(v) for k, v in self.lifter.unimplemented.items()
+        }
+
+        def settle(markers):
+            states = {}
+            for _ in range(8 if has_back_edge else 1):
+                self.lifter.flag_misses = []
+                self.lifter.eflags_reads = set()
                 changed = False
                 for bb in blocks:
                     incoming = _incoming_flag_state(
-                        preds[bb.start], out_state, bb.start == start)
+                        preds[bb.start], states, bb.start == start, markers)
                     _, new_out = lift_basic_block(
                         self.lifter, bb, flag_state=incoming)
-                    if out_state.get(bb.start) != new_out:
-                        out_state[bb.start] = new_out
+                    if states.get(bb.start) != new_out:
+                        states[bb.start] = new_out
                         changed = True
                 if not changed:
                     break
-            self.lifter.unimplemented.clear()
-            self.lifter.unimplemented.update(saved_unimplemented)
-            settled_state = out_state
-            out_state = {}
+            return states
+
+        markers = True
+        settled_state = settle(markers)
+        # The cheap join markers (one _fa/_fb pair for compares of different
+        # widths, ZF from a shared target register) answer only some conditions.
+        # When a consumer asks one of them something it cannot answer, the
+        # function's joins materialize their flags instead.
+        # A miss on the materialized state retries too: a marker merged at
+        # an earlier join may have hidden a flag every path could give.
+        if any(setter in _JOIN_MARKERS or setter == EFLAGS_STATE
+               for _, _, setter in self.lifter.flag_misses):
+            markers = False
+            settled_state = settle(markers)
+
+        # The states emission will use, and the reads and misses collected
+        # from exactly those (the settle rounds may stop before a fixed point).
+        incoming_state = {
+            bb.start: _incoming_flag_state(preds[bb.start], settled_state,
+                                           bb.start == start, markers)
+            for bb in blocks}
+        self.lifter.flag_misses = []
+        self.lifter.eflags_reads = set()
+        for bb in blocks:
+            lift_basic_block(self.lifter, bb,
+                             flag_state=incoming_state[bb.start])
+        flag_misses = list(self.lifter.flag_misses)
+        eflags_reads = set(self.lifter.eflags_reads)
+        self.lifter.unimplemented.clear()
+        self.lifter.unimplemented.update(saved_unimplemented)
+        edge_bits = self._plan_flag_edges(blocks, preds, incoming_state,
+                                          settled_state, eflags_reads)
+        if edge_bits:
+            decls = ["    int _ezf = 0, _ecf = 0, _esf = 0, _eof = 0, _epf = 0;"
+                     " /* flags a join's paths hand over */",
+                     "    (void)_ezf; (void)_ecf; (void)_esf; (void)_eof; (void)_epf;"]
+            if (not self.lifter.needs_cf
+                    and any("_cf" in (_edge_flag_stmt(*settled_state[p], bits) or "")
+                            for p, bits in edge_bits.items())):
+                self.lifter.needs_cf = True
+                decls.append("    int _cf = 0; /* carry flag, handed to a join */")
+            lines[flag_decl_at:flag_decl_at] = decls
+            joins = sorted(b for b, st in incoming_state.items()
+                           if st and st[0] == EFLAGS_STATE
+                           and any(p in edge_bits for p in preds[b]))
+            print(f"  [flag-join] {name}: "
+                  + ", ".join(f"0x{b:08X}" for b in joins)
+                  + f" materialized ({''.join(sorted(eflags_reads)) or '-'})")
+        self._warn_flag_misses(name, flag_misses, preds, incoming_state,
+                               settled_state)
+        out_state = {}
 
         for bb in blocks:
             # Emit label if this block is a branch target
@@ -2529,11 +2690,9 @@ class FunctionTranslator:
             # states come from the pre-pass above, so a back edge's
             # predecessor is known here even though it sits later in address
             # order.
-            incoming = _incoming_flag_state(preds[bb.start], settled_state,
-                                            bb.start == start)
-
             stmts, out_state[bb.start] = lift_basic_block(
-                self.lifter, bb, flag_state=incoming)
+                self.lifter, bb, flag_state=incoming_state[bb.start],
+                edge_bits=edge_bits.get(bb.start))
             for stmt in stmts:
                 lines.append(f"    {stmt}")
             bypass = debug_slide_bypasses.get(bb.last_insn.address)
@@ -2547,6 +2706,14 @@ class FunctionTranslator:
                 lines.append("    return; /* trap ends recovered control flow */")
 
             lines.append(f"")
+
+        # The flag pass did not settle: a join may have been planned from
+        # states the emitted blocks do not have. Say so.
+        if any(out_state.get(b) != settled_state.get(b) for b in out_state):
+            msg = (f"WARNING flag join: {name}: flag states did not settle;"
+                   f" a join's flags may be wrong")
+            self.flag_join_warnings.append(msg)
+            print("  " + msg, file=sys.stderr)
 
         # Continue into the next function when control runs off the bottom.
         if fallthrough_target is not None:
@@ -3031,6 +3198,7 @@ class BatchTranslator:
         }
         stats["unresolved_stubs"] = len(unresolved)
         stats["manual_functions"] = len(manual_decls)
+        stats["flag_join_warnings"] = len(getattr(self.translator, "flag_join_warnings", ()))
         # Instructions the lifter has no translation for become a comment, and
         # a comment is a silent no-op. Surfacing the tally is the difference
         # between "bsf is unimplemented" being a line of build output and being
