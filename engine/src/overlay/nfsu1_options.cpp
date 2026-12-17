@@ -127,7 +127,8 @@ static const OverlayRow g_rows[] = {
   {OV_GRAPHICS, 0, "Resolution Scale",
    "Draws the game with more dots than the Xbox did.", "A sharper picture in races and menus. Movies stay as they were.",
    "Bigger scales need a faster Mac and more graphics memory (8x: about 1 GB). If the Mac cannot keep up, the whole game "
-   "runs slower; on an M1 Pro, 6x still holds 30 fps and 4x holds 60. Also in the game: Options > Camera.",
+   "runs slower. On an M1 Pro: 30 fps holds up to 6x; with 60 fps, 3x is steady and 4x dips in heavy effects. "
+   "Also in the game: Options > Camera.",
    k_scale, COUNT(k_scale), 5, 0, 0, 0, 0, 0, get_scale, set_scale, 0, 0, 0},
   {OV_GRAPHICS, 0, "Picture",
    "Chooses the shape of the picture. 4:3 is the Xbox's own; 16:9 and Screen show more at the sides.",

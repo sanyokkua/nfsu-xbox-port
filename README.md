@@ -225,6 +225,10 @@ Measured on a MacBook Pro M1 Pro (32 GB), macOS 27, 3456x2234 display, in races:
 
 - The races are paced by frames, as on the Xbox. A Mac that can't draw a frame in time makes the whole game slower, not just
   the picture: choose a lower Resolution Scale if the FPS counter shows less than 30 (or 60 with the tweak).
+- **Play test on that Mac (2026-12-17, 0.2.1, 60 fps tweak):** 3x held 60 fps all the time. 4x held 60 too, but with a lot
+  of lights or particles (smoke, sparks) it dipped to about 50 fps, and the game slowed a little with it. At 30 fps, 6x
+  holds (measured above); the player expects 8x to feel fine at 30 fps too, though the bench shows it about 8 % slow.
+  **Advice:** with 60 fps choose 3x, or 4x if short dips are fine; at 30 fps up to 6x.
 - Each scale gives exactly the same race (checked step by step).
 - Install: 2 minutes 14 seconds. The game itself (the process) peaks at about 0.47 GB of memory.
 - Older Macs (M1, M2 without Pro), external displays and 60 Hz-only displays were not measured.

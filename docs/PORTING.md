@@ -1308,3 +1308,15 @@ a pause the player opened. Left as a known limit; the next step is to find the p
   (overlay shots), so they are unchanged.
 - **Disc reader** (NFSU2 `4181043`): `test_short_read_after_open` failed here too on Python 3.14 and 3.15; fixed the same way.
 - **Installer** (NFSU2 `8f99ac0`, `cdf454e`, `9eef380`): applied; Swift tests 113/113.
+
+## Play test of 0.2.1 (2026-12-17)
+
+The owner played 0.2.1 with a pad (about 9 minutes: Quick Race circuits, a drift and a drag event, Career menus, the
+settings menu) and recorded it. A frame review of the whole recording found no glitches: road shading under overpasses
+is even (Bloom + AO is gone), the HUD sits at the screen edges, menus and the settings menu draw right.
+
+Performance on the MacBook Pro M1 Pro with the 60 fps tweak, as the owner saw it on the FPS counter: 3x held 60 fps all
+the time; 4x held 60 but dipped to about 50 fps with many lights or particles on screen, and the game slowed a little
+with it (expected under the step lock). At 30 fps the bench already showed 6x holding (20 ms GPU) and 8x at 28 fps; the
+owner expects 8x to feel fine at 30 fps (not measured again). Advice in the README and the Resolution Scale help: with
+60 fps choose 3x, or 4x if short dips are fine; at 30 fps up to 6x. No game runs were made for this section.

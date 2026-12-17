@@ -14,6 +14,9 @@ saves and settings stay.
 - **Installer**: the update screen's changelog scrolls and shows wrapped lines whole; Remove with "delete my saves" no
   longer leaves an empty folder.
 - Races, physics and pictures are otherwise unchanged (checked step by step against 0.2.0, below).
+- **Play-tested** with a pad (Quick Race circuits, drift, drag and Career, 2026-12-17): no glitches. With the 60 fps tweak
+  on an M1 Pro, 3x stays at 60 fps; 4x dips to about 50 fps when many lights or particles are on screen. The Resolution
+  Scale help and the README say so.
 
 ### Technical
 

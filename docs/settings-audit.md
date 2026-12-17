@@ -101,6 +101,10 @@ constant 61 at 60 (PORTING, "Game clock: Xbox step lock").
   the study. One scripted drive, no Career or replay.
 - Verdict: **proven as an experimental tweak.** The kit's "better, not worse" is not claimed for it: it changes the game.
 
+Owner's play test of 0.2.1 (2026-12-17, M1 Pro, pad, recorded): with the 60 fps tweak, Resolution Scale 3x held 60 fps;
+4x dipped to about 50 fps with many lights or particles on screen. The Resolution Scale help now says so (it fits the panel,
+`nfsu1_table` test).
+
 ## 4. Order and help text
 
 - Order: all 16 rows rise from the original/off/lowest on the left; Gamma and Picture keep the original first;
