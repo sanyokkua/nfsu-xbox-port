@@ -95,6 +95,17 @@ class MigrateSettings(Base):
         text = "".join("%s=v_%s\n" % (n, k) for n, k in zip(want, OLD_KEYS)) + "blur=1\n"
         self.assertEqual((rc, read(ini)), (0, text))
 
+    def test_bloom_and_ao_becomes_bloom(self):
+        """Bloom + AO (ssao) was removed in 0.2.1; a saved one loads as Bloom, also from a 0.1.x effects line."""
+        ini = os.path.join(self.t, "settings.ini")
+        write(ini, "NFSU2_EFFECTS=ssao\nNFSU2_VOLUME=7\n")
+        rc, out = bash('migrate_settings "%s"; migrate_settings "%s"' % (ini, ini), self.env)
+        self.assertEqual((rc, read(ini)), (0, "NFSU2_EFFECTS=bloom\nNFSU2_VOLUME=7\n"))
+        self.assertEqual(len([l for l in out if "is now Bloom" in l]), 1)
+        write(ini, "effects=ssao\n")
+        rc, out = bash('migrate_settings "%s"' % ini, self.env)
+        self.assertEqual((rc, read(ini)), (0, "NFSU2_EFFECTS=bloom\n"))
+
     def test_no_file_is_not_an_error_and_is_not_created(self):
         ini = os.path.join(self.t, "none.ini")
         rc, _ = bash('migrate_settings "%s"' % ini, self.env)

@@ -186,6 +186,11 @@ migrate_settings() {
         line="$new=${line#*=}"
       fi
     fi
+    if [ "$line" = "NFSU2_EFFECTS=ssao" ]; then
+      changed=1
+      echo "LOG Settings: Effects Bloom + AO is now Bloom (AO was removed in 0.2.1)."
+      line="NFSU2_EFFECTS=bloom"
+    fi
     printf '%s\n' "$line" >>"$file.part" || { rm -f "$file.part"; echo "LOG Settings: could not be written, left as they were."; return 0; }
   done <"$file"
   if [ "$changed" = 1 ]; then
