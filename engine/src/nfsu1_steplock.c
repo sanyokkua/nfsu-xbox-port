@@ -33,6 +33,26 @@
  *   NFSU1_STALL=<g>:<ms>   sleep that long after green step g (a deterministic host hitch, for proofs).
  *   NFSU1_MEMDUMP=<dir>:<step>,<step>...  guest RAM at those race steps, for finding state (diagnostic).
  *   NFSU1_FLIP_STATS=1     every 600 flips: the flip interval in vblanks (histogram) and in wall ms (p50/p95/max).
+ *   NFSU1_PAD_RECORD=<file>  write pad 1 as the title reads it, one line each time it changes: game step, race step
+ *                          (-1 outside a race), then the 18 bytes of XINPUT_GAMEPAD in hex. For replaying a person's
+ *                          drive in tests.
+ *   NFSU1_PAD_REPLAY=<file>  play such a file back instead of the pad: outside a race by game step, in a race by race
+ *                          step (exact under the step lock).
+ *   NFSU1_SHOTS=<stem>:<step>,<step>...  the picture of those race steps as <stem>_r<step>.bmp (the renderer writes it
+ *                          at the next flip, with the RECOMP_GL_DUMP_SURF targets), for before/after comparisons.
+ *   NFSU1_FREEZE=<r>       freeze and tweak, for render bugs: stop the game before the step after race step r (the
+ *                          picture NFSU1_SHOTS's r shows; use with NFSU1_PAD_REPLAY or NFSU1_PAD_STEPS to get there)
+ *                          and redraw the last frame the GPU received every 1/60 s (the executor replays its methods,
+ *                          without fences, traps and flip counters), so draw controls show at once.
+ *   NFSU1_DEBUG_CTL=<file> the control file, read again whenever it changes (also while running). One key=value a line:
+ *                          renderer: hide=, only=, pick= <draw indices, a-b ranges>; match=shp:<stage word hex>;
+ *                          view=final|v0|v1|t0|t1|t2|t3|fog|a|white (that input instead of the combiner's result);
+ *                          blend=, ztest=, zwrite=, fog= <0|1>; vconst=<idx>:x,y,z,w; dump=<file> (the next frame's
+ *                          draw list: index, prim, counts, stage word, vp slot, targets, blend, depth, fog, textures,
+ *                          attribute pointers; consts=<idx list> adds those vertex constants). view and the
+ *                          overrides act on the picked or matched draws, else all.
+ *                          once per change: poke=<guest addr hex>:<bytes hex>; shot=<stem> (<stem>.bmp); step=1 (one
+ *                          step, then hold again); run=1 (go on). Draw indices count from 0 in each frame.
  *
  * The hooks (nfsu1_hooks.c) call in from the game thread (step, flip) and the vblank handler (count). */
 #include "nfsu1_game.h"
@@ -44,6 +64,7 @@
 #include <time.h>
 #include <pthread.h>
 #include <unistd.h>
+#include <sys/stat.h>
 
 #include <xbox/xboxrecomp.h>
 
@@ -391,6 +412,122 @@ static void stall(void)
     }
 }
 
+/* ---- pictures at race steps, freeze and tweak (tests only) ----------------------------------------------------- */
+
+/* The renderer's picture request and draw controls (mtl_renderer.h), the executor's frame replay (nv2a_backend.h);
+ * nothing without a renderer that has them. */
+__attribute__((weak)) void nv2a_mtl_shot(const char *stem) { (void)stem; }
+__attribute__((weak)) void nv2a_mtl_debug_ctl(const char *text) { (void)text; }
+extern void nv2a_pb_freeze_record(int on);
+extern void nv2a_pb_freeze_hold(int on);
+
+static void shots(void)
+{
+    static char stem[480];
+    static long at[64];
+    static int n = -1;
+    if (n < 0) {
+        const char *v = getenv("NFSU1_SHOTS"), *c;
+        n = 0;
+        if (v && (c = strchr(v, ':')) && (size_t)(c - v) < sizeof stem) {
+            memcpy(stem, v, (size_t)(c - v));
+            for (c++; *c && n < 64; ) {
+                char *e;
+                at[n++] = strtol(c, &e, 10);
+                c = *e == ',' ? e + 1 : e + strlen(e);
+            }
+        }
+    }
+    for (int i = 0; i < n; i++)
+        if (at[i] == s_race_step) {
+            char path[512];
+            snprintf(path, sizeof path, "%s_r%05ld", stem, s_race_step);
+            nv2a_mtl_shot(path);
+        }
+}
+
+/* The control file, read again when it changes: its draw controls go to the renderer; poke, shot, step and run act
+ * once per change. Returns 1 for step, 2 for run, else 0. */
+static int ctl_poll(void)
+{
+    static const char *path;
+    static struct timespec seen;
+    static int init_done;
+    struct stat st;
+    char *text, *line;
+    FILE *f;
+    long n;
+    int act = 0;
+
+    if (!init_done) {
+        init_done = 1;
+        path = getenv("NFSU1_DEBUG_CTL");
+    }
+    if (!path || !*path || stat(path, &st) != 0
+        || (st.st_mtimespec.tv_sec == seen.tv_sec && st.st_mtimespec.tv_nsec == seen.tv_nsec))
+        return 0;
+    seen = st.st_mtimespec;
+    if (!(f = fopen(path, "rb")))
+        return 0;
+    text = malloc(65537);
+    n = text ? (long)fread(text, 1, 65536, f) : 0;
+    fclose(f);
+    if (!text)
+        return 0;
+    text[n] = 0;
+    nv2a_mtl_debug_ctl(text);
+    for (line = text; line && *line; line = strchr(line, '\n') ? strchr(line, '\n') + 1 : NULL) {
+        unsigned addr;
+        char arg[512];
+        if (sscanf(line, "poke=%x:%511[0-9a-fA-F]", &addr, arg) == 2) {
+            for (size_t k = 0; arg[k] && arg[k + 1]; k += 2) {
+                unsigned b;
+                sscanf(arg + k, "%2x", &b);
+                *((volatile uint8_t *)xbox_GetMemoryOffset() + addr + k / 2) = (uint8_t)b;
+            }
+            fprintf(stderr, "[freeze] poke %08X: %s\n", addr, arg);
+        } else if (sscanf(line, "shot=%511[^\n]", arg) == 1) {
+            nv2a_mtl_shot(arg);
+        } else if (!strncmp(line, "step=1", 6)) {
+            act = 1;
+        } else if (!strncmp(line, "run=1", 5)) {
+            act = 2;
+        }
+    }
+    free(text);
+    fprintf(stderr, "[freeze] control file read (race step %ld)\n", s_race_step);
+    return act;
+}
+
+/* NFSU1_FREEZE=<r>: hold the game before the step after race step r, so the picture is that of NFSU1_SHOTS's r,
+ * and let the executor redraw it until the control file says step=1 (one more step, then hold) or run=1. */
+static void freeze(void)
+{
+    static long at = -2;
+    if (at == -2) {
+        const char *v = getenv("NFSU1_FREEZE");
+        at = v && *v ? strtol(v, NULL, 10) : -1;
+        if (at >= 0)
+            nv2a_pb_freeze_record(1);
+    }
+    if (at < 0 || s_race_step != at + 1) {
+        ctl_poll();
+        return;
+    }
+    fprintf(stderr, "[freeze] held after race step %ld\n", at);
+    nv2a_pb_freeze_hold(1);
+    for (;;) {
+        int act = ctl_poll();
+        if (act) {
+            at = act == 1 ? s_race_step : -1;
+            break;
+        }
+        usleep(20000);
+    }
+    nv2a_pb_freeze_hold(0);
+    fprintf(stderr, "[freeze] %s\n", at >= 0 ? "one step" : "running");
+}
+
 /* After the title's step. Lines are written for the state the previous loop iteration left (the car moves later in
  * the loop), tagged with this step's numbers. */
 void nfsu1_steplock_after_step(void)
@@ -413,7 +550,9 @@ void nfsu1_steplock_after_step(void)
         s_green_step = -1;
     if (s_race_step >= 0) {
         memdump();
+        shots();
         stall();
+        freeze();
         nfsu1_overlay_test_step(s_race_step);
     }
     if (!s_log)
@@ -514,6 +653,107 @@ static void pad_parse(void)
         fprintf(stderr, "[steplock] pad script by race step: %d entries\n", s_pad_n);
 }
 
+/* ---- pad record and replay (NFSU1_PAD_RECORD / NFSU1_PAD_REPLAY) ------------------------------------------------- */
+
+typedef struct { unsigned long long step; long race; uint8_t pad[18]; } PadRec;
+static FILE *s_rec;
+static int s_rec_on = -1;
+static uint8_t s_rec_last[18];
+static PadRec *s_play;
+static size_t s_play_n, s_play_menu, s_play_race;
+static uint8_t s_play_held[18];
+static int s_play_on = -1;
+
+static void pad_record(const uint8_t *x)
+{
+    if (s_rec_on < 0) {
+        const char *f = getenv("NFSU1_PAD_RECORD");
+        s_rec = f && *f ? fopen(f, "w") : NULL;
+        s_rec_on = s_rec != NULL;
+        if (s_rec_on) {
+            memset(s_rec_last, 0xFF, sizeof s_rec_last);
+            fprintf(stderr, "[steplock] recording pad 1 to %s\n", f);
+        }
+    }
+    if (!s_rec_on || !memcmp(x, s_rec_last, 18))
+        return;
+    memcpy(s_rec_last, x, 18);
+    fprintf(s_rec, "%llu %ld ", s_steps, s_race_step);
+    for (int i = 0; i < 18; i++)
+        fprintf(s_rec, "%02x", x[i]);
+    fputc('\n', s_rec);
+    fflush(s_rec);
+}
+
+static void pad_replay_load(void)
+{
+    const char *f = getenv("NFSU1_PAD_REPLAY");
+    FILE *in = f && *f ? fopen(f, "r") : NULL;
+    char hex[64];
+    size_t cap = 0;
+    s_play_on = 0;
+    if (!in)
+        return;
+    for (;;) {
+        PadRec e;
+        int i, ok = 1;
+        if (fscanf(in, "%llu %ld %63s", &e.step, &e.race, hex) != 3)
+            break;
+        if (strlen(hex) != 36)
+            continue;
+        for (i = 0; i < 18; i++) {
+            unsigned v;
+            ok &= sscanf(hex + 2 * i, "%2x", &v) == 1;
+            e.pad[i] = (uint8_t)v;
+        }
+        if (!ok)
+            continue;
+        if (s_play_n == cap) {
+            PadRec *grown;
+            cap = cap ? cap * 2 : 1024;
+            if (!(grown = realloc(s_play, cap * sizeof *s_play)))
+                break;
+            s_play = grown;
+        }
+        s_play[s_play_n++] = e;
+    }
+    fclose(in);
+    s_play_on = s_play_n > 0;
+    fprintf(stderr, "[steplock] replaying %zu pad changes from %s\n", s_play_n, f);
+}
+
+/* The pad as it was at this point of the recording: in a race the last change at or before this race step, outside a
+ * race the last change at or before this game step (menus). Returns 0 when the recording has nothing yet. */
+static int pad_replay(uint8_t *x)
+{
+    size_t *at = s_race_step >= 0 ? &s_play_race : &s_play_menu;
+    const PadRec *hit = NULL;
+    if (s_play_on < 0)
+        pad_replay_load();
+    if (!s_play_on)
+        return 0;
+    while (*at < s_play_n) {
+        const PadRec *e = &s_play[*at];
+        int race = e->race >= 0;
+        if (race != (s_race_step >= 0)) {            /* skip the other phase's lines */
+            if (race && s_race_step < 0)
+                break;                              /* the race part waits for the race */
+            (*at)++;
+            continue;
+        }
+        if (race ? e->race > s_race_step : e->step > s_steps)
+            break;
+        hit = e;
+        (*at)++;
+    }
+    if (hit)
+        memcpy(s_play_held, hit->pad, 18);          /* the held state, reused until the next change */
+    else if (*at == 0)
+        return 0;
+    memcpy(x, s_play_held, 18);
+    return 1;
+}
+
 /* After the title's XInputGetState (sub_001ED1F7), on the game's own thread once per loop: in a race the script is
  * the pad's only input, buttons and sticks, keyed by the green step. Applied here and not in the USB report (which the
  * emulated controller builds on its own clock) so that a press always lands on the same step: the report path let a
@@ -527,9 +767,16 @@ void nfsu1_steplock_pad_state(uint32_t state)
     int i, b;
     if (s_pad_n < 0)
         pad_parse();
-    if (s_race_step < 0 || !s_pad_n || !state)
+    if (!state)
         return;
     x = (uint8_t *)xbox_GetMemoryOffset() + state;
+    pad_record(x + 4);
+    if (pad_replay(x + 4)) {
+        G32(state) = 0x40000000u + ++packet;
+        return;
+    }
+    if (s_race_step < 0 || !s_pad_n)
+        return;
     memset(x + 4, 0, 18);
     for (i = 0; r >= 0 && i < s_pad_n; i++)
         if (r >= s_pad[i].at && r < s_pad[i].at + s_pad[i].hold) {
