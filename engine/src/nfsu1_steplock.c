@@ -479,10 +479,11 @@ static int ctl_poll(void)
     for (line = text; line && *line; line = strchr(line, '\n') ? strchr(line, '\n') + 1 : NULL) {
         unsigned addr;
         char arg[512];
-        if (sscanf(line, "poke=%x:%511[0-9a-fA-F]", &addr, arg) == 2) {
+        if (sscanf(line, "poke=%x:%511[^ \t\r\n]", &addr, arg) == 2) {
             for (size_t k = 0; arg[k] && arg[k + 1]; k += 2) {
                 unsigned b;
-                sscanf(arg + k, "%2x", &b);
+                if (sscanf(arg + k, "%2x", &b) != 1)
+                    break;                              /* the bytes end at the first non-hex pair */
                 *((volatile uint8_t *)xbox_GetMemoryOffset() + addr + k / 2) = (uint8_t)b;
             }
             fprintf(stderr, "[freeze] poke %08X: %s\n", addr, arg);
