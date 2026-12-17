@@ -44,6 +44,26 @@ struct ChangelogTests {
         #expect(SemVer("abc") == nil)
     }
 
+    @Test func joinsAnItemWrappedOverSeveralLines() {
+        let wrapped = """
+        ## 0.2.0 (2026-12-16)
+
+        - Settings: the menu now says that 120 fps needs
+          a Resolution Scale of 2x or less.
+        - Installed an earlier version? Choose **Rebuild**:
+          it does not ask for the disc again,
+          and your saves stay.
+
+        Text after a blank line is not part of an item.
+        - Last
+        """
+        #expect(Changelog.parse(wrapped)[0].items == [
+            "Settings: the menu now says that 120 fps needs a Resolution Scale of 2x or less.",
+            "Installed an earlier version? Choose **Rebuild**: it does not ask for the disc again, and your saves stay.",
+            "Last",
+        ])
+    }
+
     @Test func emptyOrOddTextGivesNothing() {
         #expect(Changelog.parse("").isEmpty)
         #expect(Changelog.newer(than: "not-a-version", in: text).isEmpty)

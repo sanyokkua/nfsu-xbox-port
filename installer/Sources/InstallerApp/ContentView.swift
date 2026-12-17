@@ -439,13 +439,20 @@ struct AlreadyInstalledView: View {
             card("This installer", c.version + (m.installerIsNewer ? "  (newer)" : ""), "", highlight: m.installerIsNewer)
         }
         if !changes.isEmpty {
+            // A legacy install lists every section of the changelog: it scrolls, so the buttons below stay on screen.
             GroupBox {
-                VStack(alignment: .leading, spacing: 4) {
-                    ForEach(changes, id: \.version) { e in
-                        Text("What changed in \(e.version)").bold().font(.callout)
-                        ForEach(e.items, id: \.self) { Text("• \($0)").font(.callout) }
-                    }
-                }.frame(maxWidth: .infinity, alignment: .leading)
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 4) {
+                        ForEach(changes, id: \.version) { e in
+                            Text("What changed in \(e.version)").bold().font(.callout)
+                            // the changelog's **bold** and `code` are shown as such, not as asterisks
+                            ForEach(e.items, id: \.self) {
+                                Text(LocalizedStringKey("• " + $0)).font(.callout)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
+                    }.frame(maxWidth: .infinity, alignment: .leading)
+                }.frame(maxHeight: 220)
             }.padding(.top, 10)
         }
         HStack {

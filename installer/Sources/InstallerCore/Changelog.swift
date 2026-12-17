@@ -43,8 +43,10 @@ public struct ChangelogEntry: Equatable {
 public enum Changelog {
     public static func parse(_ text: String) -> [ChangelogEntry] {
         var entries: [ChangelogEntry] = []
+        var inItem = false      // the last line was part of an item: a plain next line continues it (a wrapped item)
         for raw in text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline) {
             let line = raw.trimmingCharacters(in: .whitespaces)
+            defer { inItem = inItem && !line.isEmpty && !line.hasPrefix("#") }
             if line.hasPrefix("## ") {
                 let head = line.dropFirst(3).trimmingCharacters(in: .whitespaces)
                 var version = head, date = ""
@@ -56,6 +58,10 @@ public enum Changelog {
                 else { entries.append(ChangelogEntry(version: "", date: "", items: [])) }   // a section to skip
             } else if (line.hasPrefix("- ") || line.hasPrefix("* ")), !entries.isEmpty {
                 entries[entries.count - 1].items.append(String(line.dropFirst(2)))
+                inItem = true
+            } else if inItem, !line.isEmpty, !line.hasPrefix("#"), !entries.isEmpty {
+                let n = entries[entries.count - 1].items.count - 1
+                entries[entries.count - 1].items[n] += " " + line
             }
         }
         return entries.filter { !$0.version.isEmpty }
