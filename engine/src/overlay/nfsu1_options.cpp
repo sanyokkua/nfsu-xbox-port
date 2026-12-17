@@ -94,7 +94,7 @@ static void apply_gamma(int, int at_start) {          // the core has already se
 }
 
 // Bloom + AO was removed in 0.2.1: the screen-space AO shaded flat road in hard bands under bridges and along walls
-// (docs/PORTING.md section 33, as in NFS Underground 2). The renderer keeps NFSU2_AO for tests only.
+// (docs/PORTING.md "Backport from NFS Underground 2"). The renderer keeps NFSU2_AO for tests only.
 static const char *const k_fx[] = {"Off", "Bloom"};
 static const char *const k_fx_v[] = {"off", "bloom"};
 static void apply_fx(int choice, int at_start) {

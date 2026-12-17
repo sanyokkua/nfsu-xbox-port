@@ -1223,3 +1223,88 @@ Kit commit `5b9980b` (overlay core), copied unchanged into `overlay/` here.
   race windows 30 fps / 34 ms, front end 60 fps / 17 ms, as the CSV; hitches show in both. It reads exactly 30 or 60
   because the step lock and the 60 Hz display pacing present at exactly those rates. The counter's time is taken when the
   frame is encoded, not when the display shows it; over a window the two agree because of the pacing.
+
+## Backport from NFS Underground 2 (2026-12-17, 0.2.1)
+
+NFS Underground 2's port 0.2.0 took this port's engine, lifter, renderer, overlay and installer (its commit `ee454cb` is
+this repo's `e5b7d5d`), and fixed or added things in them during its play tests. Those changes are this project's own code
+and were applied here as they are; NFSU2's game-layer tools were written again in `nfsu1_steplock.c` with `NFSU1_` names.
+Test route for everything below (throwaway HOMEs, one game at a time): the scripted Quick Race (Olympic City circuit, 4
+racers) from boot, `NFSU1_SEED=1234ABCD`, `NFSU1_PAD_STEPS` with throttle, two steers and nitrous, `NFSU1_STEP_LOG`, 200 s;
+step logs compared from race step 0 in every field before `|` except `in=`, `clk=`, `c60=`.
+
+### Lifter: flag joins
+
+**Cause** (NFSU2 PORTING section 32). When the paths into a conditional jump set the flags with different instructions
+(`sub`/`cmp`, `test`/`cmp`, `xor`/`add`) or with compares of different widths, the lifter emitted `if (_flags)` on a
+variable nothing assigns: the branch was never taken (a `setcc` there always gave 0).
+
+**Fix** (`translator.py`, `lifter.py`, `__main__.py`; NFSU2 `4836d56`, `6413241`). Compares of different widths join as a
+width-free marker read from each edge's own snapshot; other mixes give each path `_ezf`/`_ecf`/`_esf`/`_eof`/`_epf`
+written at its end. A join that still has no answer prints `WARNING flag join` and is counted (`tools/relift.sh`).
+Tests: `test_flag_join.py`, `test_flag_join_backedge.py`, `test_lifter_zero_test_merge.py` (updated) and
+`test_flag_join_runtime.py` (compiles the lifted joins and checks 27 setter and condition cases against a model of the x86
+flags). The recomp test folder: 471 pass, 11 fail, the same 11 as before the change (and as in NFSU2).
+
+**What changes on this disc.** Relift: 13,016 functions, 36 stubs, 0 real code (as before), **no** join warning. The lifted C
+differs in 3 functions and nowhere else, one join each; checked against the x86 listing:
+
+| Function | Join | Before | Now | What it is (inferred from the code) |
+|---|---|---|---|---|
+| `sub_00045D90` | `jne 0x45EAC` after `cmp eax, 1` (the result of `sub_00044A00`) or `cmp byte [edi+0xC], 1` | never taken: `sub_00043A70(0xD, 1.0)` always called on that path | called only when the compare is equal | a one-time race-start step (guarded by byte `+0xD`) that picks cue `0x13`, `0x1B` or `0xD` for `[esi+4]`; this path is reached only when the sum of `[0x273760..0x27376C]` is above 1 or `[0x273785]` / `[0x265BC4]` is set (likely split screen or a special mode; not proven) |
+| `sub_000837D0` | `setne` after `xor byte [esi+0xD4], 1` or `xor al, 1` (toggle of byte `+0xD4` or `+0xD5` of a 0x4C-byte item) | always 0: the pair of vectors at `+0xDC`/`+0xF4` was never negated | negated when the toggled flag is now 1 | event handler `sub_000852E0` (object `0x285218`, registered with `sub_001317A0` for event ids 9, 0xA, 0xB, 0xC, 0x22-0x25, 0x60): flips a pair of directions held in the frame of a car body (`[+0xCF8]`, position `+0x60`, rows `+0x90`). Which screen sends these events is not identified |
+| `sub_001EF455` | `jne 0x1EF54D` after `test ah, 4` or `test edx, eax` | never taken: the other transfer buffer was always resubmitted | returns when the other buffer is already pending | the Xbox USB library (XPP): completion of one of two ping-pong transfers |
+
+**Evidence.**
+- Lift only (the same source, old against new lift; the new source also holds the tools below): step logs identical over
+  4,557 race steps; pictures at race steps 300, 600, 1200, 2000 and 3000 byte-identical.
+- A probe build (temporary prints in the three lifted joins, scratch only) ran boot, the profile prompt, the main menu,
+  Customize Ride (Body > Front Bumper browser) and the Quick Race: **none of the three joins ran**. So this route,
+  including the garage, does not change; what the fixed branches change elsewhere follows the x86 code above.
+- Release build of this branch against 0.2.0 (`e5b7d5d`): identical over 4,319 race steps (30 fps) and over 9,267 race
+  steps with the 60 fps tweak. `tools/smoke.sh` OK; ctest 23/23.
+
+**Not proven:** the screens or modes that reach the three joins (split screen, the events of `0x285218`, USB transfer
+timing on a real pad), Career shops and unlocks (no Career save was available for a scripted check; NFSU2's lock bug,
+`sub_00146150`, has no counterpart among the changed functions here).
+
+### Bloom + AO removed
+
+**Seen.** With `NFSU2_AO=1` (Effects Bloom + AO) the AO view (`NFSU2_POST_DEBUG=1`, the same race, shots every 150 race
+steps from 450 to 4200) shows hard, straight grey bands across flat road under the overpass (race step 2250) and along
+the road and walls (3000), not tied to corners: the fault NFSU2 found (its PORTING section 33). AO is drawing only (step
+logs with and without it identical over 4,256 race steps).
+
+**Fix.** As in NFSU2: Effects is **Off / Bloom**, `apply_fx` always sets `NFSU2_AO=0`; the renderer keeps the pass for tests
+(`NFSU2_AO=1` by hand, `tools/bench.sh fx_ao`). `migrate_settings` turns `NFSU2_EFFECTS=ssao` (and a 0.1.x `effects=ssao`)
+into `bloom`. Tests: `nfsu1_table_test` (two choices; Bloom sets AO 0), `test_bloom_and_ao_becomes_bloom`.
+
+### Proof and debug tools
+
+`NFSU1_PAD_RECORD=<file>`, `NFSU1_PAD_REPLAY=<file>` (lines `game_step race_step <18 bytes of XINPUT_GAMEPAD hex>`; menus
+by game step, a race by race step), `NFSU1_SHOTS=<stem>:<race steps>`, `NFSU1_FREEZE=<race step>` with
+`NFSU1_DEBUG_CTL=<file>` (see the header of `nfsu1_steplock.c`). Engine side (`nv2a_pb_exec.c`, `mtl_render.m`): the
+executor's frame replay while the game is held, the renderer's per-draw views and overrides, `nv2a_mtl_shot`, and NFSU2's
+speed-blur switch (`nv2a_mtl_no_speed_blur`, 0 = the title's own; nothing sets it in this port). All off unless set; the
+step logs above were taken with this source.
+
+### The settings menu and the countdown (found, not changed)
+
+NFSU2 made its menu pause the countdown. **Game facts** (pad-only, `NFSU1_PAD_REPLAY` with Start for 3 steps, resumed by
+Start at race step 560): Start at race step 200 (the intro's fly-by) and at 330 (the countdown) both open the title's
+pause menu ("Resume Race"); the random state stops and the green light moves from race step 391 to 701 and 626. So, unlike
+NFSU2, NFSU1's title pauses in the intro too. The menu still sends no Start before the green light: the race clock is 0
+then, and no signal was found that tells the title's own pause from a running intro (the random state stands still for
+up to 95 steps on its own; a RAM diff of paused against running found no anchored flag). Without one, a press could close
+a pause the player opened. Left as a known limit; the next step is to find the pause flag in the title's pause-menu code.
+
+### Checked, not needed
+
+- **HUD** (NFSU2 29.1, 29.2): this port moves the HUD per draw from the current picture shape (`nfsu1_hud_shift`), so a
+  race built at 4:3 and switched to 16:9 in its intro has the HUD at the edges (shot at race step 1200, the same layout as
+  a race started at 16:9). At 16:9 the lap panel sits 3.3 % and the minimap 2.7 % from the left edge, so NFSU2's extra 40
+  would push them off the screen.
+- **About and help texts at 960x720** (NFSU2 `e60f9f1`, `89fb059`): the About credits and the Resolution Scale help fit
+  (overlay shots), so they are unchanged.
+- **Disc reader** (NFSU2 `4181043`): `test_short_read_after_open` failed here too on Python 3.14 and 3.15; fixed the same way.
+- **Installer** (NFSU2 `8f99ac0`, `cdf454e`, `9eef380`): applied; Swift tests 113/113.
