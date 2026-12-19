@@ -2683,6 +2683,8 @@ class Lifter:
             if o + 4 > len(self.xbe_data):
                 break
             val = struct.unpack_from('<I', self.xbe_data, o)[0]
+            if i == 0 and val == 0:
+                continue     # slot 0 unused (its index is branched around)
             if not is_code_address(val):
                 break
             targets.append(val)

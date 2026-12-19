@@ -1426,6 +1426,8 @@ class FunctionTranslator:
                 if offset is None or offset + 4 > len(self.xbe_data):
                     break
                 target = struct.unpack_from('<I', self.xbe_data, offset)[0]
+                if index == 0 and target == 0:
+                    continue     # slot 0 unused (its index is branched around)
                 if not (lower <= target < upper):
                     break
                 targets.append(target)
