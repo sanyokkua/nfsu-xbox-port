@@ -358,13 +358,20 @@ static inline uint16_t recomp_fxam(double value) {
  * -- the CRT's fmod -- runs once. NaN, an infinite st0 or a zero st1 give NaN
  * and no quotient bits. */
 static inline uint16_t recomp_fprem(double *st0, double st1, int nearest) {
-    double a = *st0, r, q;
+    double a = *st0, r, m, b8;
     unsigned bits;
     r = nearest ? remainder(a, st1) : fmod(a, st1);
     *st0 = r;
     if (!isfinite(a) || !(st1 == st1) || st1 == 0.0) return 0;
-    q = fabs((a - r) / st1);
-    bits = (unsigned)fmod(nearbyint(q), 8.0);
+    /* The quotient's low bits without forming the quotient (it can exceed any
+     * double): fmod by 8 divisors is exact, and what is left holds 0..7 whole
+     * divisors. FPREM1 rounds the quotient to nearest: one more where its
+     * remainder is not fmod's. An infinite divisor leaves no whole divisor. */
+    b8 = 8.0 * fabs(st1);
+    m = isinf(b8) ? fabs(a) : fmod(fabs(a), b8);
+    bits = isinf(st1) ? 0u : (unsigned)floor(m / fabs(st1));
+    if (nearest && r != fmod(a, st1)) bits++;
+    bits &= 7u;
     return (uint16_t)(((bits & 4u) ? 0x0100u : 0u) | ((bits & 2u) ? 0x4000u : 0u) |
                       ((bits & 1u) ? 0x0200u : 0u));
 }
