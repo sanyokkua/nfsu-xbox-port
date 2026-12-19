@@ -3104,6 +3104,12 @@ static void swm_log_wait(uint32_t param, uint64_t *last)
     fprintf(stderr, "  [PB] NOP(%u) trap still pending after 2 s (PMC_INTR %08X EN %08X)\n",
             param, *nv_reg(NV_PMC_INTR_0), *nv_reg(NV_PMC_INTR_EN));
     fflush(stderr);
+    /* The handler runs only once no guest thread holds DISPATCH_LEVEL: say which ones do (once a run). */
+    {
+        static volatile LONG dumped;
+        if (InterlockedExchange(&dumped, 1) == 0)
+            xbox_IrqlDumpHolders();
+    }
 }
 
 /* With the project's hook: the handler reads TRAPPED_ADDR/DATA (and may
