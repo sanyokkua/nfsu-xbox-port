@@ -2571,6 +2571,26 @@ class FunctionTranslator:
             if not leaves and i + 1 < len(blocks):
                 preds[blocks[i + 1].start].add(bb.start)
 
+        # A block that nothing enters -- the `lea esi, [esi]` padding after an
+        # unconditional jmp, which falls through into the next block -- is not
+        # a path into anything. Counted as one, its unknown flags turned the
+        # next block's jcc into the never-taken `_flags` fallback (FlatOut 2
+        # 0x15FE94: the jne after `jge` + padding). A block reached only from
+        # dead blocks is dead too. Entered from outside the graph means the
+        # entry, a referenced address, or a switch arm.
+        entered = {start} | (set(self.lifter.imm_code_refs) & set(preds)) | (
+            set(switch_leaders) & set(preds))
+        dead = set()
+        while True:
+            more = {b for b, ps in preds.items()
+                    if b not in entered and b not in dead and not (ps - dead)}
+            if not more:
+                break
+            dead |= more
+        if dead:
+            for b in preds:
+                preds[b] -= dead
+
         # Settle the flag state before emitting anything.
         #
         # Blocks are walked in address order, so the predecessor on a back

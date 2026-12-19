@@ -493,9 +493,22 @@ def flag_bit_exprs(setter, ops):
         un = "(_fca != _fca || _fcb != _fcb)"
         return {"Z": f"(_fca == _fcb || {un})", "C": f"(_fca < _fcb || {un})",
                 "P": un, "S": "0", "O": "0"}
-    if setter in ("bt", "xadd") or setter.startswith(("fcom", "fucom", "sahf")):
-        # These re-read live registers (bt, xadd) or answer parity with a
-        # constant (x87); a join gets nothing from them rather than a guess.
+    if setter in FCOMI_SETTERS:
+        # fcomi/fucomi and sahf after fnstsw: ZF, PF, CF from g_fp_cmp, which
+        # only the next x87 compare changes, so it still holds at a path's end.
+        # fcomi clears SF and OF; sahf loads SF from the busy bit (0) and
+        # leaves OF alone, so it answers no OF. Without this a join of an
+        # fcomi path and comiss paths read the never-set fallback (FlatOut 2
+        # 0x1BD60 jae: three comiss paths and one fcompi path).
+        out = {"Z": "(g_fp_cmp == 0 || g_fp_cmp == 2)",
+               "C": "(g_fp_cmp < 0 || g_fp_cmp == 2)",
+               "P": "(g_fp_cmp == 2)", "S": "0"}
+        if setter != "sahf":
+            out["O"] = "0"
+        return out
+    if setter in ("bt", "xadd") or setter.startswith(("fcom", "fucom")):
+        # These re-read live registers (bt, xadd); a join gets nothing from
+        # them rather than a guess.
         return {}
     out = {}
     for bit, jcc in _EFLAG_PROBE:
