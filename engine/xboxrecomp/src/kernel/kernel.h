@@ -845,6 +845,11 @@ void     xbox_guest_thread_register(uint32_t kthread, HANDLE thread);
 void     xbox_guest_thread_forget(void);
 HANDLE   xbox_guest_thread_open(uint32_t kthread);    /* a new handle the caller closes; NULL if unknown */
 uint32_t xbox_guest_thread_of_tid(DWORD tid);         /* 0 if unknown */
+/* The guest thread object ObReferenceObjectByHandle hands out (guest VA), by thread id; kept after the
+ * thread exits, because GetExitCodeThread asks then. */
+uint32_t xbox_thread_object_get(DWORD tid, uint32_t (*make)(void));  /* made once, under the table lock; 0 if none */
+void     xbox_thread_object_ended(DWORD tid);         /* its entry may be reused once the table is full */
+uint32_t xbox_thread_object_of_tid(DWORD tid);        /* 0 if none */
 
 /* Deferred start: a new guest thread runs once its creator blocks or yields. */
 int      xbox_deferred_start_add(HANDLE thread);      /* 0: list full, start it now */

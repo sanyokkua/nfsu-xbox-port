@@ -488,6 +488,46 @@ static RECOMP_TLS int g_is_spawned_thread = 0;
  * path is the rare one. */
 static RECOMP_TLS uint32_t g_thread_stack_top = 0;
 
+/* A guest thread object for ObReferenceObjectByHandle (see guest_sched.c, "Thread objects"): a KTHREAD's
+ * dispatcher header (type 6 = thread, size in dwords, signal state at +4 cleared while it runs) and the
+ * ETHREAD exit status at +0x120. Made for a thread id once; kept after the thread ends. */
+#define THREAD_OBJ_SIZE        0x130u
+#define THREAD_OBJ_SIGNAL      0x004u
+#define THREAD_OBJ_EXIT_STATUS 0x120u
+
+static uint32_t bridge_make_thread_object(void)
+{
+    uint32_t obj = xbox_HeapAlloc(THREAD_OBJ_SIZE, 16), i;
+
+    if (!obj)
+        return 0;
+    for (i = 0; i < THREAD_OBJ_SIZE; i += 4)
+        BRIDGE_MEM32(obj + i) = 0;
+    BRIDGE_MEM8(obj + 0) = 6;                    /* ThreadObject */
+    BRIDGE_MEM8(obj + 2) = 0x110 / 4;            /* sizeof(KTHREAD) in dwords */
+    return obj;
+}
+
+/* This thread's object, made once (under the table lock); 0 if it cannot be. */
+static uint32_t bridge_thread_object(DWORD tid)
+{
+    return xbox_thread_object_get(tid, bridge_make_thread_object);
+}
+
+/* The calling thread is ending with this status: what GetExitCodeThread will read. */
+static void bridge_thread_object_end(uint32_t status)
+{
+    DWORD tid = GetCurrentThreadId();
+    uint32_t obj = xbox_thread_object_of_tid(tid);
+
+    if (!obj)
+        return;
+    BRIDGE_MEM32(obj + THREAD_OBJ_EXIT_STATUS) = status;
+    /* the whole signal-state word, after the status */
+    __atomic_store_n(&BRIDGE_MEM32(obj + THREAD_OBJ_SIGNAL), 1u, __ATOMIC_RELEASE);
+    xbox_thread_object_ended(tid);
+}
+
 struct bridge_thread_start {
     recomp_func_t fn;
     uint32_t ctx1, ctx2, stack_top;
@@ -552,6 +592,7 @@ static DWORD WINAPI bridge_thread_main(LPVOID param)
 
     fprintf(stderr, "  [KERNEL] worker thread returned (eax=0x%08X)\n", g_eax);
     fflush(stderr);
+    bridge_thread_object_end(g_eax);
     /* The routine returned instead of calling PsTerminateSystemThread; the
      * stack is still ours to give back. */
     xbox_guest_thread_forget();
@@ -578,6 +619,7 @@ static HANDLE bridge_spawn_thread(recomp_func_t fn, uint32_t ctx1,
     th = CreateThread(NULL, 0, bridge_thread_main, s, CREATE_SUSPENDED, NULL);
     if (th) {
         xbox_guest_thread_register(s->tib, th);
+        bridge_thread_object(GetThreadId(th));
         if (!create_suspended && !xbox_deferred_start_add(th))
             ResumeThread(th);            /* the pending list is full */
     }
@@ -2197,6 +2239,7 @@ static void bridge_PsTerminateSystemThread(void)
         /* The normal exit for a worker, and therefore the one that has to
          * return the stack -- ExitThread never comes back to bridge_thread_main
          * to do it. */
+        bridge_thread_object_end(exit_status);
         xbox_guest_thread_forget();
         xbox_FreeThreadStack(g_thread_stack_top);
         g_thread_stack_top = 0;
@@ -4526,25 +4569,37 @@ static void bridge_ObReferenceObjectByHandle(void)
     uint32_t handle = STACK_ARG(0);
     uint32_t obj_type = STACK_ARG(1);
     uint32_t object_ptr = STACK_ARG(2);
-    uint32_t kthread = 0;
+    uint32_t kthread = 0, obj = 0;
+    DWORD tid = 0;
 
     (void)obj_type;
-    /* Only threads are asked for: the creator takes the KTHREAD to set the
-     * new thread's priority. A thread registers at creation, so the wait for
-     * one that has not is short. */
+    /* Only threads are asked for: the creator takes the object to set the new
+     * thread's priority, and GetExitCodeThread to read its signal state and exit
+     * status. It is the thread object, not the TIB (see bridge_make_thread_object);
+     * the priority calls accept either. A thread registers at creation, so the
+     * wait for one that has not is short. */
     if (handle == 0xFFFFFFFEu) {                 /* NtCurrentThread() */
         kthread = xbox_guest_thread_self(g_fs_base);
+        tid = GetCurrentThreadId();
     } else {
         HANDLE h = bridge_resolve_handle(handle);
-        DWORD tid = h ? GetThreadId(h) : 0;
         int i;
-        for (i = 0; tid && i < 200; i++) {
+        tid = h ? GetThreadId(h) : 0;
+        obj = xbox_thread_object_of_tid(tid);   /* also once the thread has ended */
+        for (i = 0; !obj && tid && i < 200; i++) {
             if ((kthread = xbox_guest_thread_of_tid(tid)) != 0)
                 break;
             Sleep(1);
         }
     }
-    if (object_ptr) BRIDGE_MEM32(object_ptr) = kthread;
+    if (!obj && kthread)                         /* known, but not spawned here: the main thread */
+        obj = bridge_thread_object(tid);
+    if (kthread && !obj) {                       /* never the TIB: its +4 reads as "ended" */
+        if (object_ptr) BRIDGE_MEM32(object_ptr) = 0;
+        g_eax = 0xC000009Au;                     /* STATUS_INSUFFICIENT_RESOURCES */
+        return;
+    }
+    if (object_ptr) BRIDGE_MEM32(object_ptr) = obj;
     g_eax = 0;  /* STATUS_SUCCESS */
 }
 
