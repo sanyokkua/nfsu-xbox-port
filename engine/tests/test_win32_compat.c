@@ -251,6 +251,33 @@ static void test_thread_id(void)
     CloseHandle(go);
 }
 
+/* MEM_COMMIT inside a reservation at a 4 KB page that is not a host page
+ * boundary (Apple Silicon pages are 16 KB). Win32 commits the pages that
+ * hold the range; FlatOut's first heap above RAM committed 0x74001000 and
+ * every such commit failed. */
+static void test_commit_small_page(void)
+{
+    uint8_t *base = VirtualAlloc(NULL, 0x40000, MEM_RESERVE, PAGE_NOACCESS);
+    uint8_t *p;
+    CHECK(base != NULL);
+    p = VirtualAlloc(base + 0x1000, 0x1000, MEM_COMMIT, PAGE_READWRITE);
+    CHECK(p == base + 0x1000);
+    if (p) {
+        p[0] = 0x5A;
+        p[0xFFF] = 0xA5;
+        CHECK(p[0] == 0x5A && p[0xFFF] == 0xA5);
+    }
+    /* A range across a host page boundary. */
+    p = VirtualAlloc(base + 0x3000, 0x2000, MEM_COMMIT, PAGE_READWRITE);
+    CHECK(p == base + 0x3000);
+    if (p) {
+        p[0] = 1;
+        p[0x1FFF] = 2;
+        CHECK(p[0] == 1 && p[0x1FFF] == 2);
+    }
+    VirtualFree(base, 0, MEM_RELEASE);
+}
+
 int main(void)
 {
     test_registry();
@@ -259,6 +286,7 @@ int main(void)
     test_pulse();
     test_interlocked();
     test_thread_id();
+    test_commit_small_page();
     if (failures) {
         fprintf(stderr, "%d check(s) failed\n", failures);
         return 1;

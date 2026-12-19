@@ -1444,9 +1444,16 @@ LPVOID VirtualAlloc(LPVOID address, SIZE_T size, DWORD allocationType, DWORD pro
     int flags = MAP_PRIVATE | MAP_ANONYMOUS;
 
     /* MEM_COMMIT on a region already reserved by a prior VirtualAlloc:
-     * just adjust protection. */
+     * just adjust protection. Win32 commits every page that holds part of
+     * the range; the host page here can be larger than the guest's 4 KB
+     * (16 KB on Apple Silicon), and mprotect refuses an address that is not
+     * on a host page boundary, so the range is widened to host pages. The
+     * extra bytes belong to the same reservation and keep their contents. */
     if ((allocationType & MEM_COMMIT) && !(allocationType & MEM_RESERVE) && address) {
-        if (mprotect(address, size, prot) == 0)
+        uintptr_t host_page = (uintptr_t)getpagesize();
+        uintptr_t lo = (uintptr_t)address & ~(host_page - 1);
+        uintptr_t hi = ((uintptr_t)address + size + host_page - 1) & ~(host_page - 1);
+        if (mprotect((void *)lo, hi - lo, prot) == 0)
             return address;
         /* fall through to a fresh mapping */
     }
