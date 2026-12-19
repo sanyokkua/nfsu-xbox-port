@@ -272,7 +272,7 @@ To remove the game, use **Remove** in the installer, or delete **NFS Underground
 - **Objects still swap to simpler models in the distance**, as on the Xbox; Detail Distance moves the swaps farther out.
   Light glares look soft: that is the game's own halo and speed blur.
 - **The sound changes of 0.2.2** (output limiter, resampler, volume ramps) were measured, not yet listened to by a
-  person: the race is about 1 dB louder at its peaks.
+  person: the race is about 1 dB louder on average and its peaks 3 to 6 dB higher.
 - **One loading screen showed a flat yellow rectangle** once in a play test; it was not seen again.
 - **Picture:** displays wider than 16:9 get bars (not tested on an ultrawide display).
 - **Only the USA Xbox disc.**

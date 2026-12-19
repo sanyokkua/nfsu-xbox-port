@@ -11,7 +11,8 @@ and choose **Rebuild**: it does not ask for the disc again, and your saves and s
   Close Menu buttons. **LB** (Q) jumps to the sections, **RB** (E) to Close Menu, **B** (Esc) goes back one level and
   closes the menu from the sections. The mouse pointer shows only while the menu is open.
 - **Sound**: the loudest race moments are no longer squashed (the output limiter was a -6 dBFS curve over everything; it
-  is now straight up to 80 % of full scale): peaks are higher and the race is about 1 dB louder, quiet parts the same.
+  is now straight up to 80 % of full scale and compresses only above it): race peaks are 3 to 6 dB higher and the race
+  about 1 dB louder on average, quiet parts the same.
   Volume changes and pitch are smoother (volume ramps over each 32-sample frame, a Hermite resampler), looping sounds play
   their last sample on every lap. Not yet listened to by a person.
 - Races and pictures are unchanged: the seeded race is identical to 0.2.1 step by step at 30 fps and with the 60 fps
@@ -24,7 +25,7 @@ and choose **Rebuild**: it does not ask for the disc again, and your saves and s
   fcomi, comiss NaN, lock xadd flags, jump tables with a null slot 0, ZF joins read the saved result (14 functions),
   fprem/fprem1/fxtract/fscale, two never-taken join shapes, per-thread KPCR Irql/DpcRoutineActive (the 20 `[IRQLBUG]`
   warnings of every run are gone), function starts after `push ecx`, lone int3 padding and `mov edi,edi` before switch
-  tables. Function count 13,016 -> 12,948 (72 false starts gone, 3 seeded); 17 stubs, none real code.
+  tables. Function count 13,016 -> 12,948 (72 false starts gone, 3 seeded and 1 they reach); 17 stubs, none real code.
 - **Seeds**: three EAGL resource handlers registered by name (0x1717D0, 0x1735C0, 0x1765E0), found by `immscan`'s new
   `push func; push "name"` scan.
 - **Kernel**: thread objects for `GetExitCodeThread`, setjmp buffers of returned frames dropped, `MEM_COMMIT` on 16 KB

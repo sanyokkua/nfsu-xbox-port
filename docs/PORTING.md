@@ -1356,14 +1356,15 @@ throwaway HOME on an APFS clone of the disc. 0.2.1 against itself: identical (th
 | fcmov carry (this repo, found in review) | a function whose fcmovb/nb/be/nbe read an `add`'s carry did not declare `_cf` and would not compile | none in NFSU; test added |
 
 Relift: 13,016 functions became 12,944 (72 false starts gone: strings pushed as arguments, data and padding taken as
-code), then 12,948 with the three seeds below; 36 stubs became 17 (9 mid-instruction, 8 padding), `stubcheck` 0 real
+code), then 12,948 with the three seeds below and one function they reach; 36 stubs became 17 (9 mid-instruction, 8 padding), `stubcheck` 0 real
 code, no flag-join warnings. 154 lifted functions changed text, 104 of them only in blank lines. Lifter tests: 554 pass;
 the 11 failures of 0.2.1 are unchanged (they predate this work).
 
 **New functions (seeds).** The new `immscan` scan for `push func; push "name"` pairs (c50e550, f1dfb44) found three EAGL
 resource handlers the title registers by name and the disassembler never reached: 0x1717D0 (`EAGL::TAR`), 0x1735C0
-(`EAGL::GeoPrimState`), 0x1765E0 (`Model`). They are seeded; before, a call to them ran an empty stub. None was seen
-running in the checked route.
+(`EAGL::GeoPrimState`), 0x1765E0 (`Model`). They are seeded; before, the registered pointer led to no lifted code
+(an indirect call to it would have missed the dispatch). Lifting them also reached a fourth new function, 0x175870, so
+the count rose by 4. None was seen running in the checked route.
 
 **Race and picture.** The lifter build, the seeded build and the final build each drove the seeded route: **identical to
 0.2.1 for all 3,972 race steps** at 30 fps, and identical for 9,290 steps with the 60 fps tweak against 0.2.1 with the
@@ -1400,7 +1401,7 @@ NFSU loads only identity ramps (6 loads), so the picture does not change.
 | limiter linear to 80 % (3bccfce) | was a -6 dBFS tanh over the whole mix |
 | volume ramp per 32-sample frame, Hermite resampler, review fixes (f110262, 4f9f42a) | smoother volume changes and pitch; the voice position (CBO) the title reads is the same as before at pitch 0.5, 1 and 1.7 (checked in `apu_loop_end`); output is 2 samples later |
 | stereo downmix (9b02b21) | no dry I3DL2 bin; 3D bins at the crosstalk canceller's level; LFE **kept** (below) |
-| `RECOMP_APU_BIN_STATS=1` (diagnostic) | per 5 s: each busy bin's level, the folded output, each voice's routes |
+| `RECOMP_APU_BIN_STATS=1` (diagnostic) | every 5 s: each busy bin's level and the folded output; each voice's routes when they change |
 
 **LFE.** FlatOut drops the LFE bin from the stereo fold (the Xbox's stereo output does). NFSU's mixer routes three mono
 voices (v0E6, v0EC, v0F2) to LFE **alone**, in the intro and attract movies: with the pad pressing START, LFE has sound
@@ -1421,7 +1422,8 @@ bin 10, so those two changes do not touch it. Menus and the race use bins 0, 1, 
 | 140-190 | -17.8 / 14186 | -16.9 / 28898 |
 
 0.2.1's peaks sat just under its limiter's ceiling (16384, -6 dBFS): the loud race was squashed. Now peaks pass up to
-about -1 dBFS and the race is 0.7-0.9 dB louder on average; the quiet parts are the same. Nothing reached full scale
+about -1 dBFS (race peaks 3.3-6.2 dB higher; above 80 % of full scale the limiter still compresses) and the race is
+0.7-0.9 dB louder on average (RMS); the quiet parts are the same. Nothing reached full scale
 (highest peak 28898 of 32767; under 0.01 % of the folded samples above 0.8 in `RECOMP_APU_BIN_STATS`). Heard by a
 person: **not yet**.
 
