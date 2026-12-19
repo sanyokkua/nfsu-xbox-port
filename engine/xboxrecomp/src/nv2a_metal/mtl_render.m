@@ -633,6 +633,7 @@ typedef struct {
     uint32_t aa_x, aa_y;
     uint32_t version;                   /* bumped by every draw, clear and rescale */
     uint32_t used_frame;
+    uint32_t guest_digest;              /* the guest bytes under the surface when it was made */
     id<MTLTexture> tex;
 } RenderTarget;
 
@@ -644,6 +645,15 @@ typedef struct {
 
 static RenderTarget g_targets[TARGET_SLOTS];
 static DepthBuf g_depths[DEPTH_SLOTS];
+
+/* A sample of the guest bytes under a render target. The GPU's drawing never reaches guest memory here (it stays in
+ * Metal), so these bytes change only when the title's CPU code writes them: memory reused for something else. */
+static const uint8_t *guest_ptr(uint32_t addr);
+static uint32_t target_digest(const RenderTarget *t)
+{
+    size_t n = (size_t)t->title_w * t->title_h * 2u;    /* the smallest pixel size; never past the surface */
+    return mu_hash_sampled(guest_ptr(t->addr), n);
+}
 
 static int target_lookup(uint32_t addr)
 {
@@ -717,6 +727,7 @@ static int target_for(const Nv2aSurface *s, uint32_t addr)
         if (printed++ < 200)
             fprintf(stderr, "[surf] frame %u: 0x%08X %ux%u -> %ux%u\n", R.frame, addr, w, h, sw, sh);
     }
+    t->guest_digest = target_digest(t);
     t->tex = new_texture(MTLPixelFormatBGRA8Unorm, sw, sh, MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead);
     if (!t->tex) {
         SAY("surface 0x%08X %ux%u: texture creation failed\n", addr, sw, sh);
@@ -3244,6 +3255,25 @@ static void print_notes(void)
     }
 }
 
+/* A render target whose guest memory the title has written since the target was made is memory freed and reused
+ * (a texture loaded, a movie frame decoded): it is no longer that target. Kept, it stood in for the new texture at
+ * that address -- after a FlatOut 2 stunt the menu's backdrop and video sampled the stunt's white-cleared shadow
+ * targets instead (owner play test 4, 2026-12-18). A later draw into the address makes a fresh target. */
+static void retire_overwritten_targets(void)
+{
+    static int said;
+    for (int i = 0; i < TARGET_SLOTS; i++) {
+        RenderTarget *t = &g_targets[i];
+        if (!t->live || i == R.shown_target || i == Enc.target || target_digest(t) == t->guest_digest)
+            continue;
+        if (said++ < 20)
+            fprintf(stderr, "[mtl] frame %u: surface 0x%08X (%ux%u) overwritten by the title; no longer a render "
+                    "target\n", R.frame, t->addr, t->title_w, t->title_h);
+        t->live = 0;
+        t->tex = nil;
+    }
+}
+
 /* RECOMP_MTL_PROBE: does guest code write into memory the GPU renders to? */
 static void probe_target_memory(void)
 {
@@ -3386,6 +3416,7 @@ static void flip(void)
         nv2a_post_flip(R.shown_target >= 0 ? &ps : NULL);
     }
     mp_flip();
+    retire_overwritten_targets();
     if (Opt.probe)
         probe_target_memory();
     print_notes();
