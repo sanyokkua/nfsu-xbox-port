@@ -100,8 +100,11 @@ static int bridge_va_mapped(uint32_t va, uint32_t bytes)
         return 0;
     if (end <= mapped)
         return 1;
-    return va >= XBOX_CONTIG_BASE
-        && end <= (uint64_t)XBOX_CONTIG_BASE + XBOX_CONTIG_SIZE;
+    if (va >= XBOX_CONTIG_BASE && end <= (uint64_t)XBOX_CONTIG_BASE + XBOX_CONTIG_SIZE)
+        return 1;
+    /* The extended address space above the RAM mirrors (RECOMP_EXT_VMA): a title's heap lives there, so its file
+     * buffers can too (FlatOut writes its save from 0x74020A40). Only committed pages count. */
+    return guest_vmem_committed(va, bytes);
 }
 
 /* STATUS_ACCESS_VIOLATION is what NT answers for a user buffer it cannot

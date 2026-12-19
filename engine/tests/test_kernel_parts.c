@@ -256,8 +256,25 @@ static void test_ext_vma_switch(void)
     CHECK(!guest_vmem_init(offset, 0x04000000u, top) && !guest_vmem_active());
     setenv("RECOMP_EXT_VMA", "1", 1);
     CHECK(guest_vmem_init(offset, 0x04000000u, top) && guest_vmem_active());
+
+    /* A file buffer in committed extended memory is the title's own (FlatOut's save writes, 2026-12-17); reserved,
+     * free or partly committed memory is not, and below the tracker is not its business. */
+    {
+        uint32_t base = 0x7F100000u, size = 0x10000u, st = 0;
+        CHECK(guest_vmem_allocate(&base, &size, 0x2000u, 0x04u, &st) && st == 0);       /* reserve 64 KB */
+        CHECK(!guest_vmem_committed(0x7F100000u, 0x1000u));
+        base = 0x7F100000u; size = 0x2000u;
+        CHECK(guest_vmem_allocate(&base, &size, 0x1000u, 0x04u, &st) && st == 0);       /* commit 8 KB */
+        CHECK(guest_vmem_committed(0x7F100000u, 0x2000u));
+        CHECK(guest_vmem_committed(0x7F100A40u, 0x1000u));
+        CHECK(!guest_vmem_committed(0x7F101A40u, 0x1000u));                             /* runs past the commit */
+        CHECK(!guest_vmem_committed(0x7F200000u, 0x10u));                               /* free */
+        CHECK(!guest_vmem_committed(0x00100000u, 0x10u));                               /* below the tracker */
+        CHECK(!guest_vmem_committed(0x7FFDF000u, 0x2000u));                             /* past the top */
+    }
     guest_vmem_shutdown();
     CHECK(!guest_vmem_active());
+    CHECK(!guest_vmem_committed(0x7F100000u, 0x1000u));
     unsetenv("RECOMP_EXT_VMA");
 }
 
