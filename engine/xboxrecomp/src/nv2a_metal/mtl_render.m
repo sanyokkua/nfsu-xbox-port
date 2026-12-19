@@ -76,7 +76,7 @@ void nv2a_mtl_post_reload(void) { nv2a_post_reload(); }
 
 static struct {
     int log_creates, trace_budget;
-    int overlay_shot, invariant, want_bc, log_tex_changes, cube_maps, stencil_op_zero;
+    int overlay_shot, shot_presented, invariant, want_bc, log_tex_changes, cube_maps, stencil_op_zero;
     int depth_clamp_pixel, clip_cull, poly_offset, slope_by_scale, atest_round;
     int draw_stats, fps_log, fps_cap, surf_log, early_cubes, mip_chains, keep_title_filter;
     int probe, instancing;                 /* instancing: 0 off, 1 on, 2 every other frame */
@@ -122,6 +122,9 @@ static void load_options(void)
     Opt.log_creates = getenv("RECOMP_GL_TRACE") != NULL;
     Opt.trace_budget = (int)env_num("RECOMP_MTL_TRACE", 0);
     Opt.overlay_shot = getenv("NFSU1_OVERLAY_SHOT") != NULL;
+    /* RECOMP_SHOT_PRESENTED=1: the title side's shots (nv2a_mtl_shot) are of the presented picture, after the post
+     * passes (FXAA, gamma, effects) and before the settings menu, instead of the game's render target */
+    Opt.shot_presented = env_flag("RECOMP_SHOT_PRESENTED", 0);
     Opt.invariant = env_flag("RECOMP_MTL_INVARIANT", 1);
     Opt.want_bc = env_flag("RECOMP_GL_DXT", 1);
     Opt.tex_budget = (size_t)env_num("RECOMP_GL_TEX_MB", 256) << 20;
@@ -2955,7 +2958,7 @@ static int setup(void)
     if (R.layer) {
         R.layer.device = R.dev;
         R.layer.pixelFormat = MTLPixelFormatBGRA8Unorm;
-        R.layer.framebufferOnly = !Opt.overlay_shot;
+        R.layer.framebufferOnly = !(Opt.overlay_shot || Opt.shot_presented);
         R.layer.maximumDrawableCount = 3;
         R.layer.displaySyncEnabled = nv2a_post_pace_mode() != 0;
     }
@@ -3132,6 +3135,7 @@ static void dump_listed_targets(const char *stem)
  * presented target, and the RECOMP_GL_DUMP_SURF targets, written at the next flip. */
 static pthread_mutex_t g_shot_lock = PTHREAD_MUTEX_INITIALIZER;
 static char g_shot_stem[600];
+static char g_shot_presented[700];         /* render thread only: the path of a shot to take at the next present */
 
 void nv2a_mtl_shot(const char *stem)
 {
@@ -3149,6 +3153,10 @@ static void write_shot(void)
     pthread_mutex_unlock(&g_shot_lock);
     if (!stem[0])
         return;
+    if (Opt.shot_presented) {               /* taken in present(), from the drawable */
+        snprintf(g_shot_presented, sizeof g_shot_presented, "%s.bmp", stem);
+        return;
+    }
     snprintf(path, sizeof path, "%s.bmp", stem);
     write_texture_bmp(g_targets[R.shown_target].tex, path);
     if (Opt.dump_targets[0])
@@ -3270,6 +3278,11 @@ static void present(void)
         textured_quad(nil, drawable.texture, 0, NULL, (MTLViewport){ 0 }, 1, QUAD_PLAIN);
     }
     nv2a_post_fps_counter(R.cb, drawable.texture);
+    if (g_shot_presented[0]) {
+        write_texture_bmp(drawable.texture, g_shot_presented);
+        fprintf(stderr, "[shot] frame %u (presented): %s\n", R.frame, g_shot_presented);
+        g_shot_presented[0] = 0;
+    }
     if (nv2a_mtl_overlay_hook)
         nv2a_mtl_overlay_hook((__bridge void *)R.cb, (__bridge void *)drawable.texture);
     if (nv2a_post_pace_mode() != 0 || Opt.fps_log)
