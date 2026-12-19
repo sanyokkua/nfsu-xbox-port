@@ -289,6 +289,94 @@ static struct {
     double upload_mb, upload_ms;
     uint32_t spills, flushes, dropped;       /* staging: into a spare, GPU flush and wait, work dropped */
 } FrameStat;
+
+/* RECOMP_MTL_SKIP_FILE=<path>: a bring-up probe that finds which draw paints a wrong area. The file holds
+ * "<first> <last> [trace]": draws of each frame in that index range are skipped; with "trace" each is also printed
+ * once. "tex <hex address>" skips every draw that binds that texture on any stage. Read again about once a second, so a run can be bisected live. Off unless the variable is set. */
+static int debug_skip_draw(uint32_t index, const Nv2aRawBatch *b)
+{
+    static const char *path;
+    static int on = -1, trace;
+    static uint32_t lo = 1, hi = 0, last_read, traced_frame, skip_tex, dump_tex;
+    if (on < 0) {
+        path = getenv("RECOMP_MTL_SKIP_FILE");
+        on = path && *path;
+    }
+    if (!on)
+        return 0;
+    if (index == 0 && R.frame - last_read >= 30) {
+        FILE *f = fopen(path, "r");
+        char word[16] = "";
+        last_read = R.frame;
+        if (f) {
+            unsigned a = 1, z = 0;
+            char head[16] = "";
+            if (fscanf(f, "%15s", head) == 1 && !strcmp(head, "dump")) {
+                unsigned t = 0;
+                if (fscanf(f, "%x", &t) == 1)
+                    dump_tex = t;
+                lo = 1;
+                hi = 0;
+            } else if (!strcmp(head, "tex")) {
+                unsigned t = 0;
+                lo = 0;
+                hi = 0xFFFFFFFFu;
+                if (fscanf(f, "%x", &t) == 1)
+                    skip_tex = t;
+                trace = 0;
+            } else if ((skip_tex = 0, sscanf(head, "%u", &a) == 1) && fscanf(f, "%u %15s", &z, word) >= 1) {
+                lo = a;
+                hi = z;
+                trace = !strcmp(word, "trace");
+                traced_frame = 0;
+            }
+            fclose(f);
+        }
+    }
+    for (int t = 0; dump_tex && t < 4; t++) {
+        const uint32_t *st = &b->regs[(0x1B00u + 0x40u * (uint32_t)t) / 4];
+        uint32_t fmt = st[1], w = 1u << ((fmt >> 20) & 0xF), h = 1u << ((fmt >> 24) & 0xF), *px;
+        char out[700];
+        if (b->tex_va[t] != dump_tex)
+            continue;
+        if (mu_tex_is_linear((fmt >> 8) & 0xFF)) {
+            w = b->regs[(0x1B1Cu + 0x40u * (uint32_t)t) / 4] >> 16;
+            h = b->regs[(0x1B1Cu + 0x40u * (uint32_t)t) / 4] & 0xFFFF;
+        }
+        px = calloc((size_t)w * h, 4);
+        if (px) {
+            Nv2aTexture desc = { dump_tex, w, h, st[4] >> 16, (fmt >> 8) & 0xFF, 1, 1 };
+            int ok = nv2a_backend_decode_texture(&desc, px);
+            snprintf(out, sizeof out, "%s.%08X_fmt%02X_%ux%u.bmp", path, dump_tex, (fmt >> 8) & 0xFF, w, h);
+            if (ok)
+                mu_write_bmp(out, (const uint8_t *)px, w, h, (size_t)w * 4);
+            fprintf(stderr, "[skip] dump %08X stage %d format %08X %ux%u: %s\n", dump_tex, t, fmt, w, h,
+                    ok ? out : "cannot decode");
+            free(px);
+        }
+        dump_tex = 0;
+    }
+    if (index < lo || index > hi)
+        return 0;
+    if (skip_tex) {
+        int hit = 0;
+        for (int t = 0; t < 4; t++)
+            hit |= b->tex_va[t] == skip_tex;
+        return hit;
+    }
+    if (trace && (traced_frame == 0 || traced_frame == R.frame)) {
+        traced_frame = R.frame;
+        fprintf(stderr, "[skip] frame %u draw %u prim %u verts %u surf %08X tex %08X %08X %08X %08X\n", R.frame, index,
+                b->prim, b->vertex_count, b->color_va, b->tex_va[0], b->tex_va[1], b->tex_va[2], b->tex_va[3]);
+        for (int t = 0; t < 4; t++) {
+            const uint32_t *st = &b->regs[(0x1B00u + 0x40u * (uint32_t)t) / 4];
+            fprintf(stderr, "[skip]   stage %d format %08X address %08X control0 %08X filter %08X size %08X\n", t,
+                    st[1], st[2], st[3], st[5], st[7]);
+        }
+        fprintf(stderr, "[skip]   shader stages %08X\n", b->regs[0x1E70 / 4]);
+    }
+    return 1;
+}
 static struct {
     uint32_t spills, flushes, dropped, skipped;   /* totals since the last [mtl] per-frame line */
     double worst_wait_ms;                          /* largest per-frame shader wait in that span */
@@ -2269,6 +2357,8 @@ static void draw_one(const Nv2aRawBatch *b)
     R.recent_regs = regs;
     Stat.draws++;
     FrameStat.draws++;
+    if (debug_skip_draw(FrameStat.draws - 1, b))
+        return;
     if (Opt.trace_budget > 0) {
         Opt.trace_budget--;
         fprintf(stderr, "  [MTLT] draw prim %u verts %u idx %u xform %u surf %08X zeta %08X tex %08X %08X\n", b->prim,
