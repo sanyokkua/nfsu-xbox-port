@@ -603,8 +603,12 @@ void mcpx_apu_vp_write(void *opaque, hwaddr addr, uint64_t val,
     static int trace = -1, traced;
     (void)size;
 
-    if (trace < 0) trace = getenv("RECOMP_APU_TRACE") != NULL;
-    if (trace && traced < 4000) {
+    /* RECOMP_APU_TRACE=1 logs the first 4000 writes; a larger number logs that many. */
+    if (trace < 0) {
+        const char *e = getenv("RECOMP_APU_TRACE");
+        trace = e ? (atoi(e) > 4000 ? atoi(e) : 4000) : 0;
+    }
+    if (traced < trace) {
         traced++;
         fprintf(stderr, "[APU-FE] %04X %08X\n", (unsigned)addr, (unsigned)val);
     }
