@@ -773,18 +773,20 @@ def _make_condition(jcc, flag_setter, flag_ops):
             return f"({a} > {b})", desc
         if jcc in ("jae", "jnb", "jnc"):
             return f"({a} >= {b})", desc
+        # An unordered compare (a NaN) sets ZF, PF and CF together, so the
+        # conditions that read CF or ZF are taken on it and jne is not.
         if jcc in ("jb", "jnae", "jc"):
-            return f"({a} < {b})", desc
+            return f"!({a} >= {b})", desc
         if jcc in ("jbe", "jna"):
-            return f"({a} <= {b})", desc
+            return f"!({a} > {b})", desc
         if jcc in ("je", "jz"):
-            return f"({a} == {b})", desc
+            return f"!({a} < {b} || {a} > {b})", desc
         if jcc in ("jne", "jnz"):
-            return f"({a} != {b})", desc
-        if jcc == "jp":
-            return f"0 /* {jcc}: unordered/NaN */", desc
-        if jcc == "jnp":
-            return f"1 /* {jcc}: ordered */", desc
+            return f"({a} < {b} || {a} > {b})", desc
+        if jcc in ("jp", "jpe"):
+            return f"({a} != {a} || {b} != {b}) /* unordered */", desc
+        if jcc in ("jnp", "jpo"):
+            return f"({a} == {a} && {b} == {b}) /* ordered */", desc
         return None
 
     # SF is the sign bit of the result at the OPERAND's width, not at 32 bits.
