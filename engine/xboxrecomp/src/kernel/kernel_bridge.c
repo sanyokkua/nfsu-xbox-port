@@ -1439,6 +1439,10 @@ static void bridge_HalReturnToFirmware(void)
                             " refused (no dashboard, offline); back to the title\n",
                     BRIDGE_MEM32(page + 1024));
             fflush(stderr);
+            /* Blank the page: the title's XGetLaunchInfo hands back a page
+             * whose title id is its own, and this request never happened. The
+             * launcher reuses the page next time, so it stays allocated. */
+            memset((uint8_t *)g_xbox_mem_offset + page, 0, 0x1000);
             g_eax = 0xC0000001u; /* STATUS_UNSUCCESSFUL */
             return;
         }
@@ -3303,6 +3307,7 @@ static void bridge_RtlNtStatusToDosError(void)
     case 0xC0000008: g_eax = 6; break;          /* STATUS_INVALID_HANDLE → ERROR_INVALID_HANDLE */
     case 0xC0000017: g_eax = 8; break;          /* STATUS_NO_MEMORY → ERROR_NOT_ENOUGH_MEMORY */
     case 0xC000000D: g_eax = 87; break;         /* STATUS_INVALID_PARAMETER → ERROR_INVALID_PARAMETER */
+    case 0xC0000001: g_eax = 31; break;         /* STATUS_UNSUCCESSFUL → ERROR_GEN_FAILURE */
     /* The informational and warning codes, which are not failures and must
      * not fall through to the generic answer.
      *
