@@ -160,7 +160,7 @@ option and input tests.
 
 | Row | What changed underneath | Check | Status |
 |---|---|---|---|
-| Master Volume | the output limiter after the volume is linear to 80 % of full scale (was a -6 dBFS tanh); the volume itself is unchanged | same seeded route as 0.2.1 with `RECOMP_AUDIO_DUMP`, 100 %: quiet parts the same RMS, race 0.7-0.9 dB louder, peaks up to 28898 (were held under 16384), nothing at full scale. 0 % is still silence (the gain is applied before the limiter) | proven by measurement; not heard by a person |
+| Master Volume | the output limiter after the volume is linear to 80 % of full scale (was a -6 dBFS tanh); the volume itself is unchanged | same seeded route as 0.2.1 with `RECOMP_AUDIO_DUMP`, 100 %: quiet parts the same RMS, race 0.7-0.9 dB louder, peaks up to 28898 (were held under 16384), nothing at full scale. 0 % stays silence by construction (gain 0 before a limiter that maps 0 to 0; not run again) | proven by measurement; not heard by a person |
 | Gamma | the title's own scan-out ramp is applied before the row's curve | NFSU loads only identity ramps (6 loads, boot to race), so every choice looks as in 0.2.1; race shots byte-identical at Original | proven |
 | 60 fps | lifter fixes | seeded race with the tweak identical to 0.2.1 with the tweak for 9,290 steps | proven (unchanged) |
 | Every row: navigation | three zones (sections, rows, Exit/Close bar), LB/RB jumps, B up one level; the pointer only while the menu is open | `nfsu1_table_test` (rows zone), `overlay_core_test`; in the game: open, accept, down, RB, LB, B with a shot after each | proven with injected input; not by a person with a pad |
