@@ -616,6 +616,9 @@ def _has_xmm_operand(ops):
 
 SSE_COMPARES = ("comiss", "comisd", "ucomiss", "ucomisd")
 
+# The x87 compares that write EFLAGS, and sahf (the fnstsw idiom); their outcome is g_fp_cmp.
+FCOMI_SETTERS = ("fcompi", "fcomip", "fucomi", "fucompi", "fucomip", "fcomi", "sahf")
+
 
 def _lahf_value(flag_setter, flag_ops):
     """C expression for the byte LAHF loads, or None if a flag is unknown."""
@@ -625,6 +628,11 @@ def _lahf_value(flag_setter, flag_ops):
         un = "(_fca != _fca || _fcb != _fcb)"
         return (f"(uint8_t)(0x02 | ((_fca == _fcb || {un}) ? 0x40 : 0)"
                 f" | ({un} ? 0x04 : 0) | ((_fca < _fcb || {un}) ? 0x01 : 0))")
+    if flag_setter in FCOMI_SETTERS:
+        # fcomi/fucomi (and sahf from an fnstsw) set ZF, PF, CF from the
+        # compare and clear SF and AF; g_fp_cmp holds the outcome.
+        return ("(uint8_t)(0x02 | ((g_fp_cmp == 0 || g_fp_cmp == 2) ? 0x40 : 0)"
+                " | ((g_fp_cmp == 2) ? 0x04 : 0) | ((g_fp_cmp < 0 || g_fp_cmp == 2) ? 0x01 : 0))")
     bits = []
     for jcc, bit in (("js", 0x80), ("je", 0x40), ("jp", 0x04), ("jb", 0x01)):
         cond = _make_condition(jcc, flag_setter, flag_ops)

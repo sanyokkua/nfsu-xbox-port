@@ -78,5 +78,41 @@ class FcomiConditionTest(unittest.TestCase):
                                      "%s after %s, g_fp_cmp=%d: %s" % (jcc, setter, cmp, expr))
 
 
+class LahfAfterFcomiTest(unittest.TestCase):
+    """lahf after fcomi/fucomi: AH = SF:ZF:0:AF:0:PF:1:CF, SF and AF clear. It lifted to a comment, so MSVC's
+    float-equality idiom `fucomip; fstp; lahf; test ah, 0x44; jp` tested stale AH: FlatOut's Lua `ipairs` took its
+    step branch on the first call and returned 1.0 as the iterator."""
+
+    def test_the_byte_matches_the_x87_flags_including_nan(self):
+        from .lifter import _lahf_value
+        for setter in ("fcomi", "fucomip", "fucompi", "sahf"):
+            expr = _lahf_value(setter, [])
+            self.assertIsNotNone(expr, setter)
+            for cmp, (z, p, c) in _FLAGS.items():
+                ah = _ternary(expr, cmp)
+                self.assertEqual(ah, 0x02 | (0x40 if z else 0) | (0x04 if p else 0) | (0x01 if c else 0),
+                                 "%s, g_fp_cmp=%d: %s" % (setter, cmp, expr))
+
+    def test_the_equality_idiom_loads_ah(self):
+        out = _lift(_insn(0, "fucompi", [_st(0), _st(1)], "st(0), st(1)"),
+                    _insn(2, "fstp", [_st(0)], "st(0)"),
+                    Instruction(4, 1, "lahf", "", "9f"))
+        self.assertIn("SET_HI8(eax,", out)
+        self.assertNotIn("lahf - load AH", out)
+
+
+def _ternary(expr, cmp):
+    """Evaluate a C expression of `(cond ? a : b)` terms joined by `|`."""
+    import re
+    def one(m):
+        cond = m.group(1).replace("||", " or ").replace("&&", " and ").replace("!=", "<>")
+        cond = cond.replace("!", " not ").replace("<>", "!=")
+        return "(%s if (%s) else %s)" % (m.group(2), cond, m.group(3))
+    py = expr.replace("(uint8_t)", "")
+    while "?" in py:
+        py = re.sub(r"\(\(([^?]*?)\) \? (0x[0-9A-Fa-f]+) : (0)\)", one, py, count=1)
+    return eval(py, {"g_fp_cmp": cmp})
+
+
 if __name__ == "__main__":
     unittest.main()
