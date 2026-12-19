@@ -9,7 +9,7 @@
 [Known issues](#known-issues-and-limits) · [How it works](#how-it-works) · [Build from source](#build-from-source) ·
 [Changelog](CHANGELOG.md)
 
-**Version 0.2.1** (2026-12-17). Experimental, worked on when time allows; **not actively supported**.
+**Version 0.2.2** (2026-12-19). Experimental, worked on when time allows; **not actively supported**.
 
 ## Contents
 
