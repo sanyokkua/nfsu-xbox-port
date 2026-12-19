@@ -1011,7 +1011,12 @@ static int voice_get_samples(MCPXAPUState *d, uint32_t v, float samples[][2],
         }
     }
 
-    if (cbo >= ebo) {
+    /* Past the end only once sample EBO itself was read (the loop above reads
+     * CBO..EBO inclusive). `cbo >= ebo` also fired when a block of requested
+     * samples ended just before EBO, so EBO was skipped: a loop 32k+1 samples
+     * long lost a sample every lap, and a stream segment its last one
+     * (tests/test_apu_loop_end.c). xemu has the same check. */
+    if (cbo > ebo) {
         if (stream) {
             d->vp.ssl[v].ssl_seg += 1;
             cbo = 0;
