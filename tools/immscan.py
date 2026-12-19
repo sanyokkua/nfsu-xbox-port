@@ -19,7 +19,7 @@ def incode(a): return any(s<=a<e for s,e in code)
 tot=0; out={}
 for nm,v,vs,b in secs:
     if nm not in CODE: continue
-    for m in re.finditer(rb'(\xb8|\x68)(....)', b, re.S):
+    for m in re.finditer(rb'(?=(\xb8|\x68)(....))', b, re.S):
         a,=struct.unpack('<I',m.group(2)); 
         if not incode(a): continue
         tot+=1
@@ -36,7 +36,7 @@ def indata(a): return any(s<=a<e for s,e in datas)
 reg={}; nreg=0
 for nm,v,vs,b in secs:
     if nm not in CODE: continue
-    for m in re.finditer(rb'\x68(....)\x68(....)', b, re.S):
+    for m in re.finditer(rb'(?=\x68(....)\x68(....))', b, re.S):
         f,n=struct.unpack('<II',m.group(1)+m.group(2))
         if not (incode(f) and indata(n)): continue
         nreg+=1
