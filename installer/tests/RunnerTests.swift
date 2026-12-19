@@ -47,11 +47,12 @@ struct ProcessRunnerTests {
 
     @Test func stopFallsBackToSigkill() throws {
         let d = TempDir()
-        let s = script(d, "trap '' TERM; sleep 30; echo late")
+        // "ready" only once the trap is set: a Stop before it would end the script with SIGTERM
+        let s = script(d, "trap '' TERM; echo ready; sleep 30; echo late")
         let runner = ProcessRunner(graceSeconds: 0.4)
-        DispatchQueue.global().asyncAfter(deadline: .now() + 0.4) { runner.stop() }
         let t0 = Date()
-        let code = try runner.run(executable: s, environment: ["PATH": "/usr/bin:/bin"], onStdout: { _ in })
+        let code = try runner.run(executable: s, environment: ["PATH": "/usr/bin:/bin"],
+                                  onStdout: { if $0 == "ready" { runner.stop() } })
         #expect(Date().timeIntervalSince(t0) < 10)
         #expect(code == 128 + Int32(SIGKILL))
     }

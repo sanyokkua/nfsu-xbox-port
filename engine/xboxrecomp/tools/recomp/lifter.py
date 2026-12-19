@@ -249,8 +249,26 @@ def _fmt_mem(op):
     return " + ".join(parts)
 
 
+# KPCR.Irql. Nothing writes this byte of the fake TIB/KPCR block; the runtime
+# keeps the IRQL per thread (kernel_hal.c).
+# XDK library locks (DirectSound's, at FlatOut 2 0x24EF10) read it to decide
+# whether to raise to DISPATCH_LEVEL: reading 0 inside an interrupt routine
+# made them drop the routine's IRQL to 2 and later "lower" it back to 16 (the
+# runtime's [IRQLBUG] warning, 20 times a run in both FlatOut games).
+KPCR_IRQL = 0x24
+# KPRCB.DpcRoutineActive. XAPI's waits (FlatOut 2 0x1395xx-0x13A1xx) and
+# DirectSound's FPU save (0x24EF49) branch on it; the runtime knows per thread.
+KPCR_DPC_ACTIVE = 0x58
+
+
 def _fmt_mem_read(op):
     """Format reading from a memory operand."""
+    if (getattr(op, "mem_seg", None) == "fs" and not op.mem_base and not op.mem_index
+            and op.mem_disp == KPCR_IRQL and op.mem_size == 1):
+        return "((uint8_t)xbox_CurrentIrql())"
+    if (getattr(op, "mem_seg", None) == "fs" and not op.mem_base and not op.mem_index
+            and op.mem_disp == KPCR_DPC_ACTIVE and op.mem_size == 4):
+        return "xbox_DpcRoutineActive()"
     accessor = _mem_accessor(op.mem_size)
     addr = _fmt_mem(op)
     return f"{accessor}({addr})"
@@ -426,11 +444,13 @@ _EFLAG_COND = {
 
 
 def flags_read_by(mnemonic):
-    """The flags (letters of ZCSOP) a jcc/setcc/cmovcc/lahf reads, or ''."""
+    """The flags (letters of ZCSOP) a jcc/setcc/cmovcc/fcmovcc/lahf reads, or ''."""
     if mnemonic == "lahf":
         return "SZPC"
     if mnemonic in ("loope", "loopz", "loopne", "loopnz"):
         return "Z"
+    if mnemonic in _FCMOV_JCC:
+        mnemonic = _FCMOV_JCC[mnemonic]
     for prefix in ("cmov", "set", "j"):
         if mnemonic.startswith(prefix):
             return _CC_FLAGS.get(mnemonic[len(prefix):], "")
@@ -473,9 +493,22 @@ def flag_bit_exprs(setter, ops):
         un = "(_fca != _fca || _fcb != _fcb)"
         return {"Z": f"(_fca == _fcb || {un})", "C": f"(_fca < _fcb || {un})",
                 "P": un, "S": "0", "O": "0"}
-    if setter in ("bt", "xadd") or setter.startswith(("fcom", "fucom", "sahf")):
-        # These re-read live registers (bt, xadd) or answer parity with a
-        # constant (x87); a join gets nothing from them rather than a guess.
+    if setter in FCOMI_SETTERS:
+        # fcomi/fucomi and sahf after fnstsw: ZF, PF, CF from g_fp_cmp, which
+        # only the next x87 compare changes, so it still holds at a path's end.
+        # fcomi clears SF and OF; sahf loads SF from the busy bit (0) and
+        # leaves OF alone, so it answers no OF. Without this a join of an
+        # fcomi path and comiss paths read the never-set fallback (FlatOut 2
+        # 0x1BD60 jae: three comiss paths and one fcompi path).
+        out = {"Z": "(g_fp_cmp == 0 || g_fp_cmp == 2)",
+               "C": "(g_fp_cmp < 0 || g_fp_cmp == 2)",
+               "P": "(g_fp_cmp == 2)", "S": "0"}
+        if setter != "sahf":
+            out["O"] = "0"
+        return out
+    if setter in ("bt", "xadd") or setter.startswith(("fcom", "fucom")):
+        # These re-read live registers (bt, xadd); a join gets nothing from
+        # them rather than a guess.
         return {}
     out = {}
     for bit, jcc in _EFLAG_PROBE:
@@ -614,6 +647,9 @@ def _has_xmm_operand(ops):
 
 SSE_COMPARES = ("comiss", "comisd", "ucomiss", "ucomisd")
 
+# The x87 compares that write EFLAGS, and sahf (the fnstsw idiom); their outcome is g_fp_cmp.
+FCOMI_SETTERS = ("fcompi", "fcomip", "fucomi", "fucompi", "fucomip", "fcomi", "sahf")
+
 
 def _lahf_value(flag_setter, flag_ops):
     """C expression for the byte LAHF loads, or None if a flag is unknown."""
@@ -623,6 +659,11 @@ def _lahf_value(flag_setter, flag_ops):
         un = "(_fca != _fca || _fcb != _fcb)"
         return (f"(uint8_t)(0x02 | ((_fca == _fcb || {un}) ? 0x40 : 0)"
                 f" | ({un} ? 0x04 : 0) | ((_fca < _fcb || {un}) ? 0x01 : 0))")
+    if flag_setter in FCOMI_SETTERS:
+        # fcomi/fucomi (and sahf from an fnstsw) set ZF, PF, CF from the
+        # compare and clear SF and AF; g_fp_cmp holds the outcome.
+        return ("(uint8_t)(0x02 | ((g_fp_cmp == 0 || g_fp_cmp == 2) ? 0x40 : 0)"
+                " | ((g_fp_cmp == 2) ? 0x04 : 0) | ((g_fp_cmp < 0 || g_fp_cmp == 2) ? 0x01 : 0))")
     bits = []
     for jcc, bit in (("js", 0x80), ("je", 0x40), ("jp", 0x04), ("jb", 0x01)):
         cond = _make_condition(jcc, flag_setter, flag_ops)
@@ -660,12 +701,17 @@ def _make_condition(jcc, flag_setter, flag_ops):
             return None
         return _EFLAG_COND[cc], desc
 
+    # Every setter in ZF_FROM_DEST publishes its result in _fa where it runs
+    # (inc/dec, and _result_snapshot for the rest), masked to the operand
+    # width, which the join requires to be the same. Read that, not the
+    # register: a mov between the setter and the branch may have replaced it.
+    # FlatOut 2's bit reader (0x1C6438) loads a buffer pointer into ecx
+    # between `and ecx, 7` and its jne, and lost the last byte of 16-bit reads.
     if flag_setter == "__zf_from_dest" and flag_ops:
-        dest = _fmt_operand_read(flag_ops[0])
         if jcc in ("je", "jz"):
-            return f"({dest} == 0)", desc
+            return "(_fa == 0)", desc
         if jcc in ("jne", "jnz"):
-            return f"({dest} != 0)", desc
+            return "(_fa != 0)", desc
         return None
 
     # cmp or test edges of different widths meeting at a join. Only SF
@@ -710,21 +756,27 @@ def _make_condition(jcc, flag_setter, flag_ops):
     # ── FPU compare-to-EFLAGS and sahf: no standard operands ──
     if flag_setter in ("fcompi", "fcomip", "fucomi", "fucompi",
                         "fucomip", "fcomi", "sahf"):
+        # g_fp_cmp is -1/0/1 for less/equal/greater and 2 for unordered
+        # (a NaN), which sets ZF, PF and CF all at once.
         fpu_cmp_map = {
-            "ja": ">", "jnbe": ">",
-            "jae": ">=", "jnb": ">=", "jnc": ">=",
-            "jb": "<", "jnae": "<", "jc": "<",
-            "jbe": "<=", "jna": "<=",
-            "je": "==", "jz": "==",
-            "jne": "!=", "jnz": "!=",
+            "ja": "g_fp_cmp == 1", "jnbe": "g_fp_cmp == 1",
+            "jae": "(g_fp_cmp == 0 || g_fp_cmp == 1)",
+            "jnb": "(g_fp_cmp == 0 || g_fp_cmp == 1)",
+            "jnc": "(g_fp_cmp == 0 || g_fp_cmp == 1)",
+            "jb": "(g_fp_cmp < 0 || g_fp_cmp == 2)",
+            "jnae": "(g_fp_cmp < 0 || g_fp_cmp == 2)",
+            "jc": "(g_fp_cmp < 0 || g_fp_cmp == 2)",
+            "jbe": "g_fp_cmp != 1", "jna": "g_fp_cmp != 1",
+            "je": "(g_fp_cmp == 0 || g_fp_cmp == 2)",
+            "jz": "(g_fp_cmp == 0 || g_fp_cmp == 2)",
+            "jne": "(g_fp_cmp == -1 || g_fp_cmp == 1)",
+            "jnz": "(g_fp_cmp == -1 || g_fp_cmp == 1)",
+            "jp": "g_fp_cmp == 2", "jpe": "g_fp_cmp == 2",
+            "jnp": "g_fp_cmp != 2", "jpo": "g_fp_cmp != 2",
         }
-        op = fpu_cmp_map.get(jcc)
-        if op:
-            return f"(g_fp_cmp {op} 0) /* {flag_setter} */", desc
-        if jcc == "jp":
-            return "0 /* fpu: unordered/NaN */", desc
-        if jcc == "jnp":
-            return "1 /* fpu: ordered */", desc
+        cond = fpu_cmp_map.get(jcc)
+        if cond:
+            return f"({cond}) /* {flag_setter} */", desc
         return None
 
     # If no operands available for other flag-setters, can't generate condition
@@ -757,18 +809,20 @@ def _make_condition(jcc, flag_setter, flag_ops):
             return f"({a} > {b})", desc
         if jcc in ("jae", "jnb", "jnc"):
             return f"({a} >= {b})", desc
+        # An unordered compare (a NaN) sets ZF, PF and CF together, so the
+        # conditions that read CF or ZF are taken on it and jne is not.
         if jcc in ("jb", "jnae", "jc"):
-            return f"({a} < {b})", desc
+            return f"!({a} >= {b})", desc
         if jcc in ("jbe", "jna"):
-            return f"({a} <= {b})", desc
+            return f"!({a} > {b})", desc
         if jcc in ("je", "jz"):
-            return f"({a} == {b})", desc
+            return f"!({a} < {b} || {a} > {b})", desc
         if jcc in ("jne", "jnz"):
-            return f"({a} != {b})", desc
-        if jcc == "jp":
-            return f"0 /* {jcc}: unordered/NaN */", desc
-        if jcc == "jnp":
-            return f"1 /* {jcc}: ordered */", desc
+            return f"({a} < {b} || {a} > {b})", desc
+        if jcc in ("jp", "jpe"):
+            return f"({a} != {a} || {b} != {b}) /* unordered */", desc
+        if jcc in ("jnp", "jpo"):
+            return f"({a} == {a} && {b} == {b}) /* ordered */", desc
         return None
 
     # SF is the sign bit of the result at the OPERAND's width, not at 32 bits.
@@ -1114,6 +1168,18 @@ def _make_condition(jcc, flag_setter, flag_ops):
             return "(_fa != _fb)", desc
         return None
 
+    # ── xadd on 32-bit memory, lowered atomically: ZF/SF from the snapshot ──
+    if flag_setter == "__xadd_sum":
+        if jcc in ("je", "jz"):
+            return "(_fa == 0)", desc
+        if jcc in ("jne", "jnz"):
+            return "(_fa != 0)", desc
+        if jcc == "js":
+            return "(_fas < 0)", desc
+        if jcc == "jns":
+            return "(_fas >= 0)", desc
+        return None
+
     # ── xadd: exchange and add, flags from addition ──
     if flag_setter == "xadd":
         if jcc in ("je", "jz"):
@@ -1153,6 +1219,13 @@ def _make_setcc_value(setcc_mnemonic, flag_setter, flag_ops):
     if result:
         return result[0]
     return None
+
+
+# fcmovcc -> the jcc that tests the same EFLAGS condition.
+_FCMOV_JCC = {
+    "fcmovb": "jb", "fcmove": "je", "fcmovbe": "jbe", "fcmovu": "jp",
+    "fcmovnb": "jae", "fcmovne": "jne", "fcmovnbe": "ja", "fcmovnu": "jnp",
+}
 
 
 def _make_cmovcc_cond(cmov_mnemonic, flag_setter, flag_ops):
@@ -1823,6 +1896,17 @@ class Lifter:
                 "  /* rdtsc */",
             ]
 
+        # ── CPU identification ──
+        # The guest must see the Xbox's own CPU (a Pentium III: SSE, no SSE2);
+        # a no-op leaves eax..edx as they were and a feature check reads
+        # garbage. The runtime answers by leaf (eax) and subleaf (ecx).
+        if m == "cpuid":
+            return [
+                "{ uint32_t _id[4]; xbox_Cpuid(eax, ecx, _id);",
+                "  eax = _id[0]; ebx = _id[1]; ecx = _id[2]; edx = _id[3]; }"
+                "  /* cpuid */",
+            ]
+
         # ── Bit scan ──
         # Index of the lowest (bsf) or highest (bsr) set bit. When the source
         # is zero the destination is left untouched and ZF is set; that is the
@@ -1881,10 +1965,14 @@ class Lifter:
                 addr = _fmt_mem(ops[0])
                 src = _fmt_operand_read(ops[1])
                 if atomic_m == "xadd":
-                    # dst = dst + src, and src receives dst's old value.
+                    # dst = dst + src, and src receives dst's old value. ZF
+                    # and SF are those of the sum this same atomic add made
+                    # (a second load could see another thread's write), so it
+                    # is snapshotted for a later jcc ("__xadd_sum").
                     return [
-                        "{ uint32_t _old = RECOMP_ATOMIC_ADD32("
-                        f"XBOX_PTR({addr}), {src});",
+                        f"{{ uint32_t _add = {src}; uint32_t _old = RECOMP_ATOMIC_ADD32("
+                        f"XBOX_PTR({addr}), _add);",
+                        "  _fa = _old + _add; _fas = (int32_t)_fa;",
                         "  " + _fmt_operand_write(ops[1], "_old") + " }"
                         f"  /* {m} */",
                     ]
@@ -2649,6 +2737,8 @@ class Lifter:
             if o + 4 > len(self.xbe_data):
                 break
             val = struct.unpack_from('<I', self.xbe_data, o)[0]
+            if i == 0 and val == 0:
+                continue     # slot 0 unused (its index is branched around)
             if not is_code_address(val):
                 break
             targets.append(val)
@@ -3760,11 +3850,24 @@ class Lifter:
         if m in ("fprem", "fprem1"):
             # Both leave the remainder in st0 and clear C2 to say "complete".
             # fprem truncates toward zero, fprem1 rounds to nearest (IEEE), which
-            # is the difference between fmod and remainder.
-            fn = "fmod" if m == "fprem" else "remainder"
-            return [f"fp_top() = {fn}(fp_top(), fp_st1()); /* {m} */"]
+            # is the difference between fmod and remainder. The status must be
+            # set too: the CRT's fmod loops `fnstsw ax; sahf; jp` until C2 is
+            # clear, and the stale status of an earlier unordered compare (PF
+            # set) made that loop endless (found in FlatOut 2 on a NaN input).
+            # g_fp_cmp = 1 gives sahf ZF=PF=CF=0; the quotient bits are in
+            # g_fp_cc for `fnstsw; test ah` readers.
+            near = 0 if m == "fprem" else 1
+            return [f"g_fp_cc = recomp_fprem(&fp_top(), fp_st1(), {near}); "
+                    f"g_fp_cmp = 1; /* {m} */"]
         if m == "fscale":
-            return [f"fp_top() = ldexp(fp_top(), (int)fp_st1()); /* fscale */"]
+            return [f"fp_top() = recomp_fscale(fp_top(), fp_st1()); /* fscale */"]
+        if m == "fxtract":
+            # st0 -> exponent, then push the significand: st1 = exponent, st0 =
+            # significand. It used to be dropped (a comment), leaving the stack
+            # one short: a fast log2 (fxtract; faddp; fld1; fsubp) then added a
+            # stale slot (one site in each FlatOut game, 0x15AA70 in FlatOut 2).
+            return ["{ double _xm, _xe; recomp_fxtract(fp_top(), &_xm, &_xe);"
+                    " fp_top() = _xe; fp_push(_xm); } /* fxtract */"]
         if m == "frndint":
             # Rounds under the guest's x87 RC bits, like FIST. rint() used the
             # host's rounding mode, which the guest's fldcw never reaches, so
@@ -3885,6 +3988,10 @@ class Lifter:
         if m == "fld1":
             return [f"fp_push(1.0); /* fld1 */"]
 
+        if m in _FCMOV_JCC:
+            # Reached only when the block holds no flag setter for it
+            # (lift_basic_block lifts the rest): report it, never drop it.
+            return self._unimplemented(insn, m)
         return [f"/* FPU: {m} {insn.op_str} */"]
 
 
@@ -4073,10 +4180,25 @@ def lift_basic_block(lifter, bb, flag_state=None, edge_bits=None):
                 i += 1
                 continue
 
+        # fcmovcc st(0), st(i): the EFLAGS test of the jcc with the same
+        # condition (after fcomi it reads g_fp_cmp), then a register move.
+        if (curr.mnemonic in _FCMOV_JCC and last_flag_setter
+                and len(curr.operands) >= 2):
+            cond = _make_condition(_FCMOV_JCC[curr.mnemonic],
+                                   last_flag_setter, last_flag_ops)
+            _note_flag_read(lifter, curr, last_flag_setter, cond)
+            if cond:
+                src = Lifter._st_expr(Lifter._st_index(curr.operands[1].reg))
+                stmts.append(f"if ({cond[0]}) fp_top() = {src};"
+                             f" /* {curr.mnemonic} {curr.op_str} */")
+                i += 1
+                continue
+
         # A consumer nothing above answered lifts to the `_flags` fallback.
         if (not last_flag_setter and curr.mnemonic not in ("jecxz", "jcxz")
                 and flags_read_by(curr.mnemonic)
-                and (curr.is_cond_jump or curr.mnemonic.startswith(("set", "cmov")))):
+                and (curr.is_cond_jump
+                     or curr.mnemonic.startswith(("set", "cmov", "fcmov")))):
             _note_flag_read(lifter, curr, None, False)
 
         # NEG sets CF when its operand is nonzero. Preserve that value when
@@ -4116,7 +4238,11 @@ def lift_basic_block(lifter, bb, flag_state=None, edge_bits=None):
         stmts.extend(results)
 
         # Track flag-setting instructions
-        if curr.mnemonic in FLAG_SETTERS:
+        if (curr.mnemonic in ("xadd", "lock xadd") and len(curr.operands) >= 2
+                and curr.operands[0].type == "mem"
+                and (_operand_width(curr.operands[0]) or 4) == 4):
+            last_flag_setter, last_flag_ops = "__xadd_sum", list(curr.operands)
+        elif curr.mnemonic in FLAG_SETTERS:
             last_flag_setter, last_flag_ops = normalise_zero_test(
                 curr.mnemonic, list(curr.operands))
         elif curr.mnemonic in _FLAGS_UNDEFINED:

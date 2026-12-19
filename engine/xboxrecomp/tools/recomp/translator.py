@@ -1426,6 +1426,8 @@ class FunctionTranslator:
                 if offset is None or offset + 4 > len(self.xbe_data):
                     break
                 target = struct.unpack_from('<I', self.xbe_data, offset)[0]
+                if index == 0 and target == 0:
+                    continue     # slot 0 unused (its index is branched around)
                 if not (lower <= target < upper):
                     break
                 targets.append(target)
@@ -1531,6 +1533,8 @@ class FunctionTranslator:
                 cc = m[3:]
             elif m.startswith("cmov") and len(m) > 4:
                 cc = m[4:]
+            elif m.startswith("fcmov") and len(m) > 5:
+                cc = m[5:]          # fcmovb/nb/be/nbe test CF as jb/jae/jbe/ja do
             if (cc in FunctionTranslator._CARRY_CC
                     and (last_setter in CF_TRACKED
                          or last_setter in ("inc", "dec")
@@ -2445,7 +2449,7 @@ class FunctionTranslator:
         # cmpxchg belongs here too: it snapshots the compare it performed,
         # because eax may be replaced before the branch reads the result.
         if any(insn.mnemonic in ("cmp", "test", "bsf", "bsr", "cmpxchg",
-                                 "lock cmpxchg", "inc", "dec")
+                                 "lock cmpxchg", "inc", "dec", "xadd", "lock xadd")
                or insn.mnemonic in _RESULT_SNAPSHOT_SETTERS
                for insn in instructions):
             lines.append("    uint32_t _fa = 0, _fb = 0;")
@@ -2568,6 +2572,26 @@ class FunctionTranslator:
                           and last.address not in debug_slide_int3s))
             if not leaves and i + 1 < len(blocks):
                 preds[blocks[i + 1].start].add(bb.start)
+
+        # A block that nothing enters -- the `lea esi, [esi]` padding after an
+        # unconditional jmp, which falls through into the next block -- is not
+        # a path into anything. Counted as one, its unknown flags turned the
+        # next block's jcc into the never-taken `_flags` fallback (FlatOut 2
+        # 0x15FE94: the jne after `jge` + padding). A block reached only from
+        # dead blocks is dead too. Entered from outside the graph means the
+        # entry, a referenced address, or a switch arm.
+        entered = {start} | (set(self.lifter.imm_code_refs) & set(preds)) | (
+            set(switch_leaders) & set(preds))
+        dead = set()
+        while True:
+            more = {b for b, ps in preds.items()
+                    if b not in entered and b not in dead and not (ps - dead)}
+            if not more:
+                break
+            dead |= more
+        if dead:
+            for b in preds:
+                preds[b] -= dead
 
         # Settle the flag state before emitting anything.
         #

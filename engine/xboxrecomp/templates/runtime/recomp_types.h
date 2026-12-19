@@ -198,6 +198,11 @@ static inline void recomp_fp_top_st(int top) { g_fp_top = top; }
  * guest thread the same thread as far as the CRT is concerned. */
 extern RECOMP_TLS uint32_t g_fs_base;
 #define XBOX_FS_BASE g_fs_base
+/* KPCR.Irql (fs:[0x24]) reads are lifted to this: the IRQL is per thread in
+ * the runtime (kernel_hal.c), not a byte in the shared TIB block. */
+unsigned char xbox_CurrentIrql(void);
+/* KPRCB.DpcRoutineActive (fs:[0x58]): non-zero while this thread runs a DPC. */
+uint32_t xbox_DpcRoutineActive(void);
 
 extern RECOMP_TLS uint32_t g_seh_ebp;
 
@@ -350,6 +355,53 @@ static inline uint16_t recomp_fxam(double value) {
          value == 0.0 ? 0x4000u : 0x0400u));
 }
 
+/* FPREM (nearest = 0: quotient truncated, fmod) and FPREM1 (nearest = 1:
+ * rounded to nearest, remainder): st0 becomes the remainder, and the status
+ * bits come back as the x87 sets them for a complete reduction: C2 clear,
+ * C0 = Q2, C3 = Q1, C1 = Q0 (the quotient's low three bits). The reduction is
+ * always complete here (fmod is exact), so a `fprem; fnstsw; sahf; jp` loop
+ * -- the CRT's fmod -- runs once. NaN, an infinite st0 or a zero st1 give NaN
+ * and no quotient bits. */
+static inline uint16_t recomp_fprem(double *st0, double st1, int nearest) {
+    double a = *st0, r, m, b8;
+    unsigned bits;
+    r = nearest ? remainder(a, st1) : fmod(a, st1);
+    *st0 = r;
+    if (!isfinite(a) || !(st1 == st1) || st1 == 0.0) return 0;
+    /* The quotient's low bits without forming the quotient (it can exceed any
+     * double): fmod by 8 divisors is exact, and what is left holds 0..7 whole
+     * divisors. FPREM1 rounds the quotient to nearest: one more where its
+     * remainder is not fmod's. An infinite divisor leaves no whole divisor. */
+    b8 = 8.0 * fabs(st1);
+    m = isinf(b8) ? fabs(a) : fmod(fabs(a), b8);
+    bits = isinf(st1) ? 0u : (unsigned)floor(m / fabs(st1));
+    if (nearest && r != fmod(a, st1)) bits++;
+    bits &= 7u;
+    return (uint16_t)(((bits & 4u) ? 0x0100u : 0u) | ((bits & 2u) ? 0x4000u : 0u) |
+                      ((bits & 1u) ? 0x0200u : 0u));
+}
+
+/* FXTRACT: the significand (1 <= |m| < 2, the operand's sign) and the unbiased
+ * exponent, as the x87 gives them: zero -> m = the zero, e = -inf; an infinity ->
+ * m = it, e = +inf; NaN -> both NaN. */
+static inline void recomp_fxtract(double value, double *m, double *e) {
+    *e = logb(value);
+    *m = (value == 0.0 || !isfinite(value)) ? value : scalbn(value, -(int)*e);
+}
+
+/* FSCALE: st0 * 2^trunc(st1). The exponent is cast to int only once it is known
+ * to be finite and is clamped first (a C cast of NaN or a huge value is undefined;
+ * past +-100000 the result is already 0 or infinite for any double). */
+static inline double recomp_fscale(double value, double scale) {
+    double t = trunc(scale);
+    if (isnan(value) || isnan(scale)) return value + scale;
+    if (isinf(t)) return t > 0 ? (value == 0.0 ? NAN : value * INFINITY)
+                               : (isinf(value) ? NAN : value * 0.0);
+    if (t > 100000.0) t = 100000.0;
+    if (t < -100000.0) t = -100000.0;
+    return scalbn(value, (int)t);
+}
+
 /* Result of an x87 compare, in the shape the status word wants:
  *   -1 less, 0 equal, 1 greater, 2 unordered (either operand is NaN).
  * The unordered case is not a curiosity: `fucompp` of a value with itself
@@ -450,6 +502,8 @@ void recomp_icall_not_code_log(uint32_t va);
  * make that division wrong by the ratio of the two clocks; the runtime scales
  * to the console's rate instead. */
 uint64_t xbox_ReadTimeStampCounter(void);
+/* cpuid as the Xbox answers it (kernel_hal.c): leaf in eax, subleaf in ecx; out[] = eax, ebx, ecx, edx. */
+void xbox_Cpuid(uint32_t leaf, uint32_t subleaf, uint32_t out[4]);
 
 void recomp_trace_enter(const char *name, uint32_t va);
 #define RECOMP_TRACE_ENTER(name, va) recomp_trace_enter((name), (va))

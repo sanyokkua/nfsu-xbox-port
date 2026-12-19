@@ -74,5 +74,5 @@ cmake -DOVERLAY_BUILD_TESTS=ON ...         # the same tests through ctest (see o
   trip, environment wins at start, scripts, input block, key repeat timing (time is injected), exit box, mouse.
 - `example_table_test`: the sample table follows the rules and the whole menu draws with it.
 
-Without a person, in a running port: `<PREFIX>_OVERLAY_SCRIPT="8:open,9:shot,10:next,11:shot"`,
+Without a person, in a running port: `<PREFIX>_OVERLAY_SCRIPT="8:open,9:shot,10:down,11:shot"`,
 `<PREFIX>_OVERLAY_PAD="2:south=1,3:south=0"`, `<PREFIX>_OVERLAY_SHOT=/tmp/shot_` (spec section 9).

@@ -125,6 +125,7 @@ static void test_bus(void)
     check(ohci_bus_to_guest(0x039F1000u, phys_lo_hi) == 0x839F1000u, "arena physical");
     check(ohci_bus_to_guest(0x002D452Cu, phys_lo_hi) == 0x002D452Cu, "guest pass-through");
     check(ohci_bus_to_guest(0x039F1000u, NULL) == 0x039F1000u, "no arena yet");
+    check(ohci_bus_to_guest(0x04400000u | 0x0050u, phys_lo_hi) == 0x00400050u, "tagged heap address");
 }
 
 /* A fake guest: 64 words at bus 0x1000. */

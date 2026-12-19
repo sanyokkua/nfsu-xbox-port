@@ -330,6 +330,25 @@ static void reserved_region(uint32_t info[7], uint32_t lo, uint32_t hi)
     info[6] = MEM_PRIVATE_TYPE;         /* Type */
 }
 
+int guest_vmem_committed(uint32_t va, uint32_t bytes)
+{
+    uint64_t end = (uint64_t)va + bytes;
+    uint32_t p;
+    int ok = 1;
+
+    if (!s_pages || !bytes || va < s_lo || end > s_top)
+        return 0;
+    AcquireSRWLockExclusive(&s_lock);
+    for (p = page_index(va & ~(VMEM_PAGE - 1)); (uint64_t)s_lo + (uint64_t)p * VMEM_PAGE < end; ++p) {
+        if (s_pages[p].state != MEM_COMMIT_FLAG) {
+            ok = 0;
+            break;
+        }
+    }
+    ReleaseSRWLockExclusive(&s_lock);
+    return ok;
+}
+
 int guest_vmem_query(uint32_t address, uint32_t info[7])
 {
     guest_page_t first;

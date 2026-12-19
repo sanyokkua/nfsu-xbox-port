@@ -17,6 +17,9 @@ typedef struct MCPXAPUState MCPXAPUState;
  * ram_ptr: pointer to the base of Xbox physical RAM (64MB).
  * Returns the APU state, or NULL on failure. */
 MCPXAPUState *mcpx_apu_init_standalone(uint8_t *ram_ptr);
+/* The stereo downmix's LFE (bin 3) gain, 0 by default as the Xbox's stereo output drops it. Call before or after
+ * init; a game whose mixer routes sounds to the LFE alone sets 0.707 (-3 dB to both sides) so they are not lost. */
+void mcpx_apu_set_lfe_gain(float gain);
 
 /* Shut down and free the APU state. */
 void mcpx_apu_shutdown(MCPXAPUState *d);

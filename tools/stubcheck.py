@@ -10,12 +10,15 @@ wrong (Harry Potter CoS: a tail jump to such an exit froze the game at the next 
   BOUNDARY  an instruction start inside a detected function: real code, seed it (engine/config/seed_functions.json)
   code      outside every function but in a code section: real code, seed it
   mid-insn  inside an instruction of a detected function: a misdecode, harmless
+  alias     the back-edge of an alias entry (a second entry into a body, lifted from that address on) into the part
+            of its body before it: harmless unless that alias runs. Not counted.
+  table     reached only from a jump table decoded as code (engine/config/stubcheck.json, reviewed): harmless
   pad       int3 alignment padding (reached only from a misdecoded jump table): harmless
   data      outside the code sections, or past a section's raw size (zero fill): harmless
 Exits 1 when any stub is real code. Seeding one can split a function and turn its internal jumps into new
 stubs: regenerate (engine/tools/regen.sh) and run this again until it passes.
 From hpcos-xbox-port's tools/stubcheck.py; the XBE reader is inlined and the code ranges come from the
-section headers."""
+section headers. The alias, table and data classes are from flatout-xbox-port's copy."""
 import bisect, glob, json, os, re, struct, sys
 from capstone import Cs, CS_ARCH_X86, CS_MODE_32
 
@@ -23,7 +26,8 @@ R = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 XBE = os.environ.get("NFSU1_XBE", os.path.join(R, "game/extracted/default.xbe"))
 GEN = os.environ.get("NFSU1_GEN_DIR", os.path.join(R, "engine/gen"))
 FUNCS = os.path.join(R, "engine/xboxrecomp/tools/disasm/output/functions.json")
-CODE_SECTIONS = {".text", "D3D", "XGRPH", "DSOUND", "XPP"}   # the title's code and the linked XDK libraries
+# The title's code and the linked XDK code libraries (data sections such as .rdata, DOLBY are not code).
+CODE_SECTIONS = {".text", "D3D", "D3DX", "XGRPH", "DSOUND", "XPP", "XMV", "WMADEC", "XONLINE", "XNET"}
 
 
 def load(path):
@@ -47,8 +51,12 @@ def read(secs, va, n):
 
 secs = load(XBE)
 code = [(v, v + vs) for nm, v, vs, _ in secs if nm in CODE_SECTIONS]
-rng = sorted((int(f["start"], 16), int(f["end"], 16)) for f in json.load(open(FUNCS)))
+fs = json.load(open(FUNCS))
+rng = sorted((int(f["start"], 16), int(f["end"], 16)) for f in fs)
 starts = [r[0] for r in rng]
+alias = {int(f["start"], 16) for f in fs if f.get("detection_method") == "tail_jump_alias"}
+own = [r for r in rng if r[0] not in alias]          # bodies; an alias is a second entry into one
+own_starts = [r[0] for r in own]
 md = Cs(CS_ARCH_X86, CS_MODE_32)
 refs = {}
 for path in glob.glob(os.path.join(GEN, "recomp_0*.c")):
@@ -61,17 +69,30 @@ for path in glob.glob(os.path.join(GEN, "recomp_0*.c")):
             refs.setdefault(t, set()).add(cur or "?")
 stubs = re.findall(r"0x([0-9A-F]+): (?:not detected|ret \d+) \*/",
                    open(os.path.join(GEN, "recomp_stubs_unresolved.c")).read())
+# Reviewed stubs reached only from bytes the lifter decoded out of a jump table (unreachable code after an indirect
+# jump and its cases' returns), each with the reason. Kept short: every entry was disassembled by hand.
+_reviewed = os.path.join(R, "engine", "config", "stubcheck.json")   # {"0xADDR": "reason"}: each disassembled by hand
+TABLE_MISDECODE = {int(k, 16): v for k, v in json.load(open(_reviewed)).items()} if os.path.exists(_reviewed) else {}
 real = 0
 for a in (int(x, 16) for x in stubs):
     i = bisect.bisect_right(starts, a) - 1
-    if i >= 0 and rng[i][0] <= a < rng[i][1]:
+    if not any(lo <= a < hi for lo, hi in code):
+        kind = "data"          # a "function" the disassembler found in a data section (e.g. XON_RD) is not code
+    elif i >= 0 and rng[i][0] <= a < rng[i][1]:
         s = rng[i][0]
         kind = "BOUNDARY" if a in {x.address for x in md.disasm(read(secs, s, a - s + 16), s)} else "mid-insn"
+        j = bisect.bisect_right(own_starts, a) - 1
+        body = own[j] if j >= 0 and own[j][0] < a < own[j][1] else None
+        src = [int(n[4:], 16) for n in refs.get("sub_%08X" % a, []) if n.startswith("sub_")]
+        if kind == "BOUNDARY" and body and src and all(x in alias and body[0] <= x < body[1] for x in src):
+            kind = "alias"
     else:
         # bytes past a section's raw data (zero fill, nothing in the file) are not code
         kind = "code" if any(lo <= a < hi for lo, hi in code) and read(secs, a, 1) else "data"
     if kind in ("BOUNDARY", "code") and read(secs, a, 1) == b"\xcc":
         kind = "pad"
+    if kind in ("BOUNDARY", "code") and a in TABLE_MISDECODE:
+        kind = "table"
     real += kind in ("BOUNDARY", "code")
     ins = [f"{x.mnemonic} {x.op_str}" for x, _ in zip(md.disasm(read(secs, a, 16), a), range(2))]
     print(f"{a:#010x} {kind:8} from {','.join(sorted(refs.get('sub_%08X' % a, [])))} | {' ; '.join(ins)}")

@@ -2,6 +2,7 @@
 /* Copyright (c) 2026 sanyokkua and contributors */
 /* ohci_core.c -- see ohci_core.h. */
 #include "ohci_core.h"
+#include "../kernel/xbox_phys_tag.h"
 
 #include <stdlib.h>
 
@@ -12,6 +13,8 @@ uint32_t ohci_bus_to_guest(uint32_t bus, int (*is_physical)(uint32_t bus))
 {
     if (bus == 0)
         return 0;
+    if (xbox_phys_is_lowram(bus))
+        return xbox_phys_lowram_va(bus);
     if (bus < OHCI_LOW_PHYS_LIMIT || (is_physical && is_physical(bus)))
         return OHCI_GUEST_PHYS_BASE + bus;
     return bus;

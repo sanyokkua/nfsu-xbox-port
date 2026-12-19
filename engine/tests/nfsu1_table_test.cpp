@@ -186,7 +186,7 @@ int main() {
 
   // every section draws with every row focused
   RecordingDraw d;
-  menu_open();
+  menu_open(); core().zone = ZONE_ROWS;   // the menu opens on the sections column; the help shows for a focused row
   CHECK((int)visible_sections().size() == 5);
   for (int s : visible_sections()) {
     core().sec = s;

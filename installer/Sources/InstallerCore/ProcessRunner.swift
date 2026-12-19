@@ -82,7 +82,8 @@ public final class ProcessRunner {
     /// Lock held. The group id is the child's pid; it stays valid while any member lives.
     private func terminateGroup(_ pgid: pid_t) {
         kill(-pgid, SIGTERM)
-        DispatchQueue.global().asyncAfter(deadline: .now() + grace) { if kill(-pgid, 0) == 0 { kill(-pgid, SIGKILL) } }
+        let wait = grace   // its own thread: the shared Dispatch pool can be busy for seconds
+        Thread.detachNewThread { Thread.sleep(forTimeInterval: wait); if kill(-pgid, 0) == 0 { kill(-pgid, SIGKILL) } }
     }
 
     /// After the direct child is gone: nothing of its group may outlive `run`, so a rollback never races a

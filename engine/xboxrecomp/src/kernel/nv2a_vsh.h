@@ -103,4 +103,19 @@ int nv2a_vsh_slice_eval(const Nv2aVshSlice *sl, const float (*c)[4], const float
 /* Hash of the program from `start` to FINAL (words 1..3), XOR start. */
 uint64_t nv2a_vsh_hash(const uint32_t (*prog)[4], uint32_t start);
 
+/* SET_VIEWPORT_SCALE (0x0AF0..0x0AFC) and SET_VIEWPORT_OFFSET (0x0A20..0x0A2C)
+ * write the transform context: constant slot 58 (scale) and 59 (offset), the
+ * slots a program-mode vertex shader reads to place its output on the surface.
+ * A title whose D3D sets the viewport with these methods, not with a constant
+ * upload, otherwise draws every vertex with a zero scale (FlatOut's menu).
+ * The slot for `method`, or -1; its component is (method & 0xF) / 4. */
+static inline int nv2a_xfctx_viewport_slot(uint32_t method)
+{
+    if (method >= 0x0AF0 && method <= 0x0AFC)
+        return 58;
+    if (method >= 0x0A20 && method <= 0x0A2C)
+        return 59;
+    return -1;
+}
+
 #endif /* NV2A_VSH_H */

@@ -193,3 +193,10 @@ def test_unknown_path_keeps_the_fallback_and_warns():
                                bytes.fromhex('7400c3'), warnings)
     assert '_flags /* je' in code, code
     assert warnings and 'sub_join' in warnings[0] and '0x' in warnings[0], warnings
+
+
+def test_fcmov_reads_the_carry_each_path_wrote():
+    # fcmovb after a sub/cmp join: the x87 move reads _ecf like a jb would.
+    code = translate_two_paths(SUB_EAX_ECX, CMP_EBX_EDX, bytes.fromhex('dac1c3'))
+    assert code.count('_ecf = (') == 2, code
+    assert 'if (_ecf) fp_top() = fp_st1();' in code, code

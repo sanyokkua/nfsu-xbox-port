@@ -50,6 +50,7 @@ class _Image:
 class _Engine:
     def __init__(self, insns, prologues):
         self.instructions = {i.address: i for i in insns}
+        self.jump_tables = {}
         self._prologues = set(prologues)
         self._stub = False
 
@@ -181,3 +182,41 @@ class SehPrologueShapeTest(unittest.TestCase):
         code = bytes.fromhex("6a18") + bytes.fromhex("c3") + bytes([0x90]) * 8
         self.assertFalse(self._probe(code))
 
+
+
+class PushEcxPrologueTest(unittest.TestCase):
+    """push ecx (MSVC reserves one local with it) followed by a register save is a prologue.
+
+    FlatOut 2 (Xbox) 0x0008FA40: push ecx; push edi; mov edi, ecx, after switch tables and int3 padding, called at
+    0x91110. The sweep decoded the table bytes into it, so the seed landed inside an instruction and was rejected:
+    the call stayed a stub.
+    """
+    _probe = SehPrologueShapeTest._probe
+
+    def test_push_ecx_then_a_register_save_is_a_prologue(self):
+        code = bytes.fromhex("51") + bytes.fromhex("57") + bytes.fromhex("8bf9")      # push ecx; push edi; mov edi, ecx
+        self.assertTrue(self._probe(code))
+
+    def test_push_ecx_alone_is_not(self):
+        code = bytes.fromhex("51") + bytes.fromhex("8b4104") + bytes.fromhex("c3")    # push ecx; mov eax,[ecx+4]; ret
+        self.assertFalse(self._probe(code))
+
+
+class JumpTableAfterRetTest(unittest.TestCase):
+    def test_mov_edi_edi_padding_before_a_switch_table_is_not_a_start(self):
+        # FlatOut (Xbox) sub_00049B..: "ret" at 0x49CF9, then "mov edi, edi" (8B FF, two bytes of padding) and the
+        # function's switch table at 0x49CFC. "mov edi, edi" probes as a hot-patch prologue; taken for a start, the
+        # table decoded as code and its pointer bytes read as jumps into the function above (stubs on real code).
+        insns = [_Insn(0x00049CF9, 1, is_ret=True)]
+        funcs = [_Func(0x00049B00, 0x00049CFA), _Func(0x00049D50, 0x00049E00)]
+        det = _detector(insns, funcs, prologues={0x00049CFA})
+        det.engine.jump_tables = {0x00049CFC: 0x00049D4C}
+        self.assertFalse(det._pass_gap_prologues([]))
+        self.assertEqual(det.added, [])
+
+    def test_a_table_further_away_does_not_hide_a_real_start(self):
+        insns = [_Insn(0x00049CF9, 1, is_ret=True)]
+        funcs = [_Func(0x00049B00, 0x00049CFA), _Func(0x00049D50, 0x00049E00)]
+        det = _detector(insns, funcs, prologues={0x00049CFA})
+        det.engine.jump_tables = {0x00049D10: 0x00049D20}
+        self.assertTrue(det._pass_gap_prologues([]))

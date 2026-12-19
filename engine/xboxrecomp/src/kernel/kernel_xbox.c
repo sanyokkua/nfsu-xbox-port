@@ -285,15 +285,17 @@ NTSTATUS __stdcall xbox_ExSaveNonVolatileSetting(
 /* ============================================================================
  * Network / PHY
  *
- * PhyGetLinkState reports Ethernet link status. Xbox had a built-in 100Mbit
- * NIC. For PC, we report link-up since we'll handle networking differently.
+ * PhyGetLinkState reports Ethernet link status. There is no NIC model here:
+ * the nvnet registers are plain memory, the MAC from the EEPROM is zeros, and
+ * nothing moves packets. Reporting a link sent FlatOut's network stack into
+ * DHCP over that non-device, where it crashed. No link is what a console with
+ * no cable plugged in reports, and titles handle it ("no network cable").
  * ============================================================================ */
 
 ULONG __stdcall xbox_PhyGetLinkState(BOOLEAN Verify)
 {
     (void)Verify;
-    /* Return link up, 100 Mbps, full duplex */
-    return 0x01; /* XNET_ETHERNET_LINK_ACTIVE */
+    return 0; /* XNET_ETHERNET_LINK_ACTIVE clear: no cable */
 }
 
 NTSTATUS __stdcall xbox_PhyInitialize(BOOLEAN ForceReset, PVOID Param2)

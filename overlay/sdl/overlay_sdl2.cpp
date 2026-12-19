@@ -179,6 +179,9 @@ int overlay_sdl_event(const SDL_Event *e) {
 }
 
 void overlay_main_tick(void) {
+  static int shown = -1;                                    // the pointer: over the menu only, never over the game
+  int want = cursor_shown() ? 1 : 0;
+  if (want != shown) { SDL_ShowCursor(want ? SDL_ENABLE : SDL_DISABLE); shown = want; }
   for (int i = 0; i < PadSet::MAX; i++)
     if (g_controller[i]) fill(g_controller[i], g_pads.now[i]);
   g_pads.update();

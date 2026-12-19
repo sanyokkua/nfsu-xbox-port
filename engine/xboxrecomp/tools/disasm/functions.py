@@ -216,6 +216,8 @@ class FunctionDetector:
                        for insn in self.engine.instructions.values()
                        if getattr(insn, "is_cond_jump", False)}
 
+        table_starts = set(getattr(self.engine, "jump_tables", {}))
+
         added = False
         for insn in list(self.engine.instructions.values()):
             if not insn.is_ret:
@@ -225,6 +227,13 @@ class FunctionDetector:
                 continue
             if nxt in jcc_targets:
                 continue                    # a label, not a start
+            # MSVC pads a switch table to 4 bytes after the function's last ret, often with "mov edi, edi" (8B FF),
+            # which probes as a hot-patch prologue. FlatOut (Xbox) has such padding before the tables at 0x49CFC,
+            # 0x4B380 and 0x137B50: each was taken for a start, its pointers decoded as jp/jnp/jl jumps into the
+            # function above, and those became stubs on real code. A measured table that starts within the next
+            # 4 bytes says this is padding, not a function.
+            if any(t in table_starts for t in range(nxt, nxt + 4)):
+                continue
             section = self.image.get_section_at_va(nxt)
             if section is None or not section.executable:
                 continue
@@ -396,8 +405,13 @@ class FunctionDetector:
                             found_ret = True
                             break
 
+                    next_addr = va_start + i
+                    # A single int3 is padding only when it aligns the next function (16 bytes). One that does not
+                    # is an int3 statement (a __debugbreak after a jmp) inside the function: FlatOut 2's 0x70EBD
+                    # sits between a jmp and the next case block of sub_000709E0, and the split cut its switch.
+                    if cc_run_length == 1 and next_addr % 16:
+                        found_ret = False
                     if found_ret:
-                        next_addr = va_start + i
                         if next_addr in self.engine.instructions:
                             self._add_candidate(
                                 next_addr,

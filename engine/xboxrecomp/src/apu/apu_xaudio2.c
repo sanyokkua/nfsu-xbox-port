@@ -10,21 +10,27 @@
 #include <stdio.h>
 #include <string.h>
 #include <math.h>
+#include "apu_mixmath.h"
 #include "apu_xaudio2.h"
 
-/* Hearing safety, for every output path: master volume, then a soft limiter
- * whose output never exceeds -6 dBFS (16384). c * tanh(x / c) is linear for
- * quiet signals and bends smoothly towards the ceiling for loud ones, so a
- * spike (a mixdown summing many bins, a decoder glitch) is capped without the
- * harsh edge of hard clipping. */
+/* Output safety, for every output path: master volume, then a soft limiter
+ * that is exactly linear up to 80 % of full scale and bends smoothly towards
+ * full scale above it, so 100 % plays the game's own mix unchanged and only
+ * its very loudest peaks (or a spike from a decoder glitch) are softened
+ * instead of clipping.
+ *
+ * It used to be 16384 * tanh(x / 16384): a -6 dBFS ceiling that bent
+ * everything, 0.8 dB off a sample at 8000 and 2.1 dB at 12000, with 7 to
+ * 15 % of a FlatOut race's samples in the bend: loud engines came out
+ * squashed and harsh (tests/test_apu_mixmath.c, PORTING-flatout.md). */
 static float g_xa2_volume = 0.5f;
 
 void apu_output_safety(const int16_t *in, int16_t *out, int n)
 {
-    const float ceiling = 16384.0f;
+    const float full = 32767.0f;
     int i;
     for (i = 0; i < n; i++)
-        out[i] = (int16_t)(ceiling * tanhf((float)in[i] * g_xa2_volume / ceiling));
+        out[i] = (int16_t)apu_soft_limit((float)in[i] * g_xa2_volume, 0.8f * full, full);
 }
 
 void xa2_set_master_volume(float v)

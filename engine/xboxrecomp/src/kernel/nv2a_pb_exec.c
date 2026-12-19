@@ -33,6 +33,7 @@
 #include <time.h>
 #include "kernel.h"   /* XBOX_CONTIG_BASE / XBOX_CONTIG_SIZE */
 #include "xbox_memory_layout.h"   /* xbox_Nv2aFrameCounterFlip */
+#include "xbox_phys_tag.h"
 /* The swizzle decoder the D3D8 layer already uses -- one implementation of
  * Morton order, not a second one that can disagree with it. */
 #include "../d3d/d3d8_swizzle.h"
@@ -128,6 +129,9 @@ static int surface_hits_image(uint32_t base, uint32_t bytes)
  */
 static uint32_t dma_resolve(uint32_t offset)
 {
+    /* Ordinary RAM, as MmGetPhysicalAddress tags it (xbox_phys_tag.h). */
+    if (xbox_phys_is_lowram(offset))
+        return xbox_phys_lowram_va(offset);
     /* Did this runtime hand the offset out as contiguous memory? Then the
      * bytes live in the window, and that is not a guess: the arena is a bump
      * allocator from XBOX_CONTIG_BASE, so everything below its high-water
@@ -608,6 +612,18 @@ static void xfp_const_word(uint32_t method, uint32_t param)
         s_xfp.cload++;
 }
 
+/* The viewport methods write the transform context (nv2a_xfctx_viewport_slot). */
+static int xfp_viewport_method(uint32_t method, uint32_t param)
+{
+    int slot = nv2a_xfctx_viewport_slot(method);
+    if (slot < 0)
+        return 0;
+    memcpy(&s_xfp.cst[slot][(method & 0xF) / 4], &param, 4);
+    s_xfp.cgen = gen_next(s_xfp.cgen);
+    s_xfp.stamp++;
+    return 1;
+}
+
 /* The program and constant methods. 1 if `method` was one of them. */
 static int xfp_method(uint32_t method, uint32_t param)
 {
@@ -871,7 +887,9 @@ static void clear_surface(uint32_t param)
         if (!s_gpu.color_offset || !s_gpu.pitch || !s_gpu.clip_h || bpp == 0)
             return;
         current_surface(&surf);
-        s_backend->clear(&surf, &s_gpu.rs, param, s_gpu.clear_color, s_gpu.zstencil_clear);
+        /* the clear value is in the surface's own format; back ends take A8R8G8B8 */
+        s_backend->clear(&surf, &s_gpu.rs, param, nv2a_clear_argb(s_gpu.format & 0xF, s_gpu.clear_color),
+                         s_gpu.zstencil_clear);
         s_gpu.clears++;
         return;
     }
@@ -3100,6 +3118,12 @@ static void swm_log_wait(uint32_t param, uint64_t *last)
     fprintf(stderr, "  [PB] NOP(%u) trap still pending after 2 s (PMC_INTR %08X EN %08X)\n",
             param, *nv_reg(NV_PMC_INTR_0), *nv_reg(NV_PMC_INTR_EN));
     fflush(stderr);
+    /* The handler runs only once no guest thread holds DISPATCH_LEVEL: say which ones do (once a run). */
+    {
+        static volatile LONG dumped;
+        if (InterlockedExchange(&dumped, 1) == 0)
+            xbox_IrqlDumpHolders();
+    }
 }
 
 /* With the project's hook: the handler reads TRAPPED_ADDR/DATA (and may
@@ -3598,10 +3622,10 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
             s_gpu.composite_set = 1;
             break;
         }
-        if (method >= 0x0A20 && method <= 0x0A2C) {        /* SET_VIEWPORT_OFFSET */
+        if (method >= 0x0A20 && method <= 0x0A2C)          /* SET_VIEWPORT_OFFSET: fixed function reads it too */
             memcpy(&s_gpu.vp_offset[(method - 0x0A20) / 4], &param, 4);
+        if (xfp_viewport_method(method, param))
             break;
-        }
         if (method == NV097_SET_TRANSFORM_EXEC_MODE) {
             s_gpu.tmode = param;
             break;

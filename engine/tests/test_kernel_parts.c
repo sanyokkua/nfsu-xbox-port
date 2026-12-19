@@ -1,14 +1,19 @@
 // SPDX-License-Identifier: MIT
 /* Unit tests for the pure parts of the guest kernel: the timer table and its
  * signal ordering (ktimer_table.h), the vblank hold (vblank_hold.h), the
- * contiguous arena (contig_arena.c) and the device bus (xbox_devbus.c).
+ * contiguous arena (contig_arena.c), the device bus (xbox_devbus.c) and the
+ * launch policy (launch_policy.h).
  * Plain C; exit code 0 = pass. */
 #include "kernel.h"
 #include "xbox_memory_layout.h"
+#include "xbox_phys_tag.h"
 #include "ktimer_table.h"
 #include "vblank_hold.h"
+#include "jmp_slots.h"
 #include "contig_arena.h"
 #include "guest_vmem.h"
+#include "launch_policy.h"
+#include "video_gamma.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -235,6 +240,27 @@ static void test_devbus(void)
     CHECK(xbox_ContiguousIsPhysical(0x005FFFFF));
 }
 
+/* ---- physical addresses of ordinary RAM ----
+ * FlatOut's FMOD streams music from a heap buffer at VA 0x01497B50; its
+ * physical address used to be the VA itself, which the APU read from the
+ * contiguous window once the arena had grown past it: noise. */
+static void test_lowram_tag(void)
+{
+    uint32_t p = xbox_phys_tag_lowram(0x01497B50u);
+    CHECK(p != 0x01497B50u);
+    CHECK(xbox_phys_is_lowram(p));
+    CHECK(xbox_phys_lowram_va(p) == 0x01497B50u);
+    CHECK(xbox_phys_tag_lowram(0x0000F000u) == 0x0000F000u);   /* page zero, fake TIB */
+    CHECK(xbox_phys_tag_lowram(0x04000000u) == 0x04000000u);   /* above the console's RAM */
+    CHECK(!xbox_phys_is_lowram(0x01497B50u));                  /* arena offsets stay plain */
+    CHECK(!xbox_phys_is_lowram(0x03FFF000u));
+    /* the device rule: tagged -> the heap VA, arena -> the window, else as is */
+    xbox_contig_publish_range(0x00400000, 0x02000000);
+    CHECK(xbox_phys_to_guest(p) == 0x01497B50u);
+    CHECK(xbox_phys_to_guest(0x01497B50u) == 0x81497B50u);
+    CHECK(xbox_phys_to_guest(0x02100000u) == 0x02100000u);
+}
+
 /* ---- extended VMA switch ---- */
 
 static void test_ext_vma_switch(void)
@@ -255,9 +281,88 @@ static void test_ext_vma_switch(void)
     CHECK(!guest_vmem_init(offset, 0x04000000u, top) && !guest_vmem_active());
     setenv("RECOMP_EXT_VMA", "1", 1);
     CHECK(guest_vmem_init(offset, 0x04000000u, top) && guest_vmem_active());
+
+    /* A file buffer in committed extended memory is the title's own (FlatOut's save writes, 2026-12-17); reserved,
+     * free or partly committed memory is not, and below the tracker is not its business. */
+    {
+        uint32_t base = 0x7F100000u, size = 0x10000u, st = 0;
+        CHECK(guest_vmem_allocate(&base, &size, 0x2000u, 0x04u, &st) && st == 0);       /* reserve 64 KB */
+        CHECK(!guest_vmem_committed(0x7F100000u, 0x1000u));
+        base = 0x7F100000u; size = 0x2000u;
+        CHECK(guest_vmem_allocate(&base, &size, 0x1000u, 0x04u, &st) && st == 0);       /* commit 8 KB */
+        CHECK(guest_vmem_committed(0x7F100000u, 0x2000u));
+        CHECK(guest_vmem_committed(0x7F100A40u, 0x1000u));
+        CHECK(!guest_vmem_committed(0x7F101A40u, 0x1000u));                             /* runs past the commit */
+        CHECK(!guest_vmem_committed(0x7F200000u, 0x10u));                               /* free */
+        CHECK(!guest_vmem_committed(0x00100000u, 0x10u));                               /* below the tracker */
+        CHECK(!guest_vmem_committed(0x7FFDF000u, 0x2000u));                             /* past the top */
+    }
     guest_vmem_shutdown();
     CHECK(!guest_vmem_active());
+    CHECK(!guest_vmem_committed(0x7F100000u, 0x1000u));
     unsetenv("RECOMP_EXT_VMA");
+}
+
+/* ---- setjmp buffers: dead frames' buffers are dropped ---- */
+
+static void test_jmp_prune(void)
+{
+    /* Buffers by guest address, armed in this order; the stack grows down. */
+    uint32_t bufs[5] = { 0x00F7F800u, 0x00F7F400u, 0x00F7F100u, 0x00F7F000u, 0x01200000u };
+    int n;
+
+    /* setjmp armed with esp 0x00F7F200: 0xF7F100 and 0xF7F000 are below it, their frames returned.
+     * 0x01200000 is far above (not this frame's stack): kept. */
+    n = jmp_slots_prune(bufs, 5, 0x00F7F200u);
+    CHECK(n == 3);
+    CHECK(bufs[0] == 0x00F7F800u && bufs[1] == 0x00F7F400u && bufs[2] == 0x01200000u);
+
+    /* A buffer far below esp (another stack, or the heap) is not judged. */
+    bufs[3] = 0x00100000u;
+    n = jmp_slots_prune(bufs, 4, 0x00F7F200u);
+    CHECK(n == 4);
+    CHECK(jmp_slots_prune(bufs, 0, 0x00F7F200u) == 0);
+}
+
+/* ---- launch policy: HalReturnToFirmware ---- */
+
+static void test_launch_policy(void)
+{
+    /* The title quits or fails: the process exits, as before. */
+    CHECK(launch_policy(2, 1, 1, 0) == LAUNCH_EXIT);          /* dashboard, main menu */
+    CHECK(launch_policy(2, 1, 1, 1) == LAUNCH_EXIT);          /* dashboard, error */
+    CHECK(launch_policy(2, 0, 0, 0) == LAUNCH_EXIT);          /* no launch page: plain reboot/quit */
+    CHECK(launch_policy(1, 1, 1, 7) == LAUNCH_EXIT);          /* routine 1 (reboot), not a hand-off */
+    CHECK(launch_policy(2, 1, 0, 7) == LAUNCH_EXIT);          /* launch another title (type 0), not the dashboard */
+    CHECK(launch_policy(2, 1, 3, 7) == LAUNCH_EXIT);
+    /* A dashboard page the port cannot show: refused, back to the title. Reason 7: a title's
+     * "create a new Xbox Live account" (its YES to "return to the Xbox Dashboard?"). */
+    CHECK(launch_policy(2, 1, 1, 7) == LAUNCH_REFUSE);
+    CHECK(launch_policy(2, 1, 1, 2) == LAUNCH_REFUSE);         /* memory */
+    CHECK(launch_policy(2, 1, 1, 3) == LAUNCH_REFUSE);         /* settings */
+    CHECK(launch_policy(2, 1, 1, 0x10000) == LAUNCH_REFUSE);   /* an Xbox Live reason above 0xFFFF */
+}
+
+/* ---- the title's scan-out gamma ramp ---- */
+static void test_video_gamma(void)
+{
+    uint8_t in[768], out[768];
+    uint32_t g0 = video_gamma_gen();
+    CHECK(video_gamma_get(out) == g0);
+    for (int i = 0; i < 256; i++)               /* not set yet: identity */
+        CHECK(out[i] == i && out[256 + i] == i && out[512 + i] == i);
+    CHECK(video_gamma_is_identity(out));
+    for (int i = 0; i < 256; i++) {
+        in[i] = (uint8_t)i;
+        in[256 + i] = (uint8_t)(i > 10 ? i - 10 : 0);
+        in[512 + i] = (uint8_t)(i / 2);
+    }
+    CHECK(!video_gamma_is_identity(in));
+    video_gamma_set(in);
+    CHECK(video_gamma_gen() == g0 + 1);
+    CHECK(video_gamma_get(out) == g0 + 1 && memcmp(in, out, 768) == 0);
+    video_gamma_set(NULL);                      /* back to identity */
+    CHECK(video_gamma_get(out) == g0 + 2 && video_gamma_is_identity(out));
 }
 
 int main(void)
@@ -265,9 +370,13 @@ int main(void)
     test_timer_table();
     test_timer_signal_order();
     test_vblank_hold();
+    test_jmp_prune();
     test_arena();
     test_devbus();
+    test_lowram_tag();
     test_ext_vma_switch();
+    test_launch_policy();
+    test_video_gamma();
     if (failures) {
         fprintf(stderr, "kernel_parts: %d failure(s)\n", failures);
         return 1;

@@ -9,7 +9,7 @@
 [Known issues](#known-issues-and-limits) · [How it works](#how-it-works) · [Build from source](#build-from-source) ·
 [Changelog](CHANGELOG.md)
 
-**Version 0.2.1** (2026-12-17). Experimental, worked on when time allows; **not actively supported**.
+**Version 0.2.2** (2026-12-19). Experimental, worked on when time allows; **not actively supported**.
 
 ## Contents
 
@@ -91,7 +91,7 @@ bottom-right corner).
 
 ## Install
 
-1. **Download** `NFS-Underground-0.2.0.dmg` from [Releases](https://github.com/sanyokkua/nfsu-xbox-port/releases/latest),
+1. **Download** `NFS-Underground-0.2.2.dmg` from [Releases](https://github.com/sanyokkua/nfsu-xbox-port/releases/latest),
    open it. **NFS Underground Installer** runs right from the disk image: copying it to Applications is not
    needed. It is not a launcher: once the game is installed you can delete it; open it from the DMG again to update or
    remove the game.
@@ -160,10 +160,15 @@ Keys can be changed in the settings menu (Controls: choose a control, press Acce
 | | Controller | Keyboard and mouse |
 |---|---|---|
 | Open and close | **Back + Start** together (Share + Options on a PS4 pad) | **F1** (on a MacBook **fn+F1**) or **Cmd+,** |
-| Choose a setting | D-pad or left stick up/down | arrows up/down, or the mouse |
-| Change it | D-pad or left stick left/right, **A** | arrows left/right, Enter, or click the arrows |
-| Change section | **LB / RB** | Q / E, Tab |
-| Close | **B** | Esc |
+| Choose a section or a setting | D-pad or left stick up/down | arrows up/down, or the mouse |
+| Go into a section | **A** or right | Enter or right, or click it |
+| Change a setting | D-pad or left stick left/right, **A** | arrows left/right, Enter, or click the arrows |
+| Back one level (settings, sections, close) | **B** | Esc |
+| Jump to the sections / to Exit Game and Close Menu | **LB** / **RB** | Q (Shift+Tab, Page Up) / E (Tab, Page Down) |
+
+The menu has three parts, and a frame shows which one you are in: the sections on the left, the section's settings, and
+the Exit Game / Close Menu buttons. It opens on the section it was on. The mouse pointer shows only while the menu is
+open, and reaches every part.
 
 | | |
 |---|---|
@@ -266,6 +271,8 @@ To remove the game, use **Remove** in the installer, or delete **NFS Underground
 - **4x and 16x filtering are on by default** and look sharper than the Xbox; 1x and Off are the original.
 - **Objects still swap to simpler models in the distance**, as on the Xbox; Detail Distance moves the swaps farther out.
   Light glares look soft: that is the game's own halo and speed blur.
+- **The sound changes of 0.2.2** (output limiter, resampler, volume ramps) were measured, not yet listened to by a
+  person: the race is about 1 dB louder on average and its peaks 3 to 6 dB higher.
 - **One loading screen showed a flat yellow rectangle** once in a play test; it was not seen again.
 - **Picture:** displays wider than 16:9 get bars (not tested on an ultrawide display).
 - **Only the USA Xbox disc.**

@@ -44,6 +44,10 @@ int guest_vmem_allocate(uint32_t *base, uint32_t *size, uint32_t alloc_type,
                         uint32_t protect, uint32_t *status);
 int guest_vmem_free(uint32_t *base, uint32_t *size, uint32_t free_type,
                     uint32_t *status);
+/* 1 when every page of [va, va + bytes) is tracked here and committed: memory a kernel call may read or write for
+ * the title. 0 otherwise, also when the tracker is not live. */
+int guest_vmem_committed(uint32_t va, uint32_t bytes);
+
 /* info[7] = { BaseAddress, AllocationBase, AllocationProtect, RegionSize,
  *             State, Protect, Type } -- the 28-byte guest
  *             MEMORY_BASIC_INFORMATION layout. */

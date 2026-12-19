@@ -76,7 +76,7 @@ void nv2a_mtl_post_reload(void) { nv2a_post_reload(); }
 
 static struct {
     int log_creates, trace_budget;
-    int overlay_shot, invariant, want_bc, log_tex_changes, cube_maps, stencil_op_zero;
+    int overlay_shot, shot_presented, invariant, want_bc, log_tex_changes, cube_maps, stencil_op_zero;
     int depth_clamp_pixel, clip_cull, poly_offset, slope_by_scale, atest_round;
     int draw_stats, fps_log, fps_cap, surf_log, early_cubes, mip_chains, keep_title_filter;
     int probe, instancing;                 /* instancing: 0 off, 1 on, 2 every other frame */
@@ -122,6 +122,9 @@ static void load_options(void)
     Opt.log_creates = getenv("RECOMP_GL_TRACE") != NULL;
     Opt.trace_budget = (int)env_num("RECOMP_MTL_TRACE", 0);
     Opt.overlay_shot = getenv("NFSU1_OVERLAY_SHOT") != NULL;
+    /* RECOMP_SHOT_PRESENTED=1: the title side's shots (nv2a_mtl_shot) are of the presented picture, after the post
+     * passes (FXAA, gamma, effects) and before the settings menu, instead of the game's render target */
+    Opt.shot_presented = env_flag("RECOMP_SHOT_PRESENTED", 0);
     Opt.invariant = env_flag("RECOMP_MTL_INVARIANT", 1);
     Opt.want_bc = env_flag("RECOMP_GL_DXT", 1);
     Opt.tex_budget = (size_t)env_num("RECOMP_GL_TEX_MB", 256) << 20;
@@ -289,6 +292,110 @@ static struct {
     double upload_mb, upload_ms;
     uint32_t spills, flushes, dropped;       /* staging: into a spare, GPU flush and wait, work dropped */
 } FrameStat;
+
+/* RECOMP_MTL_SKIP_FILE=<path>: a bring-up probe that finds which draw paints a wrong area. The file holds
+ * "<first> <last> [trace]": draws of each frame in that index range are skipped; with "trace" each is also printed
+ * once. "tex <hex address>" skips every draw that binds that texture on any stage. Read again about once a second, so a run can be bisected live. Off unless the variable is set. */
+static int debug_skip_draw(uint32_t index, const Nv2aRawBatch *b)
+{
+    static const char *path;
+    static int on = -1, trace;
+    static uint32_t lo = 1, hi = 0, last_read, traced_frame, skip_tex, dump_tex;
+    if (on < 0) {
+        path = getenv("RECOMP_MTL_SKIP_FILE");
+        on = path && *path;
+    }
+    if (!on)
+        return 0;
+    if (index == 0 && R.frame - last_read >= 30) {
+        FILE *f = fopen(path, "r");
+        char word[16] = "";
+        last_read = R.frame;
+        if (f) {
+            unsigned a = 1, z = 0;
+            char head[16] = "";
+            if (fscanf(f, "%15s", head) == 1 && !strcmp(head, "dump")) {
+                unsigned t = 0;
+                if (fscanf(f, "%x", &t) == 1)
+                    dump_tex = t;
+                lo = 1;
+                hi = 0;
+            } else if (!strcmp(head, "tex")) {
+                unsigned t = 0;
+                lo = 0;
+                hi = 0xFFFFFFFFu;
+                if (fscanf(f, "%x", &t) == 1)
+                    skip_tex = t;
+                trace = 0;
+            } else if ((skip_tex = 0, sscanf(head, "%u", &a) == 1) && fscanf(f, "%u %15s", &z, word) >= 1) {
+                lo = a;
+                hi = z;
+                trace = !strcmp(word, "trace");
+                traced_frame = 0;
+            }
+            fclose(f);
+        }
+    }
+    for (int t = 0; dump_tex && t < 4; t++) {
+        const uint32_t *st = &b->regs[(0x1B00u + 0x40u * (uint32_t)t) / 4];
+        uint32_t fmt = st[1], w = 1u << ((fmt >> 20) & 0xF), h = 1u << ((fmt >> 24) & 0xF), *px;
+        char out[700];
+        if (b->tex_va[t] != dump_tex)
+            continue;
+        if (mu_tex_is_linear((fmt >> 8) & 0xFF)) {
+            w = b->regs[(0x1B1Cu + 0x40u * (uint32_t)t) / 4] >> 16;
+            h = b->regs[(0x1B1Cu + 0x40u * (uint32_t)t) / 4] & 0xFFFF;
+        }
+        px = calloc((size_t)w * h, 4);
+        if (px) {
+            Nv2aTexture desc = { dump_tex, w, h, st[4] >> 16, (fmt >> 8) & 0xFF, 1, 1 };
+            int ok = nv2a_backend_decode_texture(&desc, px);
+            snprintf(out, sizeof out, "%s.%08X_fmt%02X_%ux%u.bmp", path, dump_tex, (fmt >> 8) & 0xFF, w, h);
+            if (ok && getenv("RECOMP_MTL_DUMP_ALPHA"))       /* dev: the alpha channel as grey */
+                for (uint32_t i = 0; i < w * h; i++)
+                    px[i] = (px[i] & 0xFF000000u) | ((px[i] >> 24) * 0x010101u);
+            if (ok)
+                mu_write_bmp(out, (const uint8_t *)px, w, h, (size_t)w * 4);
+            fprintf(stderr, "[skip] dump %08X stage %d format %08X %ux%u: %s\n", dump_tex, t, fmt, w, h,
+                    ok ? out : "cannot decode");
+            fprintf(stderr, "[skip]   draw %u stages %08X specular-enable %08X final %08X %08X fog-enable %08X "
+                    "combiners %08X\n", index, b->regs[0x1E70 / 4], b->regs[0x3B8 / 4], b->regs[0x288 / 4],
+                    b->regs[0x28C / 4], b->regs[0x29C / 4], b->regs[0x1E60 / 4]);
+            for (int c = 0; c < 8 && c < (int)(b->regs[0x1E60 / 4] & 0xF); c++)
+                fprintf(stderr, "[skip]   comb %d rgb in %08X out %08X alpha in %08X out %08X\n", c,
+                        b->regs[(0xAC0u + 4u * c) / 4], b->regs[(0x1E40u + 4u * c) / 4], b->regs[(0x260u + 4u * c) / 4],
+                        b->regs[(0xAA0u + 4u * c) / 4]);
+            free(px);
+        }
+        dump_tex = 0;
+    }
+    if (index < lo || index > hi)
+        return 0;
+    if (skip_tex) {
+        int hit = 0;
+        for (int t = 0; t < 4; t++)
+            hit |= b->tex_va[t] == skip_tex;
+        return hit;
+    }
+    if (trace && (traced_frame == 0 || traced_frame == R.frame)) {
+        traced_frame = R.frame;
+        fprintf(stderr, "[skip] frame %u draw %u prim %u verts %u surf %08X tex %08X %08X %08X %08X\n", R.frame, index,
+                b->prim, b->vertex_count, b->color_va, b->tex_va[0], b->tex_va[1], b->tex_va[2], b->tex_va[3]);
+        for (int t = 0; t < 4; t++) {
+            const uint32_t *st = &b->regs[(0x1B00u + 0x40u * (uint32_t)t) / 4];
+            fprintf(stderr, "[skip]   stage %d format %08X address %08X control0 %08X filter %08X size %08X\n", t,
+                    st[1], st[2], st[3], st[5], st[7]);
+        }
+        fprintf(stderr, "[skip]   shader stages %08X specular-enable %08X final %08X %08X fog-enable %08X "
+                "combiners %08X\n", b->regs[0x1E70 / 4], b->regs[0x3B8 / 4], b->regs[0x288 / 4], b->regs[0x28C / 4],
+                b->regs[0x29C / 4], b->regs[0x1E60 / 4]);
+        for (int c = 0; c < 8 && c < (int)(b->regs[0x1E60 / 4] & 0xF); c++)
+            fprintf(stderr, "[skip]   comb %d rgb in %08X out %08X alpha in %08X out %08X\n", c,
+                    b->regs[(0xAC0u + 4u * c) / 4], b->regs[(0x1E40u + 4u * c) / 4], b->regs[(0x260u + 4u * c) / 4],
+                    b->regs[(0xAA0u + 4u * c) / 4]);
+    }
+    return 1;
+}
 static struct {
     uint32_t spills, flushes, dropped, skipped;   /* totals since the last [mtl] per-frame line */
     double worst_wait_ms;                          /* largest per-frame shader wait in that span */
@@ -633,6 +740,7 @@ typedef struct {
     uint32_t aa_x, aa_y;
     uint32_t version;                   /* bumped by every draw, clear and rescale */
     uint32_t used_frame;
+    uint32_t guest_digest;              /* the guest bytes under the surface when it was made */
     id<MTLTexture> tex;
 } RenderTarget;
 
@@ -644,6 +752,15 @@ typedef struct {
 
 static RenderTarget g_targets[TARGET_SLOTS];
 static DepthBuf g_depths[DEPTH_SLOTS];
+
+/* A sample of the guest bytes under a render target. The GPU's drawing never reaches guest memory here (it stays in
+ * Metal), so these bytes change only when the title's CPU code writes them: memory reused for something else. */
+static const uint8_t *guest_ptr(uint32_t addr);
+static uint32_t target_digest(const RenderTarget *t)
+{
+    size_t n = (size_t)t->title_w * t->title_h * 2u;    /* the smallest pixel size; never past the surface */
+    return mu_hash_sampled(guest_ptr(t->addr), n);
+}
 
 static int target_lookup(uint32_t addr)
 {
@@ -717,6 +834,7 @@ static int target_for(const Nv2aSurface *s, uint32_t addr)
         if (printed++ < 200)
             fprintf(stderr, "[surf] frame %u: 0x%08X %ux%u -> %ux%u\n", R.frame, addr, w, h, sw, sh);
     }
+    t->guest_digest = target_digest(t);
     t->tex = new_texture(MTLPixelFormatBGRA8Unorm, sw, sh, MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead);
     if (!t->tex) {
         SAY("surface 0x%08X %ux%u: texture creation failed\n", addr, sw, sh);
@@ -2258,10 +2376,12 @@ static void draw_one(const Nv2aRawBatch *b)
     R.recent_regs = regs;
     Stat.draws++;
     FrameStat.draws++;
+    if (debug_skip_draw(FrameStat.draws - 1, b))
+        return;
     if (Opt.trace_budget > 0) {
         Opt.trace_budget--;
-        fprintf(stderr, "  [MTLT] draw prim %u verts %u idx %u xform %u surf %08X zeta %08X\n", b->prim,
-                b->vertex_count, b->index_count, b->xform, b->color_va, b->zeta_va);
+        fprintf(stderr, "  [MTLT] draw prim %u verts %u idx %u xform %u surf %08X zeta %08X tex %08X %08X\n", b->prim,
+                b->vertex_count, b->index_count, b->xform, b->color_va, b->zeta_va, b->tex_va[0], b->tex_va[1]);
     }
 
     /* instancing: the same draw again with other constants joins the held one */
@@ -2854,7 +2974,7 @@ static int setup(void)
     if (R.layer) {
         R.layer.device = R.dev;
         R.layer.pixelFormat = MTLPixelFormatBGRA8Unorm;
-        R.layer.framebufferOnly = !Opt.overlay_shot;
+        R.layer.framebufferOnly = !(Opt.overlay_shot || Opt.shot_presented);
         R.layer.maximumDrawableCount = 3;
         R.layer.displaySyncEnabled = nv2a_post_pace_mode() != 0;
     }
@@ -3031,6 +3151,7 @@ static void dump_listed_targets(const char *stem)
  * presented target, and the RECOMP_GL_DUMP_SURF targets, written at the next flip. */
 static pthread_mutex_t g_shot_lock = PTHREAD_MUTEX_INITIALIZER;
 static char g_shot_stem[600];
+static char g_shot_presented[700];         /* render thread only: the path of a shot to take at the next present */
 
 void nv2a_mtl_shot(const char *stem)
 {
@@ -3048,6 +3169,10 @@ static void write_shot(void)
     pthread_mutex_unlock(&g_shot_lock);
     if (!stem[0])
         return;
+    if (Opt.shot_presented) {               /* taken in present(), from the drawable */
+        snprintf(g_shot_presented, sizeof g_shot_presented, "%s.bmp", stem);
+        return;
+    }
     snprintf(path, sizeof path, "%s.bmp", stem);
     write_texture_bmp(g_targets[R.shown_target].tex, path);
     if (Opt.dump_targets[0])
@@ -3169,6 +3294,11 @@ static void present(void)
         textured_quad(nil, drawable.texture, 0, NULL, (MTLViewport){ 0 }, 1, QUAD_PLAIN);
     }
     nv2a_post_fps_counter(R.cb, drawable.texture);
+    if (g_shot_presented[0]) {
+        write_texture_bmp(drawable.texture, g_shot_presented);
+        fprintf(stderr, "[shot] frame %u (presented): %s\n", R.frame, g_shot_presented);
+        g_shot_presented[0] = 0;
+    }
     if (nv2a_mtl_overlay_hook)
         nv2a_mtl_overlay_hook((__bridge void *)R.cb, (__bridge void *)drawable.texture);
     if (nv2a_post_pace_mode() != 0 || Opt.fps_log)
@@ -3241,6 +3371,25 @@ static void print_notes(void)
             fprintf(stderr, "[probe] frame %u: partial colour clears %u (masks %04X), front-and-back culled draws %u "
                     "(%u with stencil)\n", R.frame, Note.partial_clears, Note.partial_masks, Note.both_culled,
                     Note.both_culled_stencil);
+    }
+}
+
+/* A render target whose guest memory the title has written since the target was made is memory freed and reused
+ * (a texture loaded, a movie frame decoded): it is no longer that target. Kept, it stood in for the new texture at
+ * that address -- after a FlatOut 2 stunt the menu's backdrop and video sampled the stunt's white-cleared shadow
+ * targets instead (owner play test 4, 2026-12-18). A later draw into the address makes a fresh target. */
+static void retire_overwritten_targets(void)
+{
+    static int said;
+    for (int i = 0; i < TARGET_SLOTS; i++) {
+        RenderTarget *t = &g_targets[i];
+        if (!t->live || i == R.shown_target || i == Enc.target || target_digest(t) == t->guest_digest)
+            continue;
+        if (said++ < 20)
+            fprintf(stderr, "[mtl] frame %u: surface 0x%08X (%ux%u) overwritten by the title; no longer a render "
+                    "target\n", R.frame, t->addr, t->title_w, t->title_h);
+        t->live = 0;
+        t->tex = nil;
     }
 }
 
@@ -3386,6 +3535,7 @@ static void flip(void)
         nv2a_post_flip(R.shown_target >= 0 ? &ps : NULL);
     }
     mp_flip();
+    retire_overwritten_targets();
     if (Opt.probe)
         probe_target_memory();
     print_notes();

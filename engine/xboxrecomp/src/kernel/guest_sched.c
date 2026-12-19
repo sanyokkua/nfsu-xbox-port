@@ -475,16 +475,109 @@ void xbox_guest_thread_forget(void)
 /* A new handle to the thread, which the caller closes; NULL if unknown. It is
  * duplicated under the table lock: the thread can exit and its table handle be
  * closed (xbox_guest_thread_forget) at any moment after the lock is released. */
+/* ==========================================================================
+ * Thread objects
+ *
+ * A thread's TIB stands in for its KTHREAD everywhere else, but it is not
+ * shaped like one: GetExitCodeThread reads the dispatcher header's signal
+ * state at +4 (the TIB's TLS pointer, never 0, so every thread looked ended)
+ * and the exit status at +0x120. So ObReferenceObjectByHandle hands out a
+ * separate object, made by the bridge; this table only remembers which thread
+ * it belongs to. An entry outlives its thread, which is when the exit code is
+ * asked for; when the table is full an ended thread's entry is reused (its
+ * guest block is left as it is), never a live one's. Thread ids come from a
+ * counter and are not reused.
+ * ========================================================================== */
+
+#define TO_SLOTS 256
+static struct { DWORD tid; uint32_t obj; int ended; } s_to[TO_SLOTS];
+
+uint32_t xbox_thread_object_get(DWORD tid, uint32_t (*make)(void))
+{
+    uint32_t obj = 0;
+    int i, slot = -1, ended = -1;
+
+    if (!tid)
+        return 0;
+    AcquireSRWLockExclusive(&s_gt_lock);
+    for (i = 0; i < TO_SLOTS; i++) {
+        if (s_to[i].tid == tid) {
+            obj = s_to[i].obj;
+            break;
+        }
+        if (!s_to[i].tid && slot < 0)
+            slot = i;
+        if (s_to[i].tid && s_to[i].ended && ended < 0)
+            ended = i;
+    }
+    if (!obj) {
+        if (slot < 0)
+            slot = ended;                    /* a live thread's object is never taken away */
+        if (slot >= 0 && (obj = make()) != 0) {
+            s_to[slot].tid = tid;
+            s_to[slot].obj = obj;
+            s_to[slot].ended = 0;
+        }
+    }
+    ReleaseSRWLockExclusive(&s_gt_lock);
+    if (!obj && slot < 0) {
+        static int said;
+        if (!said++)
+            fprintf(stderr, "  [KERNEL] thread object table full (%d live threads)\n", TO_SLOTS);
+    }
+    return obj;
+}
+
+void xbox_thread_object_ended(DWORD tid)
+{
+    int i;
+
+    AcquireSRWLockExclusive(&s_gt_lock);
+    for (i = 0; i < TO_SLOTS; i++)
+        if (tid && s_to[i].tid == tid)
+            s_to[i].ended = 1;
+    ReleaseSRWLockExclusive(&s_gt_lock);
+}
+
+uint32_t xbox_thread_object_of_tid(DWORD tid)
+{
+    uint32_t obj = 0;
+    int i;
+
+    if (!tid)
+        return 0;
+    AcquireSRWLockShared(&s_gt_lock);
+    for (i = 0; i < TO_SLOTS; i++)
+        if (s_to[i].tid == tid) {
+            obj = s_to[i].obj;
+            break;
+        }
+    ReleaseSRWLockShared(&s_gt_lock);
+    return obj;
+}
+
+/* Under the lock: the thread a thread object belongs to, or 0. */
+static DWORD to_tid_of(uint32_t obj)
+{
+    int i;
+    for (i = 0; i < TO_SLOTS; i++)
+        if (s_to[i].tid && s_to[i].obj == obj)
+            return s_to[i].tid;
+    return 0;
+}
+
 HANDLE xbox_guest_thread_open(uint32_t kthread)
 {
     HANDLE h = NULL;
+    DWORD by_obj;
     int i;
 
     if (!kthread)
         return NULL;
     AcquireSRWLockShared(&s_gt_lock);
+    by_obj = to_tid_of(kthread);             /* given the thread object, not the TIB */
     for (i = 0; i < GT_SLOTS; i++)
-        if (s_gt[i].tid && s_gt[i].kthread == kthread) {
+        if (s_gt[i].tid && (s_gt[i].kthread == kthread || s_gt[i].tid == by_obj)) {
             if (s_gt[i].h)
                 h = gt_dup(s_gt[i].h);
             break;

@@ -95,43 +95,61 @@ static void test_sections_and_items() {
   CHECK(std::string(o.back().row->label) == "All settings");
 }
 
+// Opens the menu with the focus on the section's rows (the menu opens on the sections column).
+static void open_rows() { menu_open(); core().zone = ZONE_ROWS; }
+
+// The mouse pointer shows over the menu only: hidden over the game, in a window and full screen.
+static void test_cursor() {
+  fresh();
+  CHECK(!cursor_shown());
+  menu_open(); CHECK(cursor_shown());
+  menu_close(); CHECK(!cursor_shown());
+}
+
 static void test_navigation() {
   fresh();
   menu_open();
-  CHECK(core().open && core().sec == OV_GRAPHICS && core().zone == ZONE_ROWS && core().item == 0);
+  // three zones: the menu opens on the sections column
+  CHECK(core().open && core().sec == OV_GRAPHICS && core().zone == ZONE_SECTIONS);
+  act(ACT_DOWN); CHECK(core().sec == OV_CONTROLS && core().zone == ZONE_SECTIONS);   // Sound is skipped
+  act(ACT_DOWN); CHECK(core().sec == OV_TWEAKS);
+  act(ACT_UP); act(ACT_UP); CHECK(core().sec == OV_GRAPHICS);
+  act(ACT_UP); CHECK(core().sec == OV_OTHER);              // wraps
+  act(ACT_DOWN); CHECK(core().sec == OV_GRAPHICS);
+  // Accept (or Right) goes into the section's rows
+  act(ACT_ACCEPT); CHECK(core().zone == ZONE_ROWS && core().item == 0 && core().sec == OV_GRAPHICS);
   act(ACT_UP); CHECK(core().item == 0);                    // the first row: stays
   act(ACT_DOWN); CHECK(core().item == 1);
-  act(ACT_DOWN); CHECK(core().zone == ZONE_BAR && core().bar == 1);   // below the last row: the bar, Close Menu
+  act(ACT_DOWN); CHECK(core().zone == ZONE_ROWS && core().item == 1);   // the last row: stays, the bar is its own zone
+  // Back: the rows go back to the sections, the sections close the menu
+  act(ACT_BACK); CHECK(core().open && core().zone == ZONE_SECTIONS && core().sec == OV_GRAPHICS);
+  act(ACT_RIGHT); CHECK(core().zone == ZONE_ROWS && core().item == 0);
+  act(ACT_BACK); act(ACT_BACK); CHECK(!core().open);
+  // RB (next) jumps to the bar from anywhere, on Close Menu; LB (prev) jumps to the sections
+  menu_open(); act(ACT_NEXT); CHECK(core().zone == ZONE_BAR && core().bar == 1);
   act(ACT_LEFT); CHECK(core().bar == 0);
   act(ACT_RIGHT); CHECK(core().bar == 1);
   act(ACT_RIGHT); CHECK(core().bar == 1);
-  act(ACT_UP); CHECK(core().zone == ZONE_ROWS && core().item == 1);   // back to the last row
-  act(ACT_NEXT); CHECK(core().sec == OV_CONTROLS && core().item == 0);   // Sound is skipped
-  act(ACT_NEXT); CHECK(core().sec == OV_TWEAKS);
-  act(ACT_PREV); act(ACT_PREV); CHECK(core().sec == OV_GRAPHICS);
-  act(ACT_PREV); CHECK(core().sec == OV_OTHER);            // wraps
-  act(ACT_NEXT); CHECK(core().sec == OV_GRAPHICS);
-
-  // sections column: Up/Down change the section, Right or Accept enter the rows
-  core().zone = ZONE_SECTIONS;
-  act(ACT_DOWN); CHECK(core().sec == OV_CONTROLS);
-  act(ACT_UP); act(ACT_UP); CHECK(core().sec == OV_OTHER);
-  act(ACT_RIGHT); CHECK(core().zone == ZONE_ROWS && core().item == 0);
-  core().zone = ZONE_SECTIONS;
-  act(ACT_ACCEPT); CHECK(core().zone == ZONE_ROWS);
+  act(ACT_UP); act(ACT_DOWN); CHECK(core().zone == ZONE_BAR);   // Up/Down stay in the bar
+  act(ACT_PREV); CHECK(core().zone == ZONE_SECTIONS && core().sec == OV_GRAPHICS);
+  act(ACT_ACCEPT); act(ACT_DOWN); act(ACT_NEXT); CHECK(core().zone == ZONE_BAR);
+  act(ACT_BACK); CHECK(core().open && core().zone == ZONE_SECTIONS);   // Back from the bar: the sections
+  act(ACT_ACCEPT); act(ACT_DOWN); act(ACT_PREV); CHECK(core().zone == ZONE_SECTIONS && core().sec == OV_GRAPHICS);
+  // two presses from opening to Exit Game: RB, Left
+  menu_close(); menu_open(); act(ACT_NEXT); act(ACT_LEFT); CHECK(core().zone == ZONE_BAR && core().bar == 0);
+  menu_close();
+  // a reopened menu starts on the sections, at the section it was on
+  menu_open(); act(ACT_DOWN); menu_close(); menu_open();
+  CHECK(core().zone == ZONE_SECTIONS && core().sec == OV_CONTROLS);
   // an action row has nothing to change: Left leads back to the sections column
-  core().sec = OV_OTHER; core().item = 1;                  // "Cache" is an action row
+  core().zone = ZONE_ROWS; core().sec = OV_OTHER; core().item = 1;   // "Cache" is an action row
   act(ACT_RIGHT); CHECK(core().zone == ZONE_ROWS);
   act(ACT_LEFT); CHECK(core().zone == ZONE_SECTIONS);
   // the bar: Accept on Close Menu closes
   core().zone = ZONE_BAR; core().bar = 1;
   act(ACT_ACCEPT); CHECK(!core().open);
-  // Back closes from every zone
-  for (int z : {ZONE_SECTIONS, ZONE_ROWS, ZONE_BAR}) {
-    menu_open(); core().zone = z; act(ACT_BACK); CHECK(!core().open);
-  }
   // mapping table: Up/Down walk its lines, then leave it
-  menu_open(); core().sec = OV_CONTROLS; core().item = 0; core().mapi = 0;
+  open_rows(); core().sec = OV_CONTROLS; core().item = 0; core().mapi = 0;
   act(ACT_DOWN); CHECK(core().item == 0 && core().mapi == 1);
   times(ACT_DOWN, 3); CHECK(core().item == 0 && core().mapi == 4);
   act(ACT_DOWN); CHECK(core().item == 1);                  // Test controller and keys
@@ -140,7 +158,7 @@ static void test_navigation() {
 
 static void test_values_and_restart() {
   fresh();
-  menu_open();
+  open_rows();
   CHECK(row_value(&row(0)) == 0);
   act(ACT_RIGHT);
   CHECK(row_value(&row(0)) == 1 && g_apply_choice == 1 && g_apply_start == 0);
@@ -167,7 +185,7 @@ static void test_values_and_restart() {
 
 static void test_settings_file() {
   fresh();
-  menu_open();
+  open_rows();
   act(ACT_RIGHT); act(ACT_RIGHT);                          // mode = 2
   core().sec = OV_TWEAKS; core().item = 0; act(ACT_ACCEPT);   // intro = 1
   input_map_bind(core().map, PS_CROSS, "X");
@@ -189,7 +207,7 @@ static void test_settings_file() {
   setenv("T_MODE", "f", 1);
   core_reset(); core_set_player_dir(g_dir); core_load();
   CHECK(row_value(&row(0)) == 1 && std::string(getenv("T_MODE")) == "f");
-  act(ACT_OPEN); core().item = 0; act(ACT_LEFT);           // a live change overwrites it
+  act(ACT_OPEN); core().zone = ZONE_ROWS; core().item = 0; act(ACT_LEFT);           // a live change overwrites it
   CHECK(std::string(getenv("T_MODE")) == "w");
 
   // a defaults run: no file, the table's defaults and their environment
@@ -221,7 +239,7 @@ static void test_change_log() {
   fflush(stderr);
   int saved = dup(2);
   dup2(fd, 2);
-  act(ACT_OPEN); core().sec = OV_GRAPHICS; core().item = 0;
+  act(ACT_OPEN); core().zone = ZONE_ROWS; core().sec = OV_GRAPHICS; core().item = 0;
   act(ACT_RIGHT);
   row_choose(&row(3), 0);
   fflush(stderr);
@@ -249,20 +267,20 @@ static void test_ps1_and_glyphs() {
 
   // the open chord and the hints use the connected pad's words
   InputPad pad; pad.connected = true; pad.family = FAMILY_PS4; pad.layout = LAYOUT_PLAYSTATION;
-  menu_open();
+  open_rows();
   post_pad(pad); drain(10);
   d.clear(); draw_menu(d, 1280, 720);
-  CHECK(d.has_text_containing("Share + Options") && d.has_text_containing("L1 / R1"));
+  CHECK(d.has_text_containing("Share + Options") && d.has_text_containing("L1 Sections"));
   pad.family = FAMILY_XBOXONE; pad.layout = LAYOUT_XBOX;
   post_pad(pad); drain(20);
   d.clear(); draw_menu(d, 1280, 720);
-  CHECK(d.has_text_containing("View + Menu") && d.has_text_containing("LB / RB"));
+  CHECK(d.has_text_containing("View + Menu") && d.has_text_containing("LB Sections"));
   CHECK(d.has_text_containing("Black") == false);          // the PS table has no Black; this only guards the lookups
 }
 
 static void test_reset_and_keys() {
   fresh();
-  menu_open();
+  open_rows();
   act(ACT_RIGHT);
   input_map_bind(core().map, PS_CROSS, "X");
   core().sec = OV_CONTROLS;
@@ -300,21 +318,23 @@ static void test_script_parsers() {
 
 static void test_script_runs() {
   fresh();
-  setenv("TEST_OVERLAY_SCRIPT", "1:open,2:down,3:next,4:shot,6:close", 1);
+  setenv("TEST_OVERLAY_SCRIPT", "1:open,2:accept,3:down,4:prev,5:down,6:shot,8:close", 1);
   setenv("TEST_OVERLAY_PAD", "1:south=1,3:south=0,3:lx=0.3", 1);
   setenv("TEST_OVERLAY_SHOT", "/tmp/test_shot", 1);
   core_init(10000);                                        // times count from overlay_init
   drain(10500); CHECK(!core().open);
   drain(11000); CHECK(core().open);
-  drain(12000); CHECK(core().item == 1);
+  drain(12000); CHECK(core().zone == ZONE_ROWS);
   CHECK(core().pad_eff.v[POS_SOUTH] == 1.0f);              // injected pad input reaches the game's view
-  drain(13000); CHECK(core().sec == OV_CONTROLS);
+  drain(13000); CHECK(core().item == 1);
   CHECK(core().pad_eff.v[POS_SOUTH] == 0.0f && core().pad_eff.v[POS_LX] == 0.3f);
-  drain(14000);
+  drain(14000); CHECK(core().zone == ZONE_SECTIONS);
+  drain(15000); CHECK(core().sec == OV_CONTROLS);
+  drain(16000);
   std::string path;
   CHECK(take_shot(path) && path == "/tmp/test_shot0.bmp");
   CHECK(!take_shot(path));
-  drain(16000); CHECK(!core().open);
+  drain(18000); CHECK(!core().open);
   clear_env();
 }
 
@@ -322,12 +342,12 @@ static void test_input_block() {
   fresh();
   CHECK(!input_blocked());
   menu_open(); CHECK(input_blocked());
-  post_key("Escape", true, 0); drain(10);                  // closes; Escape is still down
+  post_key("Escape", true, 0); drain(10);                  // closes (from the sections); Escape is still down
   CHECK(!core().open && input_blocked());
   post_key("Escape", false, 0); drain(20);
   CHECK(!input_blocked());
 
-  menu_open();
+  open_rows();
   InputPad p; p.connected = true; p.v[POS_SOUTH] = 1;
   post_pad(p); drain(30);                                  // a pad button is held while the menu closes
   menu_close(); drain(40);
@@ -339,7 +359,7 @@ static void test_input_block() {
   p.v[POS_RT] = 0;
   post_pad(p); drain(70); CHECK(!input_blocked());
 
-  menu_open(); post_key("W", true, 0); drain(80);          // a key held across the close, and the game's read
+  open_rows(); post_key("W", true, 0); drain(80);          // a key held across the close, and the game's read
   menu_close(); drain(90); CHECK(input_blocked());
   ConsoleValue out[PS_COUNT];
   CHECK(overlay_input_read(out) == PS_COUNT && out[PS_CROSS].down == 0);   // neutral while blocked
@@ -370,23 +390,30 @@ static void test_open_keys_and_combo() {
   p.v[POS_BACK] = p.v[POS_START] = 1; post_pad(p); drain(50); CHECK(!core().open);
   p.v[POS_BACK] = p.v[POS_START] = 0; post_pad(p); drain(60);
 
-  // pad navigation: D-pad, accept, back, shoulders
+  // pad navigation: the sections, A into the rows, D-pad, RB to the bar, LB to the sections, B back and closed
   menu_open(); post_pad(p); drain(70);
+  p.v[POS_DPAD_DOWN] = 1; post_pad(p); drain(72); CHECK(core().sec == OV_CONTROLS && core().zone == ZONE_SECTIONS);
+  p.v[POS_DPAD_DOWN] = 0; p.v[POS_DPAD_UP] = 1; post_pad(p); drain(74); CHECK(core().sec == OV_GRAPHICS);
+  p.v[POS_DPAD_UP] = 0; p.v[POS_SOUTH] = 1; post_pad(p); drain(76); CHECK(core().zone == ZONE_ROWS && core().item == 0);
+  p.v[POS_SOUTH] = 0; post_pad(p); drain(78);
   p.v[POS_DPAD_DOWN] = 1; post_pad(p); drain(80); CHECK(core().item == 1);
   p.v[POS_DPAD_DOWN] = 0; post_pad(p); drain(90);
-  p.v[POS_R1] = 1; post_pad(p); drain(100); CHECK(core().sec == OV_CONTROLS);
-  p.v[POS_R1] = 0; p.v[POS_L1] = 1; post_pad(p); drain(110); CHECK(core().sec == OV_GRAPHICS);
-  p.v[POS_L1] = 0; core().item = 0; p.v[POS_DPAD_RIGHT] = 1; post_pad(p); drain(120);
+  p.v[POS_R1] = 1; post_pad(p); drain(100); CHECK(core().zone == ZONE_BAR && core().bar == 1);
+  p.v[POS_R1] = 0; p.v[POS_L1] = 1; post_pad(p); drain(110); CHECK(core().zone == ZONE_SECTIONS && core().sec == OV_GRAPHICS);
+  p.v[POS_L1] = 0; p.v[POS_SOUTH] = 1; post_pad(p); drain(115); p.v[POS_SOUTH] = 0; post_pad(p); drain(117);
+  p.v[POS_DPAD_RIGHT] = 1; post_pad(p); drain(120);
   CHECK(row_value(&row(0)) == 1);
   p.v[POS_DPAD_RIGHT] = 0; p.v[POS_SOUTH] = 1; post_pad(p); drain(130); CHECK(row_value(&row(0)) == 2);
-  p.v[POS_SOUTH] = 0; p.v[POS_EAST] = 1; post_pad(p); drain(140); CHECK(!core().open);   // east = Back
+  p.v[POS_SOUTH] = 0; p.v[POS_EAST] = 1; post_pad(p); drain(140); CHECK(core().open && core().zone == ZONE_SECTIONS);   // east = Back
+  p.v[POS_EAST] = 0; post_pad(p); drain(142);
+  p.v[POS_EAST] = 1; post_pad(p); drain(144); CHECK(!core().open);   // Back again closes
   p.v[POS_EAST] = 0; post_pad(p); drain(150);
-  menu_open(); p.v[POS_LY] = -0.9f; core().item = 1; post_pad(p); drain(160); CHECK(core().item == 0);   // left stick up
+  open_rows(); p.v[POS_LY] = -0.9f; core().item = 1; post_pad(p); drain(160); CHECK(core().item == 0);   // left stick up
 }
 
 static void test_key_repeat() {
   fresh();
-  menu_open(); core().sec = OV_OTHER; core().item = 0;     // seven rows to walk
+  open_rows(); core().sec = OV_OTHER; core().item = 0;     // seven rows to walk
   post_key("Down", true, 0); drain(1000);
   CHECK(core().item == 1);                                 // at once
   drain(1379); CHECK(core().item == 1);
@@ -403,9 +430,31 @@ static void test_key_repeat() {
   drain(3490); CHECK(core().item == 5);
 }
 
+// A held Right that opens a section (from the sections column) must not run on into changing its first setting; a
+// held Down from the sections must not leave the old section's mouse targets live.
+static void test_zone_change_hold() {
+  fresh();
+  menu_open(); core().sec = OV_GRAPHICS; CHECK(core().zone == ZONE_SECTIONS);
+  const OverlayRow *first = items(OV_GRAPHICS)[0].row;
+  int before = row_value(first);
+  post_key("Right", true, 0); drain(1000);
+  CHECK(core().zone == ZONE_ROWS && core().item == 0);
+  drain(3000); CHECK(row_value(first) == before);         // held for 2 s: no repeat into the row
+  post_key("Right", false, 0); drain(3010);
+  post_key("Right", true, 0); drain(3020); CHECK(row_value(first) != before);   // a new press changes it
+  post_key("Right", false, 0); drain(3030);
+
+  fresh();
+  RecordingDraw d;
+  menu_open(); core().zone = ZONE_SECTIONS; core().sec = OV_GRAPHICS;
+  d.clear(); draw_menu(d, 1280, 720); CHECK(!core().hits.empty());
+  post_key("Down", true, 0); drain(4000); post_key("Down", false, 0); drain(4010);
+  CHECK(core().sec != OV_GRAPHICS && core().hits.empty());   // a section change drops the old rows' targets
+}
+
 static void test_exit_modal() {
   fresh();
-  menu_open();
+  open_rows();
   core().zone = ZONE_BAR; core().bar = 0;
   act(ACT_ACCEPT);
   CHECK(core().modal && core().modal_btn == 0);            // Cancel is the default
@@ -420,13 +469,13 @@ static void test_exit_modal() {
   CHECK(pop_request(r) && r.what == OVERLAY_REQ_QUIT && !pop_request(r));
   CHECK(access(settings_path().c_str(), F_OK) == 0);       // the settings were saved on the way
   // while the modal is open, other keys do nothing
-  fresh(); menu_open(); core().zone = ZONE_BAR; core().bar = 0; act(ACT_ACCEPT);
+  fresh(); open_rows(); core().zone = ZONE_BAR; core().bar = 0; act(ACT_ACCEPT);
   int item = core().item; act(ACT_NEXT); act(ACT_DOWN); CHECK(core().item == item && core().sec == OV_GRAPHICS && core().modal);
 }
 
 static void test_test_mode() {
   fresh();
-  menu_open(); core().sec = OV_CONTROLS; core().item = 1; act(ACT_ACCEPT);   // Test controller and keys
+  open_rows(); core().sec = OV_CONTROLS; core().item = 1; act(ACT_ACCEPT);   // Test controller and keys
   CHECK(core().test && core().open);
   act(ACT_DOWN); act(ACT_NEXT); CHECK(core().sec == OV_CONTROLS && core().test);   // the menu is frozen
   InputPad p; p.connected = true; p.v[POS_EAST] = 1; post_pad(p); drain(10);
@@ -451,7 +500,7 @@ static void test_jobs() {
   overlay_request(OVERLAY_REQ_OPEN_FOLDER, "/tmp");
   Request r; CHECK(pop_request(r) && r.what == OVERLAY_REQ_OPEN_FOLDER && r.arg == "/tmp");
   // the Open rows ask for their folder
-  menu_open(); core().sec = OV_OTHER; core().item = 2; act(ACT_ACCEPT);
+  open_rows(); core().sec = OV_OTHER; core().item = 2; act(ACT_ACCEPT);
   CHECK(pop_request(r) && r.what == OVERLAY_REQ_OPEN_FOLDER && r.arg == g_dir + "/game");
 }
 
@@ -514,7 +563,7 @@ static void test_text_helpers() {
 static void test_draw_and_mouse() {
   fresh();
   RecordingDraw d;
-  menu_open();
+  open_rows();
   draw_menu(d, 1280, 720);
   CHECK(d.shapes > 10 && d.clips == 0);                    // clips are balanced
   CHECK(d.has_text("Test Racer") && d.has_text("Graphics") && d.has_text("Controls") && d.has_text("Other"));
@@ -579,7 +628,7 @@ static void test_draw_and_mouse() {
   const Hit *hb = find(HIT_BAR, 1);
   CHECK(hb != nullptr);
   if (hb) { post_mouse_button((hb->x + 3) / 1280, (hb->y + 3) / 720, true); drain(40); CHECK(!core().open); }
-  menu_open(); d.clear(); draw_menu(d, 1280, 720);
+  open_rows(); d.clear(); draw_menu(d, 1280, 720);
   hb = find(HIT_BAR, 0);
   if (hb) { post_mouse_button((hb->x + 3) / 1280, (hb->y + 3) / 720, true); drain(50); CHECK(core().modal); }
   d.clear(); draw_menu(d, 1280, 720);
@@ -602,7 +651,7 @@ static void test_draw_and_mouse() {
 static void test_stale_mouse_hits() {
   fresh();
   RecordingDraw d;
-  menu_open();
+  open_rows();
   core().sec = OV_OTHER; core().item = 0; core().zone = ZONE_ROWS;
   d.clear(); draw_menu(d, 1280, 720);
   const Hit *hs = nullptr, *hr = nullptr;
@@ -719,7 +768,7 @@ static void test_game_read_latch() {
 
   // a blocked read clears it: a press made in the menu never arrives later
   post_pad_press(0, POS_SOUTH);
-  menu_open();
+  open_rows();
   CHECK(overlay_input_read_game(0, out) == PS_COUNT && !out[PS_CROSS].down);
   post_pad_press(0, POS_EAST);                             // and nothing is noted while it is blocked
   menu_close(); drain(10);
@@ -762,7 +811,7 @@ static void test_rumble() {
 // an axis row asks for two keys; the lists are saved and read back
 static void test_axis_capture() {
   fresh();
-  menu_open();
+  open_rows();
   core().sec = OV_CONTROLS; core().item = 0; core().mapi = 4;       // Steer: two keys
   CHECK(control_at(4)->console_control == PS_LSTICK_X && core().map.key_neg[PS_LSTICK_X][1] == "A");
   act(ACT_ACCEPT); CHECK(core().wait_key && core().wait_half == 0);
@@ -780,7 +829,7 @@ static void test_axis_keys_and_ini() {
   core().map.console = CONSOLE_PS;
   input_map_set_default(core().map, PS_LSTICK_X, "Right|D", "Left|A");
   input_map_set_default(core().map, PS_CROSS, "W|Return");
-  menu_open();
+  open_rows();
   input_map_bind(core().map, PS_CROSS, "X");
   input_map_bind_axis(core().map, PS_LSTICK_X, false, "Z");
   settings_save();
@@ -839,7 +888,7 @@ static void test_layout_and_scroll() {
   // every section, every focus, at several sizes: the focused line is inside the rows area, which ends above the help
   fresh();
   RecordingDraw d;
-  menu_open();
+  open_rows();
   for (float w : {640.0f, 960.0f, 1280.0f, 1280.0f, 2560.0f}) {
     float h = w == 960.0f ? 720.0f : w * 9 / 16;           // one 4:3 size
     for (int s : visible_sections()) {
@@ -867,11 +916,11 @@ static void test_layout_and_scroll() {
     d.clear(); draw_menu(d, 640, 360);                    // the window shrinks: no key pressed, the focus must still show
     CHECK(core().focus_top >= core().view_top - 0.5f && core().focus_bottom <= core().view_bottom + 0.5f);
   }
-  // leaving the rows (the footer) must not throw the scroll back to the top
+  // leaving the rows (for the bar) must not throw the scroll back to the top
   core().sec = OV_GRAPHICS; core().item = (int)items(OV_GRAPHICS).size() - 1; core().zone = ZONE_ROWS; core().follow = true;
   d.clear(); draw_menu(d, 1280, 720);
   float before = core().scroll;
-  act(ACT_DOWN); d.clear(); draw_menu(d, 1280, 720);
+  act(ACT_NEXT); d.clear(); draw_menu(d, 1280, 720);
   CHECK(core().zone == ZONE_BAR && core().scroll == before);
 }
 
@@ -879,14 +928,14 @@ static void test_test_exit_hold() {
   fresh();
   {   // starting the test from a scrolled list: the picture and its status lines are shown from the top
     RecordingDraw d0;
-    menu_open(); core().sec = OV_CONTROLS; core().item = (int)items(OV_CONTROLS).size() - 1; core().follow = true;
+    open_rows(); core().sec = OV_CONTROLS; core().item = (int)items(OV_CONTROLS).size() - 1; core().follow = true;
     d0.clear(); draw_menu(d0, 640, 360); core().scroll = 50;
     act(ACT_TEST); d0.clear(); draw_menu(d0, 640, 360);
     CHECK(core().test && core().scroll == 0 && core().item == 0);
     menu_close();
   }
   fresh();
-  menu_open(); act(ACT_TEST);
+  open_rows(); act(ACT_TEST);
   InputPad p; p.connected = true;
   p.v[POS_EAST] = 1; post_pad(p); drain(100);
   CHECK(core().test && core().test_hold_t0 == 100);
@@ -912,7 +961,7 @@ static void test_test_exit_hold() {
 
 static void test_folder_notice() {
   fresh();
-  menu_open();
+  open_rows();
   int idx = -1;
   std::vector<Item> it = items(OV_OTHER);
   for (size_t i = 0; i < it.size(); i++) if (it[i].row && std::string(it[i].row->label) == "Saves") idx = (int)i;
@@ -943,6 +992,7 @@ int main() {
   test_test_exit_hold();
   test_folder_notice();
   test_choice_order();
+  test_cursor();
   test_navigation();
   test_values_and_restart();
   test_settings_file();
@@ -955,6 +1005,7 @@ int main() {
   test_input_block();
   test_open_keys_and_combo();
   test_key_repeat();
+  test_zone_change_hold();
   test_exit_modal();
   test_test_mode();
   test_jobs();

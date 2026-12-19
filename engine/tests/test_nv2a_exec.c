@@ -576,8 +576,33 @@ static void test_clip(void)
     CHECK(((out[1].diffuse >> 16) & 0xFF) == 0x80 || ((out[1].diffuse >> 16) & 0xFF) == 0x7F);
 }
 
+static void test_viewport_ctx_slots(void)
+{
+    CHECK(nv2a_xfctx_viewport_slot(0x0AF0) == 58);
+    CHECK(nv2a_xfctx_viewport_slot(0x0AFC) == 58);
+    CHECK(nv2a_xfctx_viewport_slot(0x0A20) == 59);
+    CHECK(nv2a_xfctx_viewport_slot(0x0A2C) == 59);
+    CHECK(nv2a_xfctx_viewport_slot(0x0A1C) == -1);
+    CHECK(nv2a_xfctx_viewport_slot(0x0A30) == -1);
+    CHECK(nv2a_xfctx_viewport_slot(0x0B00) == -1);
+}
+
+static void test_clear_value_format(void)
+{
+    CHECK(nv2a_clear_argb(3, 0xFFFF) == 0xFFFFFFFFu);
+    CHECK(nv2a_clear_argb(3, 0xF800) == 0xFFFF0000u);
+    CHECK(nv2a_clear_argb(3, 0x07E0) == 0xFF00FF00u);
+    CHECK(nv2a_clear_argb(3, 0x001F) == 0xFF0000FFu);
+    CHECK(nv2a_clear_argb(3, 0x0000) == 0xFF000000u);
+    CHECK(nv2a_clear_argb(1, 0x7FFF) == 0xFFFFFFFFu);
+    CHECK(nv2a_clear_argb(2, 0x7C00) == 0xFFFF0000u);
+    CHECK(nv2a_clear_argb(8, 0x80123456u) == 0x80123456u);
+    CHECK(nv2a_clear_argb(4, 0x00123456u) == 0x00123456u);
+}
+
 int main(void)
 {
+    test_clear_value_format();
     test_decode();
     test_mac_ops();
     test_add_mad_swizzle_negate();
@@ -593,6 +618,7 @@ int main(void)
     test_offscreen();
     test_ff_bound();
     test_clip();
+    test_viewport_ctx_slots();
     printf("test_nv2a_exec: %d checks, %d failed\n", g_checks, g_fail);
     return g_fail ? 1 : 0;
 }

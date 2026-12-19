@@ -346,5 +346,17 @@
  {
   "start": "0x000A0103",
   "note": "stubcheck: boundary (instruction start inside a detected function)"
+ },
+ {
+  "start": "0x001717D0",
+  "note": "EAGL::TAR resource loader, registered by name at 0x16C735 (push func; push name; tools/immscan.py)"
+ },
+ {
+  "start": "0x001735C0",
+  "note": "EAGL::GeoPrimState resource loader, registered by name at 0x16C71C (tools/immscan.py)"
+ },
+ {
+  "start": "0x001765E0",
+  "note": "\"Model\" handler registered by name at 0x16C6D1 (tools/immscan.py)"
  }
 ]

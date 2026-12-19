@@ -146,7 +146,7 @@ struct ChooseView: View {
         .onDrop(of: [.fileURL], isTargeted: Binding(get: { state.dropTargeted }, set: { state.dropTargeted = $0 })) { state.handleDrop($0) }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Drop a disc image or folder here, or choose one")
-        Footer(note: "Needs Apple's Command Line Tools. The installer offers them if they are missing.") {
+        Footer(note: "Needs Apple's Command Line Tools. If they are missing, the installer says how to get them.") {
             Button("Close") { NSApp.terminate(nil) }
         }
     }

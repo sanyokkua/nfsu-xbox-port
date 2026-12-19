@@ -246,8 +246,8 @@ Help help_for(Frame &f, const std::vector<Item> &it) {
   }
   if (c.zone == ZONE_SECTIONS) {
     h.t1 = "Sections";
-    h.what = "Pick a group of settings. Press Right or Accept to open it.";
-    h.see = "The settings of that group appear on the right.";
+    h.what = "Pick a group of settings with Up and Down. Accept opens it; Back closes the menu.";
+    h.see = "The settings of that group appear on the right. RB (E) jumps to Exit Game and Close Menu, LB (Q) back here.";
     h.risk = "None.";
     return h;
   }
@@ -565,16 +565,16 @@ void footer(Frame &f, float x, float y, float w, float h) {
       text_c(f, hx + fs(f, 26), cy, size, kDim, "Accept");
       float ex = hx + fs(f, 26) + text_w(f, size, "Accept") + fs(f, 28);
       pad_face(f, f.pad.layout, POS_EAST, ex, cy, fs(f, 10));
-      text_c(f, ex + fs(f, 16), cy, size, kDim, "Close");
-      hx = ex + fs(f, 16) + text_w(f, size, "Close") + fs(f, 16);
-      std::string sec = std::string(pad_glyph(f.pad.family, GLYPH_SECTION_PREV)) + " / " + pad_glyph(f.pad.family, GLYPH_SECTION_NEXT) + "  Section";
+      text_c(f, ex + fs(f, 16), cy, size, kDim, "Back");
+      hx = ex + fs(f, 16) + text_w(f, size, "Back") + fs(f, 16);
+      std::string sec = std::string(pad_glyph(f.pad.family, GLYPH_SECTION_PREV)) + " Sections  " + pad_glyph(f.pad.family, GLYPH_SECTION_NEXT) + " Exit / Close";
       text_c(f, hx, cy, size, kDim, sec);
       hx += text_w(f, size, sec) + fs(f, 24);
     }
     // the longest wording that fits in the room left; the shortest still names the keys
-    static const char *const kHints[] = {"Up/Down choose, Left/Right change, Enter accept, Esc close, Q/E section",
-                                         "Arrows choose, Enter accept, Esc close, Q/E section",
-                                         "Enter accept, Esc close, Q/E section", "Enter, Esc, Q/E"};
+    static const char *const kHints[] = {"Up/Down choose, Left/Right change, Enter accept, Esc back, Q sections, E exit/close",
+                                         "Arrows choose, Enter accept, Esc back, Q sections, E exit/close",
+                                         "Enter accept, Esc back, Q sections, E exit", "Enter, Esc, Q, E"};
     const char *hint = "Press the new key. Esc cancels.";
     if (!c.wait_key) {
       hint = kHints[3];
@@ -662,6 +662,14 @@ void draw_menu(Draw &d, float W, float H) {
   rows_area(f, it);
   help_strip(f, it, L.hx, L.hy, L.hw, L.hh);
   footer(f, f.px, f.py + f.ph - fh, f.pw, fh);
+  // The active zone (sections, the section's rows, the Exit Game / Close Menu bar) gets an accent frame, so the player
+  // sees where Up/Down, Accept and Back act; LB and RB jump between them.
+  if (!c.test && !c.modal) {
+    float zx = f.px + 4 * s, zy = f.py + hh + 4 * s, zw = sw - 8 * s, zh = f.ph - hh - fh - 8 * s;   // the sections
+    if (c.zone == ZONE_ROWS) { zx = f.px + sw + 4 * s; zw = f.pw - sw - 8 * s; zh = L.hy - zy - 2 * s; }
+    if (c.zone == ZONE_BAR) { zx = f.px + 4 * s; zy = f.py + f.ph - fh + 4 * s; zw = f.pw - 8 * s; zh = fh - 8 * s; }
+    if (zw > 0 && zh > 0) d.round_rect_outline(zx, zy, zw, zh, 10 * s, 2, with_alpha(kAccent, 150));
+  }
   if (c.modal) exit_box(f);
 }
 
