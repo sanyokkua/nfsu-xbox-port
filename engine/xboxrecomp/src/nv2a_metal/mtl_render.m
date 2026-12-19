@@ -2260,8 +2260,8 @@ static void draw_one(const Nv2aRawBatch *b)
     FrameStat.draws++;
     if (Opt.trace_budget > 0) {
         Opt.trace_budget--;
-        fprintf(stderr, "  [MTLT] draw prim %u verts %u idx %u xform %u surf %08X zeta %08X\n", b->prim,
-                b->vertex_count, b->index_count, b->xform, b->color_va, b->zeta_va);
+        fprintf(stderr, "  [MTLT] draw prim %u verts %u idx %u xform %u surf %08X zeta %08X tex %08X %08X\n", b->prim,
+                b->vertex_count, b->index_count, b->xform, b->color_va, b->zeta_va, b->tex_va[0], b->tex_va[1]);
     }
 
     /* instancing: the same draw again with other constants joins the held one */

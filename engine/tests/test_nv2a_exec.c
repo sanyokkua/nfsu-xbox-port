@@ -576,6 +576,17 @@ static void test_clip(void)
     CHECK(((out[1].diffuse >> 16) & 0xFF) == 0x80 || ((out[1].diffuse >> 16) & 0xFF) == 0x7F);
 }
 
+static void test_viewport_ctx_slots(void)
+{
+    CHECK(nv2a_xfctx_viewport_slot(0x0AF0) == 58);
+    CHECK(nv2a_xfctx_viewport_slot(0x0AFC) == 58);
+    CHECK(nv2a_xfctx_viewport_slot(0x0A20) == 59);
+    CHECK(nv2a_xfctx_viewport_slot(0x0A2C) == 59);
+    CHECK(nv2a_xfctx_viewport_slot(0x0A1C) == -1);
+    CHECK(nv2a_xfctx_viewport_slot(0x0A30) == -1);
+    CHECK(nv2a_xfctx_viewport_slot(0x0B00) == -1);
+}
+
 int main(void)
 {
     test_decode();
@@ -593,6 +604,7 @@ int main(void)
     test_offscreen();
     test_ff_bound();
     test_clip();
+    test_viewport_ctx_slots();
     printf("test_nv2a_exec: %d checks, %d failed\n", g_checks, g_fail);
     return g_fail ? 1 : 0;
 }

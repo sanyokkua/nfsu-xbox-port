@@ -612,6 +612,18 @@ static void xfp_const_word(uint32_t method, uint32_t param)
         s_xfp.cload++;
 }
 
+/* The viewport methods write the transform context (nv2a_xfctx_viewport_slot). */
+static int xfp_viewport_method(uint32_t method, uint32_t param)
+{
+    int slot = nv2a_xfctx_viewport_slot(method);
+    if (slot < 0)
+        return 0;
+    memcpy(&s_xfp.cst[slot][(method & 0xF) / 4], &param, 4);
+    s_xfp.cgen = gen_next(s_xfp.cgen);
+    s_xfp.stamp++;
+    return 1;
+}
+
 /* The program and constant methods. 1 if `method` was one of them. */
 static int xfp_method(uint32_t method, uint32_t param)
 {
@@ -3608,10 +3620,10 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
             s_gpu.composite_set = 1;
             break;
         }
-        if (method >= 0x0A20 && method <= 0x0A2C) {        /* SET_VIEWPORT_OFFSET */
+        if (method >= 0x0A20 && method <= 0x0A2C)          /* SET_VIEWPORT_OFFSET: fixed function reads it too */
             memcpy(&s_gpu.vp_offset[(method - 0x0A20) / 4], &param, 4);
+        if (xfp_viewport_method(method, param))
             break;
-        }
         if (method == NV097_SET_TRANSFORM_EXEC_MODE) {
             s_gpu.tmode = param;
             break;
