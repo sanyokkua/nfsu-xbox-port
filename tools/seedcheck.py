@@ -7,7 +7,7 @@ sys.path.insert(0, os.path.dirname(__file__))
 from sigmatch import load, read
 from capstone import Cs, CS_ARCH_X86, CS_MODE_32
 R = os.path.join(os.path.dirname(__file__), "..")
-secs = load(os.path.join(R, "game/extracted/default.xbe"))
+secs = load(os.environ.get("GAME_XBE", os.path.join(R, "game/extracted/default.xbe")))
 fs = json.load(open(os.path.join(R, "engine/xboxrecomp/tools/disasm/output/functions.json")))
 rng = sorted((int(f["start"], 16), int(f["end"], 16)) for f in fs); starts = [r[0] for r in rng]
 md = Cs(CS_ARCH_X86, CS_MODE_32)
