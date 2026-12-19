@@ -426,11 +426,13 @@ _EFLAG_COND = {
 
 
 def flags_read_by(mnemonic):
-    """The flags (letters of ZCSOP) a jcc/setcc/cmovcc/lahf reads, or ''."""
+    """The flags (letters of ZCSOP) a jcc/setcc/cmovcc/fcmovcc/lahf reads, or ''."""
     if mnemonic == "lahf":
         return "SZPC"
     if mnemonic in ("loope", "loopz", "loopne", "loopnz"):
         return "Z"
+    if mnemonic in _FCMOV_JCC:
+        mnemonic = _FCMOV_JCC[mnemonic]
     for prefix in ("cmov", "set", "j"):
         if mnemonic.startswith(prefix):
             return _CC_FLAGS.get(mnemonic[len(prefix):], "")
@@ -1153,6 +1155,13 @@ def _make_setcc_value(setcc_mnemonic, flag_setter, flag_ops):
     if result:
         return result[0]
     return None
+
+
+# fcmovcc -> the jcc that tests the same EFLAGS condition.
+_FCMOV_JCC = {
+    "fcmovb": "jb", "fcmove": "je", "fcmovbe": "jbe", "fcmovu": "jp",
+    "fcmovnb": "jae", "fcmovne": "jne", "fcmovnbe": "ja", "fcmovnu": "jnp",
+}
 
 
 def _make_cmovcc_cond(cmov_mnemonic, flag_setter, flag_ops):
@@ -3896,6 +3905,10 @@ class Lifter:
         if m == "fld1":
             return [f"fp_push(1.0); /* fld1 */"]
 
+        if m in _FCMOV_JCC:
+            # Reached only when the block holds no flag setter for it
+            # (lift_basic_block lifts the rest): report it, never drop it.
+            return self._unimplemented(insn, m)
         return [f"/* FPU: {m} {insn.op_str} */"]
 
 
@@ -4084,10 +4097,25 @@ def lift_basic_block(lifter, bb, flag_state=None, edge_bits=None):
                 i += 1
                 continue
 
+        # fcmovcc st(0), st(i): the EFLAGS test of the jcc with the same
+        # condition (after fcomi it reads g_fp_cmp), then a register move.
+        if (curr.mnemonic in _FCMOV_JCC and last_flag_setter
+                and len(curr.operands) >= 2):
+            cond = _make_condition(_FCMOV_JCC[curr.mnemonic],
+                                   last_flag_setter, last_flag_ops)
+            _note_flag_read(lifter, curr, last_flag_setter, cond)
+            if cond:
+                src = Lifter._st_expr(Lifter._st_index(curr.operands[1].reg))
+                stmts.append(f"if ({cond[0]}) fp_top() = {src};"
+                             f" /* {curr.mnemonic} {curr.op_str} */")
+                i += 1
+                continue
+
         # A consumer nothing above answered lifts to the `_flags` fallback.
         if (not last_flag_setter and curr.mnemonic not in ("jecxz", "jcxz")
                 and flags_read_by(curr.mnemonic)
-                and (curr.is_cond_jump or curr.mnemonic.startswith(("set", "cmov")))):
+                and (curr.is_cond_jump
+                     or curr.mnemonic.startswith(("set", "cmov", "fcmov")))):
             _note_flag_read(lifter, curr, None, False)
 
         # NEG sets CF when its operand is nonzero. Preserve that value when
