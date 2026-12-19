@@ -405,8 +405,13 @@ class FunctionDetector:
                             found_ret = True
                             break
 
+                    next_addr = va_start + i
+                    # A single int3 is padding only when it aligns the next function (16 bytes). One that does not
+                    # is an int3 statement (a __debugbreak after a jmp) inside the function: FlatOut 2's 0x70EBD
+                    # sits between a jmp and the next case block of sub_000709E0, and the split cut its switch.
+                    if cc_run_length == 1 and next_addr % 16:
+                        found_ret = False
                     if found_ret:
-                        next_addr = va_start + i
                         if next_addr in self.engine.instructions:
                             self._add_candidate(
                                 next_addr,
