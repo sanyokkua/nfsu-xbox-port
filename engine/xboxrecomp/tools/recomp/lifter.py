@@ -670,12 +670,17 @@ def _make_condition(jcc, flag_setter, flag_ops):
             return None
         return _EFLAG_COND[cc], desc
 
+    # Every setter in ZF_FROM_DEST publishes its result in _fa where it runs
+    # (inc/dec, and _result_snapshot for the rest), masked to the operand
+    # width, which the join requires to be the same. Read that, not the
+    # register: a mov between the setter and the branch may have replaced it.
+    # FlatOut 2's bit reader (0x1C6438) loads a buffer pointer into ecx
+    # between `and ecx, 7` and its jne, and lost the last byte of 16-bit reads.
     if flag_setter == "__zf_from_dest" and flag_ops:
-        dest = _fmt_operand_read(flag_ops[0])
         if jcc in ("je", "jz"):
-            return f"({dest} == 0)", desc
+            return "(_fa == 0)", desc
         if jcc in ("jne", "jnz"):
-            return f"({dest} != 0)", desc
+            return "(_fa != 0)", desc
         return None
 
     # cmp or test edges of different widths meeting at a join. Only SF
