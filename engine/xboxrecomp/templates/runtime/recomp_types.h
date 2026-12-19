@@ -198,6 +198,11 @@ static inline void recomp_fp_top_st(int top) { g_fp_top = top; }
  * guest thread the same thread as far as the CRT is concerned. */
 extern RECOMP_TLS uint32_t g_fs_base;
 #define XBOX_FS_BASE g_fs_base
+/* KPCR.Irql (fs:[0x24]) reads are lifted to this: the IRQL is per thread in
+ * the runtime (kernel_hal.c), not a byte in the shared TIB block. */
+unsigned char xbox_CurrentIrql(void);
+/* KPRCB.DpcRoutineActive (fs:[0x58]): non-zero while this thread runs a DPC. */
+uint32_t xbox_DpcRoutineActive(void);
 
 extern RECOMP_TLS uint32_t g_seh_ebp;
 

@@ -2254,6 +2254,9 @@ static void bridge_HalReadSMCTrayState(void)
 static volatile uint32_t s_vblank_dpc;
 static XBOX_THREAD_LOCAL int t_vbl_isr_active;
 
+static RECOMP_TLS int t_dpc_active;   /* depth of DPCs this thread is running */
+extern RECOMP_TLS uint32_t g_fs_base;
+
 static int kernel_run_dpc(uint32_t dpc_va, uint32_t arg1, uint32_t arg2)
 {
     uint32_t routine, context;
@@ -2286,9 +2289,34 @@ static int kernel_run_dpc(uint32_t dpc_va, uint32_t arg1, uint32_t arg2)
     if (dpc_va == s_vblank_dpc)
         xbox_Nv2aVblankDpcStarted();
     xbox_gil_isr_begin();
+    t_dpc_active++;
     { int _irql = xbox_IrqlEnterInterrupt(2); fn(); xbox_IrqlLeaveInterrupt(_irql); }
+    t_dpc_active--;
     xbox_gil_isr_end();
     return 1;
+}
+
+/* KPRCB.DpcRoutineActive (fs:[0x58]): non-zero while this thread runs a DPC.
+ * Lifted code reads it here (lifter.py); XAPI's waits and DirectSound branch on
+ * it. As memory it was one shared word, or on a worker thread the bytes past its
+ * small TIB, and could say "in a DPC" on a thread that was not.
+ * RECOMP_DPC_PROBE=1 logs the first reads whose memory word disagrees. */
+uint32_t xbox_DpcRoutineActive(void)
+{
+    static int probe = -1;
+    uint32_t v = t_dpc_active ? 1u : 0u;
+    if (probe < 0)
+        probe = getenv("RECOMP_DPC_PROBE") != NULL;
+    if (probe) {
+        static volatile LONG n;
+        uint32_t m = BRIDGE_MEM32(g_fs_base + 0x58);
+        if ((m != 0) != (v != 0) && InterlockedIncrement(&n) <= 20) {
+            fprintf(stderr, "  [DPCPROBE] tid %lu fs:[0x58] memory 0x%08X, runtime %u\n",
+                    (unsigned long)GetCurrentThreadId(), m, v);
+            fflush(stderr);
+        }
+    }
+    return v;
 }
 
 /* -- KeSynchronizeExecution (ordinal 153) ------------------

@@ -249,8 +249,26 @@ def _fmt_mem(op):
     return " + ".join(parts)
 
 
+# KPCR.Irql. Nothing writes this byte of the fake TIB/KPCR block; the runtime
+# keeps the IRQL per thread (kernel_hal.c).
+# XDK library locks (DirectSound's, at FlatOut 2 0x24EF10) read it to decide
+# whether to raise to DISPATCH_LEVEL: reading 0 inside an interrupt routine
+# made them drop the routine's IRQL to 2 and later "lower" it back to 16 (the
+# runtime's [IRQLBUG] warning, 20 times a run in both FlatOut games).
+KPCR_IRQL = 0x24
+# KPRCB.DpcRoutineActive. XAPI's waits (FlatOut 2 0x1395xx-0x13A1xx) and
+# DirectSound's FPU save (0x24EF49) branch on it; the runtime knows per thread.
+KPCR_DPC_ACTIVE = 0x58
+
+
 def _fmt_mem_read(op):
     """Format reading from a memory operand."""
+    if (getattr(op, "mem_seg", None) == "fs" and not op.mem_base and not op.mem_index
+            and op.mem_disp == KPCR_IRQL and op.mem_size == 1):
+        return "((uint8_t)xbox_CurrentIrql())"
+    if (getattr(op, "mem_seg", None) == "fs" and not op.mem_base and not op.mem_index
+            and op.mem_disp == KPCR_DPC_ACTIVE and op.mem_size == 4):
+        return "xbox_DpcRoutineActive()"
     accessor = _mem_accessor(op.mem_size)
     addr = _fmt_mem(op)
     return f"{accessor}({addr})"
