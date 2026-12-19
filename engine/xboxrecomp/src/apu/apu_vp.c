@@ -515,6 +515,12 @@ static void fe_method(MCPXAPUState *d, uint32_t method, uint32_t argument)
         d->vp.hrtf_submix[1] = (uint8_t)((argument >> 8) & 0x1f);
         d->vp.hrtf_submix[2] = (uint8_t)((argument >> 16) & 0x1f);
         d->vp.hrtf_submix[3] = (uint8_t)((argument >> 24) & 0x1f);
+        {   static uint32_t last = 0xFFFFFFFFu;
+            if (argument != last && getenv("RECOMP_APU_BIN_STATS"))
+                fprintf(stderr, "[APU] HRTF submix bins %u %u %u %u\n", d->vp.hrtf_submix[0],
+                        d->vp.hrtf_submix[1], d->vp.hrtf_submix[2], d->vp.hrtf_submix[3]);
+            last = argument;
+        }
         break;
 
     case NV1BA0_PIO_SET_HRTF_HEADROOM:
@@ -1258,6 +1264,25 @@ static void voice_process(MCPXAPUState *d,
                                 NV_PAVS_VOICE_PAR_STATE_ACTIVE_VOICE);
     if (!active) return;
 
+    {   /* RECOMP_APU_BIN_STATS: a voice whose samples go past full scale (a decoder or format fault) */
+        static int on = -1; static unsigned shown;
+        if (on < 0) on = getenv("RECOMP_APU_BIN_STATS") != NULL;
+        if (on && shown < 40) {
+            float pk = 0.0f, mean = 0.0f;
+            for (int i = 0; i < NUM_SAMPLES_PER_FRAME; i++) {
+                pk = fmaxf(pk, fmaxf(fabsf(samples[i][0]), fabsf(samples[i][1])));
+                mean += samples[i][0];
+            }
+            if (pk > 1.01f) {
+                shown++;
+                fprintf(stderr, "[APU] v%03X over full scale: peak %.2f mean %.2f rate %.3f fmt %08X cbo %X ebo %X\n", v,
+                        pk, mean / NUM_SAMPLES_PER_FRAME, rate,
+                        voice_get_mask(d, v, NV_PAVS_VOICE_CFG_FMT, 0xFFFFFFFF),
+                        voice_get_mask(d, v, NV_PAVS_VOICE_PAR_OFFSET, NV_PAVS_VOICE_PAR_OFFSET_CBO),
+                        voice_get_mask(d, v, NV_PAVS_VOICE_PAR_NEXT, NV_PAVS_VOICE_PAR_NEXT_EBO));
+            }
+        }
+    }
     {   /* RECOMP_APU_TRACE: what the unpaused voices hold */
         extern void apu_vp_trace_voice(MCPXAPUState *d, uint16_t v, float peak, float ea);
         float pk = 0.0f;
@@ -1301,6 +1326,22 @@ static void voice_process(MCPXAPUState *d,
     for (int i = 0; i < 8; i++) {
         dbg->bin[i] = (uint8_t)bin[i];
         dbg->vol[i] = vol[i];
+    }
+    {   /* RECOMP_APU_BIN_STATS: a voice's eight routes when they change (bin and dB, - for silent) */
+        static int on = -1; static uint32_t sig[MCPX_HW_MAX_VOICES];
+        if (on < 0) on = getenv("RECOMP_APU_BIN_STATS") != NULL;
+        if (on) {
+            uint32_t h = 2166136261u;
+            for (int i = 0; i < 8; i++) h = (h ^ (uint32_t)(bin[i] | vol[i] << 8)) * 16777619u;
+            if (h != sig[v]) {
+                char line[300]; int o = 0;
+                for (int i = 0; i < 8; i++)
+                    o += snprintf(line + o, sizeof line - (size_t)o, (vol[i] & 0xFFF) == 0xFFF ? " b%d -" : " b%d %.1f",
+                                  bin[i], -(vol[i] & 0xFFF) / 64.0);
+                fprintf(stderr, "[APU] v%03X %s routes:%s\n", v, stereo ? "stereo" : "mono", line);
+                sig[v] = h;
+            }
+        }
     }
 
     if (voice_should_mute(v)) return;
