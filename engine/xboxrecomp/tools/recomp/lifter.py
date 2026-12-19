@@ -1823,6 +1823,17 @@ class Lifter:
                 "  /* rdtsc */",
             ]
 
+        # ── CPU identification ──
+        # The guest must see the Xbox's own CPU (a Pentium III: SSE, no SSE2);
+        # a no-op leaves eax..edx as they were and a feature check reads
+        # garbage. The runtime answers by leaf (eax) and subleaf (ecx).
+        if m == "cpuid":
+            return [
+                "{ uint32_t _id[4]; xbox_Cpuid(eax, ecx, _id);",
+                "  eax = _id[0]; ebx = _id[1]; ecx = _id[2]; edx = _id[3]; }"
+                "  /* cpuid */",
+            ]
+
         # ── Bit scan ──
         # Index of the lowest (bsf) or highest (bsr) set bit. When the source
         # is zero the destination is left untouched and ZF is set; that is the

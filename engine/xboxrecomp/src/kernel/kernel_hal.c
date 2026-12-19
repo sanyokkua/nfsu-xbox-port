@@ -977,6 +977,35 @@ ULONGLONG __stdcall xbox_KeQueryInterruptTime(void)
     return (ULONGLONG)GetTickCount64() * 10000ULL;
 }
 
+/* cpuid as the Xbox's CPU answers it: an Intel Pentium III (Coppermine core, 733 MHz, 128 KB L2), family 6, model 8,
+ * stepping 10. What matters to games is the feature word: MMX, FXSR, CMOV and SSE present, SSE2 absent (bit 26), so a
+ * game that picks a code path by CPU features takes the one it took on the Xbox. The feature word is the common
+ * Pentium III value without the local APIC and serial number bits; its other bits are not checked against hardware.
+ * Leaves above 2 and the extended leaves answer 0 (a Pentium III has no extended leaves). */
+void xbox_Cpuid(uint32_t leaf, uint32_t subleaf, uint32_t out[4])
+{
+    (void)subleaf;
+    out[0] = out[1] = out[2] = out[3] = 0;
+    switch (leaf) {
+    case 0:
+        out[0] = 2;
+        out[1] = 0x756E6547u;   /* "Genu" */
+        out[3] = 0x49656E69u;   /* "ineI" */
+        out[2] = 0x6C65746Eu;   /* "ntel" */
+        break;
+    case 1:
+        out[0] = 0x0000068Au;
+        out[3] = 0x0383F9FFu;
+        break;
+    case 2:
+        out[0] = 0x03020101u;   /* cache and TLB descriptors: */
+        out[3] = 0x0C040841u;   /* 16 KB L1 data, 16 KB L1 code, 128 KB L2 */
+        break;
+    default:
+        break;
+    }
+}
+
 /* ============================================================================
  * Time stamp counter
  *
