@@ -1324,7 +1324,7 @@ owner expects 8x to feel fine at 30 fps (not measured again). Advice in the READ
 
 ## Backport from FlatOut (2026-12-19, 0.2.2)
 
-The FlatOut / FlatOut 2 port (flatout-xbox-port, branch `stage1/engine`) took this repo's 0.2.0 engine and fixed shared
+The FlatOut / FlatOut 2 port ([flatout-xbox-port](https://github.com/sanyokkua/flatout-xbox-port), 0.1.0) took this repo's 0.2.0 engine and fixed shared
 code while bringing up two other titles. Each fix below was brought over as its own commit (the message names the FlatOut
 commit), with its tests. Kept as they were here: the `NFSU1_*`/`NFSU2_*` variable names (FlatOut renamed them to
 `RECOMP_*`), the any-width flag-join marker of the 0.2.1 backport (FlatOut has a narrower one), the single-game installer
