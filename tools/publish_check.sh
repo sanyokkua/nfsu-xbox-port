@@ -10,6 +10,8 @@ n=0
 # NUL-separated, so names with non-ASCII characters are not quoted (a quoted name would miss every pattern);
 # extensions match whatever their case.
 shopt -s nocasematch
+list=$(mktemp); trap 'rm -f "$list"' EXIT
+git ls-files -z --cached --others --exclude-standard > "$list" || { echo "publish_check: FAILED (git ls-files)"; exit 1; }
 while IFS= read -r -d '' f; do
   [ -n "$f" ] || continue
   n=$((n + 1))
@@ -25,5 +27,6 @@ while IFS= read -r -d '' f; do
   [ "$size" -le 2000000 ] || bad "larger than 2 MB: $f ($size bytes)"
   grep -qIF "$HOME" "$f" 2>/dev/null && bad "this Mac's home path in $f"
   grep -qIE "(ghp_|github_pat_|sk-ant-|AKIA)[A-Za-z0-9_]{16,}|BEGIN (RSA|OPENSSH) PRIVATE KEY" "$f" 2>/dev/null && bad "a secret in $f"
-done < <(git ls-files -z --cached --others --exclude-standard)
+done < "$list"
+[ "$n" -gt 0 ] || bad "no files listed"
 [ $fail -eq 0 ] && echo "publish_check: PASS ($n files)" || { echo "publish_check: FAILED"; exit 1; }
