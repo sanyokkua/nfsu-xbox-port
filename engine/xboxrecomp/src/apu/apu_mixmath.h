@@ -17,6 +17,8 @@
 static inline float apu_soft_limit(float x, float knee, float ceiling)
 {
     float a = fabsf(x), room = ceiling - knee;
+    if (x != x)
+        return 0.0f;                        /* NaN: silence, never an undefined int conversion */
     if (room <= 0.0f)
         return x < -ceiling ? -ceiling : x > ceiling ? ceiling : x;
     if (a <= knee)

@@ -243,7 +243,7 @@ void mcpx_apu_dsp_frame(MCPXAPUState *d,
                 if (on) {
                     for (int b = 0; b < NUM_MIXBINS; ++b) acc[b] += (double)mixbins[b][i] * mixbins[b][i];
                     if (++cnt == 48000 * 5) {
-                        char line[600]; int o = 0;
+                        char line[600] = ""; int o = 0;
                         for (int b = 0; b < NUM_MIXBINS; ++b)
                             if (acc[b] > 1e-9 * cnt)
                                 o += snprintf(line + o, sizeof line - (size_t)o, " b%d %.1f", b,

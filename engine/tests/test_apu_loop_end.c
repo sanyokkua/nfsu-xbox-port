@@ -74,25 +74,33 @@ static void play_loop(MCPXAPUState *d, uint8_t *ram, int len, int laps)
     }
 }
 
-/* At unity pitch the resampler must hand out every source sample once, in order, from the first: it used to play
- * the first sample twice (its priming fell through and copied it into both neighbours). */
+/* At unity pitch the resampler must hand out every source sample once, in order, two samples late (its window
+ * starts filled with the first sample), and must fetch exactly one source sample per output, as the linear version
+ * did: the voice's position (CBO), which the guest reads and which drives its end notifications, must stay where it
+ * was. After 32 outputs the fetcher has handed out one block of 32, so CBO is 32 (mod len) for a whole-block loop. */
 static void resample_unity(MCPXAPUState *d, uint8_t *ram, int len)
 {
     float buf[32][2];
-    int expect = 0;
+    int out = 0;
     setup_loop(d, ram, len);
     for (int call = 0; call < 8; call++) {
         int n = voice_resample(d, 1, buf, 32, 1.0f);
         CHECK(n == 32);
-        for (int i = 0; i < n; i++) {
+        for (int i = 0; i < n; i++, out++) {
+            int expect = out < 2 ? 0 : (out - 2) % len;
             int value = (int)lrintf(buf[i][0] * 32768.0f / 256.0f);
             if (value != expect) {
-                fprintf(stderr, "resample of a %d loop: output %d is %d, expected %d\n", len, call * 32 + i, value,
-                        expect);
+                fprintf(stderr, "resample of a %d loop: output %d is %d, expected %d\n", len, out, value, expect);
                 fails++;
                 return;
             }
-            expect = (expect + 1) % len;
+        }
+        int cbo = (int)voice_get_mask(d, 1, NV_PAVS_VOICE_PAR_OFFSET, NV_PAVS_VOICE_PAR_OFFSET_CBO);
+        int want = ((call + 1) * 32) % len;
+        if (len % 32 == 0 && cbo != want) {   /* other lengths fetch short blocks at the seam */
+            fprintf(stderr, "resample of a %d loop: CBO after %d frames is %d, expected %d\n", len, call + 1, cbo, want);
+            fails++;
+            return;
         }
     }
 }

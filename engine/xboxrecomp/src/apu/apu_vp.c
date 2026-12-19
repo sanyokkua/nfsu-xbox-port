@@ -72,6 +72,7 @@ static void set_notify_status(MCPXAPUState *d, uint32_t v, int notifier,
 static struct {
     float pos; float h[4][2]; int primed;
     float buf[32][2]; int head, count;
+    volatile int seek;                     /* set by a CBO write: start again from the new position */
 } s_rs[MCPX_HW_MAX_VOICES];
 
 /* The gain last applied to each of a voice's eight routes (bin, gain before the envelope), so a new target volume
@@ -455,9 +456,10 @@ static void fe_method(MCPXAPUState *d, uint32_t method, uint32_t argument)
         voice_set_mask(d, (uint16_t)d->regs[NV_PAPU_FECV],
                        NV_PAVS_VOICE_PAR_OFFSET,
                        NV_PAVS_VOICE_PAR_OFFSET_CBO, argument);
-        /* A seek: samples fetched from the old position must not play. */
+        /* A seek: samples fetched from the old position must not play. The
+         * frame thread restarts the voice's resampler at its next fetch. */
         if (d->regs[NV_PAPU_FECV] < MCPX_HW_MAX_VOICES)
-            s_rs[d->regs[NV_PAPU_FECV]].count = 0;
+            s_rs[d->regs[NV_PAPU_FECV]].seek = 1;
         break;
     case NV1BA0_PIO_SET_VOICE_CFG_BUF_EBO:
         voice_set_mask(d, (uint16_t)d->regs[NV_PAPU_FECV],
@@ -1075,11 +1077,21 @@ static int voice_resample(MCPXAPUState *d, uint16_t v, float samples[][2],
      * 4-point Hermite (apu_mixmath.h) between h[1] and h[2], one source sample
      * fetched at a time. Linear interpolation left strong mirror images of a
      * 22 kHz sample's top octave at 48 kHz, a rasp that moved with an engine's
-     * revs (tests/test_apu_mixmath.c). The first sample is primed as its own
-     * left neighbours and played at phase 0, once (it used to play twice). */
+     * revs (tests/test_apu_mixmath.c).
+     *
+     * The window starts filled with the first sample, so the voice plays two
+     * samples later than its source but fetches exactly as many samples per
+     * output as the linear version did: the guest sees its voice's position
+     * (CBO) and end notifications at the same frames as before
+     * (tests/test_apu_loop_end.c, resample_unity). */
     float step = rate > 0.0f ? 1.0f / rate : 1.0f;
     int n = 0;
 
+    if (s_rs[v].seek) {
+        s_rs[v].seek = 0;
+        s_rs[v].count = 0;
+        s_rs[v].primed = 0;
+    }
     if (step > 64.0f) step = 64.0f;
     while (n < requested_num) {
         /* Advance until the output position lies between h[1] and h[2]. */
@@ -1101,13 +1113,13 @@ static int voice_resample(MCPXAPUState *d, uint16_t v, float samples[][2],
             next[1] = s_rs[v].buf[s_rs[v].head][1];
             s_rs[v].head++;
             s_rs[v].count--;
-            if (!s_rs[v].primed) {      /* h = s0 s0 s0 s0, then two more fetches put s0 at h[1] */
+            if (!s_rs[v].primed) {      /* h = s0 s0 s0 s0, phase 0 */
                 for (int k = 0; k < 4; k++) {
                     s_rs[v].h[k][0] = next[0];
                     s_rs[v].h[k][1] = next[1];
                 }
                 s_rs[v].primed = 1;
-                s_rs[v].pos = 2.0f;
+                s_rs[v].pos = 0.0f;
                 continue;
             }
             memmove(s_rs[v].h[0], s_rs[v].h[1], 3 * sizeof s_rs[v].h[0]);
@@ -1218,7 +1230,10 @@ static void voice_process(MCPXAPUState *d,
     dbg->stereo = stereo;
     dbg->paused = paused;
 
-    if (paused) return;
+    if (paused) {
+        s_gain[v].valid = 0;    /* a volume set while paused applies at once on resume */
+        return;
+    }
 
     /* Step filter envelope */
     float ef_value = voice_step_envelope(

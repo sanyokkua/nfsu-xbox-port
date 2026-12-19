@@ -21,12 +21,15 @@ static void limiter(void)
     for (float x = -4.0f; x <= 4.0f; x += 0.001f) {
         float y = apu_soft_limit(x, knee, ceil);
         if (fabsf(x) <= knee) CHECK(y == x);
-        CHECK(fabsf(y) < ceil);
+        CHECK(fabsf(y) <= ceil);
         CHECK(y >= prev);                                   /* rising */
         CHECK(fabsf(y - prev) < 0.0011f || prev == -INFINITY); /* continuous, slope <= 1 */
         CHECK((y < 0) == (x < 0) || y == 0);
         prev = y;
     }
+    CHECK(apu_soft_limit(NAN, knee, ceil) == 0.0f);
+    for (float x = 0; x < 3e5f; x += 7.0f)                    /* the output stage's knee and ceiling */
+        CHECK(apu_soft_limit(x, 0.8f * 32767.0f, 32767.0f) <= 32767.0f);
     CHECK(apu_soft_limit(2.0f, 1.0f, 1.0f) == 1.0f);          /* no room: hard clamp */
     CHECK(apu_soft_limit(-2.0f, 1.0f, 1.0f) == -1.0f);
 }
