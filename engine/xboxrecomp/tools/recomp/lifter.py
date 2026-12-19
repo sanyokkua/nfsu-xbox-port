@@ -3819,11 +3819,24 @@ class Lifter:
         if m in ("fprem", "fprem1"):
             # Both leave the remainder in st0 and clear C2 to say "complete".
             # fprem truncates toward zero, fprem1 rounds to nearest (IEEE), which
-            # is the difference between fmod and remainder.
-            fn = "fmod" if m == "fprem" else "remainder"
-            return [f"fp_top() = {fn}(fp_top(), fp_st1()); /* {m} */"]
+            # is the difference between fmod and remainder. The status must be
+            # set too: the CRT's fmod loops `fnstsw ax; sahf; jp` until C2 is
+            # clear, and the stale status of an earlier unordered compare (PF
+            # set) made that loop endless (found in FlatOut 2 on a NaN input).
+            # g_fp_cmp = 1 gives sahf ZF=PF=CF=0; the quotient bits are in
+            # g_fp_cc for `fnstsw; test ah` readers.
+            near = 0 if m == "fprem" else 1
+            return [f"g_fp_cc = recomp_fprem(&fp_top(), fp_st1(), {near}); "
+                    f"g_fp_cmp = 1; /* {m} */"]
         if m == "fscale":
-            return [f"fp_top() = ldexp(fp_top(), (int)fp_st1()); /* fscale */"]
+            return [f"fp_top() = recomp_fscale(fp_top(), fp_st1()); /* fscale */"]
+        if m == "fxtract":
+            # st0 -> exponent, then push the significand: st1 = exponent, st0 =
+            # significand. It used to be dropped (a comment), leaving the stack
+            # one short: a fast log2 (fxtract; faddp; fld1; fsubp) then added a
+            # stale slot (one site in each FlatOut game, 0x15AA70 in FlatOut 2).
+            return ["{ double _xm, _xe; recomp_fxtract(fp_top(), &_xm, &_xe);"
+                    " fp_top() = _xe; fp_push(_xm); } /* fxtract */"]
         if m == "frndint":
             # Rounds under the guest's x87 RC bits, like FIST. rint() used the
             # host's rounding mode, which the guest's fldcw never reaches, so
