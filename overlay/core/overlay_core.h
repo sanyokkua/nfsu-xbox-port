@@ -146,6 +146,7 @@ int pad_console();                            // the console of the game's pad
 void menu_open();
 void menu_close();
 bool input_blocked();
+bool cursor_shown();                          // the mouse pointer: over the menu only, hidden over the game
 double core_now_ms();                         // a steady clock, for the adapters
 
 // ---- the game's ports ----

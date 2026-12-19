@@ -68,7 +68,7 @@ int main() {
 
   // every section draws, on the console's own diagram, with every row focused
   RecordingDraw d;
-  menu_open();
+  menu_open(); core().zone = ZONE_ROWS;
   CHECK(visible_sections().size() == OV_SECTION_COUNT);
   for (int s : visible_sections()) {
     core().sec = s;
