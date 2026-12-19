@@ -137,6 +137,9 @@ static void start_apu(void)
     plain = !strcmp(ac97, "plain");
     if (plain && apu && !strcmp(apu, "0"))
         return;
+    /* EA's mixer routes some race sounds (mono voices v0E6, v0EC, v0F2 at the start of a Quick Race) to the LFE bin
+     * alone; the Xbox's stereo output would drop them. Kept at -3 dB to both sides, as before (docs/PORTING.md, "APU"). */
+    mcpx_apu_set_lfe_gain(0.70710678f);
     g_apu_state = mcpx_apu_init_standalone((uint8_t *)xbox_GetMemoryBase());
     fprintf(stderr, g_apu_state ? "[BOOT] emulated APU up\n" : "[BOOT] emulated APU FAILED to initialise\n");
     if (g_apu_state && plain)

@@ -22,6 +22,7 @@
  * version 2 of the License, or (at your option) any later version.
  */
 
+#include "apu_mixmath.h"
 #include "apu_state.h"
 #include "fpconv.h"
 
@@ -97,11 +98,26 @@ static int mcpx_apu_mixdown_all(void)
 /* Stereo downmix gains per mixbin (DSMIXBIN layout). Even/odd alone put
  * the centre channel on the left and the LFE on the right: NFSU2's EA mixer
  * writes engine and speech to its C/LFE voice (v0F5, bins 2/3), which was
- * then heard only on the left. Centre, LFE and the mono I3DL2 send go to
- * both sides at -3 dB; the other bins keep their even-left/odd-right pairing
- * (FX sends 11..31 have no fixed position). */
+ * then heard only on the left. Centre goes to both sides at -3 dB; the
+ * 3D bins and the reverb send are set below; the other bins keep their even-left/odd-right pairing
+ * (FX sends 11..31 have no fixed position).
+ *
+ * The LFE is dropped, as the XDK's stereo EP overlay does (it reads L, C, R,
+ * LS and RS and skips LFE; Codex matched the overlay's 201 words in
+ * FlatOut's XBE). FlatOut's FMOD sends every mono effect to C and LFE at the
+ * same level, so adding the LFE full-band put the car engines up to 6 dB
+ * above what an Xbox plays, into the limiter: loud and harsh at high revs.
+ * A game whose mixer sends some sounds to the LFE alone keeps it with
+ * mcpx_apu_set_lfe_gain (NFS Underground: mono voices routed only to bin 3). */
 #define DM_M3DB 0.70710678f
 static float s_downmix[NUM_MIXBINS][2];
+static float s_lfe_gain = 0.0f;
+
+void mcpx_apu_set_lfe_gain(float gain)
+{
+    s_lfe_gain = gain;
+    s_downmix[3][0] = s_downmix[3][1] = gain;
+}
 
 static void downmix_init(void)
 {
@@ -110,8 +126,18 @@ static void downmix_init(void)
         s_downmix[b][1] = (b & 1) ? 1.0f : 0.0f;
     }
     s_downmix[2][0] = s_downmix[2][1] = DM_M3DB;    /* front centre */
-    s_downmix[3][0] = s_downmix[3][1] = DM_M3DB;    /* LFE */
-    s_downmix[10][0] = s_downmix[10][1] = DM_M3DB;  /* I3DL2 reverb send */
+    s_downmix[3][0] = s_downmix[3][1] = s_lfe_gain; /* LFE: not in a stereo mix, unless the game asks */
+    /* The 3D bins (6..9, front/back L/R) go through the GP's crosstalk
+     * canceller and the EP folds the back pair in at -3 dB (XDK dsstdfx.ini,
+     * xtalk.asm, epdsp.cod; the GP executive and EP overlay matched in
+     * FlatOut's XBE). The canceller takes a sound that is the same on both
+     * sides -- a car engine heard from behind it -- down to about 0.565;
+     * without it FlatOut's race engines filled the output to full scale. */
+    s_downmix[6][0] = s_downmix[7][1] = 0.565f;
+    s_downmix[8][0] = s_downmix[9][1] = 0.565f * DM_M3DB;
+    /* The I3DL2 send (bin 10) only feeds the reverb; it is never heard dry,
+     * and this stand-in runs no reverb. */
+    s_downmix[10][0] = s_downmix[10][1] = 0.0f;
 }
 
 static void dsp_ack_frame(MCPXAPUState *d)
@@ -239,8 +265,11 @@ void mcpx_apu_dsp_frame(MCPXAPUState *d,
                 right = mixbins[1][i];
             }
             /* Summing every bin goes past full scale (1.33 in the intro
-             * movies), and a hard clamp there is audible distortion. tanh is
-             * near-linear below ~0.5 and bends smoothly into [-1, 1]. */
+             * movies), and a hard clamp there is audible distortion (the
+             * Xbox's DSP saturates). The limiter is exactly linear up to 80 %
+             * and bends smoothly into (-1, 1) above it; a tanh over the whole
+             * range took 0.7 dB off every half-scale sample and squashed all
+             * loud sound. */
             {   /* RECOMP_APU_BIN_STATS: the folded left channel before the limiter */
                 static int on = -1; static double acc; static long cnt, over;
                 if (on < 0) on = getenv("RECOMP_APU_BIN_STATS") != NULL;
@@ -253,8 +282,8 @@ void mcpx_apu_dsp_frame(MCPXAPUState *d,
                     }
                 }
             }
-            left = tanhf(left);
-            right = tanhf(right);
+            left = apu_soft_limit(left, 0.8f, 1.0f);
+            right = apu_soft_limit(right, 0.8f, 1.0f);
 
             /* Convert to 16-bit and write (not accumulate) into frame buffer.
              * Each of the 8 sub-frames writes its own 32-sample slice. */
