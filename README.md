@@ -91,7 +91,7 @@ bottom-right corner).
 
 ## Install
 
-1. **Download** `NFS-Underground-0.2.0.dmg` from [Releases](https://github.com/sanyokkua/nfsu-xbox-port/releases/latest),
+1. **Download** `NFS-Underground-0.2.2.dmg` from [Releases](https://github.com/sanyokkua/nfsu-xbox-port/releases/latest),
    open it. **NFS Underground Installer** runs right from the disk image: copying it to Applications is not
    needed. It is not a launcher: once the game is installed you can delete it; open it from the DMG again to update or
    remove the game.
