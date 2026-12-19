@@ -1132,6 +1132,18 @@ def _make_condition(jcc, flag_setter, flag_ops):
             return "(_fa != _fb)", desc
         return None
 
+    # ── xadd on 32-bit memory, lowered atomically: ZF/SF from the snapshot ──
+    if flag_setter == "__xadd_sum":
+        if jcc in ("je", "jz"):
+            return "(_fa == 0)", desc
+        if jcc in ("jne", "jnz"):
+            return "(_fa != 0)", desc
+        if jcc == "js":
+            return "(_fas < 0)", desc
+        if jcc == "jns":
+            return "(_fas >= 0)", desc
+        return None
+
     # ── xadd: exchange and add, flags from addition ──
     if flag_setter == "xadd":
         if jcc in ("je", "jz"):
@@ -1917,10 +1929,14 @@ class Lifter:
                 addr = _fmt_mem(ops[0])
                 src = _fmt_operand_read(ops[1])
                 if atomic_m == "xadd":
-                    # dst = dst + src, and src receives dst's old value.
+                    # dst = dst + src, and src receives dst's old value. ZF
+                    # and SF are those of the sum this same atomic add made
+                    # (a second load could see another thread's write), so it
+                    # is snapshotted for a later jcc ("__xadd_sum").
                     return [
-                        "{ uint32_t _old = RECOMP_ATOMIC_ADD32("
-                        f"XBOX_PTR({addr}), {src});",
+                        f"{{ uint32_t _add = {src}; uint32_t _old = RECOMP_ATOMIC_ADD32("
+                        f"XBOX_PTR({addr}), _add);",
+                        "  _fa = _old + _add; _fas = (int32_t)_fa;",
                         "  " + _fmt_operand_write(ops[1], "_old") + " }"
                         f"  /* {m} */",
                     ]
@@ -4173,7 +4189,11 @@ def lift_basic_block(lifter, bb, flag_state=None, edge_bits=None):
         stmts.extend(results)
 
         # Track flag-setting instructions
-        if curr.mnemonic in FLAG_SETTERS:
+        if (curr.mnemonic in ("xadd", "lock xadd") and len(curr.operands) >= 2
+                and curr.operands[0].type == "mem"
+                and (_operand_width(curr.operands[0]) or 4) == 4):
+            last_flag_setter, last_flag_ops = "__xadd_sum", list(curr.operands)
+        elif curr.mnemonic in FLAG_SETTERS:
             last_flag_setter, last_flag_ops = normalise_zero_test(
                 curr.mnemonic, list(curr.operands))
         elif curr.mnemonic in _FLAGS_UNDEFINED:
