@@ -351,10 +351,20 @@ static int debug_skip_draw(uint32_t index, const Nv2aRawBatch *b)
             Nv2aTexture desc = { dump_tex, w, h, st[4] >> 16, (fmt >> 8) & 0xFF, 1, 1 };
             int ok = nv2a_backend_decode_texture(&desc, px);
             snprintf(out, sizeof out, "%s.%08X_fmt%02X_%ux%u.bmp", path, dump_tex, (fmt >> 8) & 0xFF, w, h);
+            if (ok && getenv("RECOMP_MTL_DUMP_ALPHA"))       /* dev: the alpha channel as grey */
+                for (uint32_t i = 0; i < w * h; i++)
+                    px[i] = (px[i] & 0xFF000000u) | ((px[i] >> 24) * 0x010101u);
             if (ok)
                 mu_write_bmp(out, (const uint8_t *)px, w, h, (size_t)w * 4);
             fprintf(stderr, "[skip] dump %08X stage %d format %08X %ux%u: %s\n", dump_tex, t, fmt, w, h,
                     ok ? out : "cannot decode");
+            fprintf(stderr, "[skip]   draw %u stages %08X specular-enable %08X final %08X %08X fog-enable %08X "
+                    "combiners %08X\n", index, b->regs[0x1E70 / 4], b->regs[0x3B8 / 4], b->regs[0x288 / 4],
+                    b->regs[0x28C / 4], b->regs[0x29C / 4], b->regs[0x1E60 / 4]);
+            for (int c = 0; c < 8 && c < (int)(b->regs[0x1E60 / 4] & 0xF); c++)
+                fprintf(stderr, "[skip]   comb %d rgb in %08X out %08X alpha in %08X out %08X\n", c,
+                        b->regs[(0xAC0u + 4u * c) / 4], b->regs[(0x1E40u + 4u * c) / 4], b->regs[(0x260u + 4u * c) / 4],
+                        b->regs[(0xAA0u + 4u * c) / 4]);
             free(px);
         }
         dump_tex = 0;
@@ -376,7 +386,13 @@ static int debug_skip_draw(uint32_t index, const Nv2aRawBatch *b)
             fprintf(stderr, "[skip]   stage %d format %08X address %08X control0 %08X filter %08X size %08X\n", t,
                     st[1], st[2], st[3], st[5], st[7]);
         }
-        fprintf(stderr, "[skip]   shader stages %08X\n", b->regs[0x1E70 / 4]);
+        fprintf(stderr, "[skip]   shader stages %08X specular-enable %08X final %08X %08X fog-enable %08X "
+                "combiners %08X\n", b->regs[0x1E70 / 4], b->regs[0x3B8 / 4], b->regs[0x288 / 4], b->regs[0x28C / 4],
+                b->regs[0x29C / 4], b->regs[0x1E60 / 4]);
+        for (int c = 0; c < 8 && c < (int)(b->regs[0x1E60 / 4] & 0xF); c++)
+            fprintf(stderr, "[skip]   comb %d rgb in %08X out %08X alpha in %08X out %08X\n", c,
+                    b->regs[(0xAC0u + 4u * c) / 4], b->regs[(0x1E40u + 4u * c) / 4], b->regs[(0x260u + 4u * c) / 4],
+                    b->regs[(0xAA0u + 4u * c) / 4]);
     }
     return 1;
 }
