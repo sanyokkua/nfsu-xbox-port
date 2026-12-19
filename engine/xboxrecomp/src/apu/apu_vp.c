@@ -19,6 +19,7 @@
  * License along with this library; if not, see <http://www.gnu.org/licenses/>.
  */
 
+#include "apu_mixmath.h"
 #include "apu_state.h"
 #include "fpconv.h"
 
@@ -66,16 +67,24 @@ static void set_notify_status(MCPXAPUState *d, uint32_t v, int notifier,
  * Filter helpers
  * ============================================================ */
 
-/* Linear resampler state per voice (see voice_resample). */
+/* Resampler state per voice (see voice_resample): the last four source samples h[0..3], the output position
+ * between h[1] and h[2], and the block fetched but not yet consumed. */
 static struct {
-    float pos; float a[2], b[2]; int primed;
-    float buf[32][2]; int head, count;     /* fetched, not yet consumed */
+    float pos; float h[4][2]; int primed;
+    float buf[32][2]; int head, count;
 } s_rs[MCPX_HW_MAX_VOICES];
+
+/* The gain last applied to each of a voice's eight routes (bin, gain before the envelope), so a new target volume
+ * is reached over one 32-sample frame instead of in one step (see "Mix into bins"). */
+static struct {
+    float g[8]; int bin[8]; int valid;
+} s_gain[MCPX_HW_MAX_VOICES];
 
 static void voice_reset_filters(MCPXAPUState *d, uint16_t v)
 {
     assert(v < MCPX_HW_MAX_VOICES);
     memset(&s_rs[v], 0, sizeof s_rs[v]);
+    memset(&s_gain[v], 0, sizeof s_gain[v]);
     memset(&d->vp.filters[v].svf, 0, sizeof(d->vp.filters[v].svf));
     hrtf_filter_clear_history(&d->vp.filters[v].hrtf);
     if (d->vp.filters[v].resampler) {
@@ -446,6 +455,9 @@ static void fe_method(MCPXAPUState *d, uint32_t method, uint32_t argument)
         voice_set_mask(d, (uint16_t)d->regs[NV_PAPU_FECV],
                        NV_PAVS_VOICE_PAR_OFFSET,
                        NV_PAVS_VOICE_PAR_OFFSET_CBO, argument);
+        /* A seek: samples fetched from the old position must not play. */
+        if (d->regs[NV_PAPU_FECV] < MCPX_HW_MAX_VOICES)
+            s_rs[d->regs[NV_PAPU_FECV]].count = 0;
         break;
     case NV1BA0_PIO_SET_VOICE_CFG_BUF_EBO:
         voice_set_mask(d, (uint16_t)d->regs[NV_PAPU_FECV],
@@ -1060,17 +1072,19 @@ static int voice_resample(MCPXAPUState *d, uint16_t v, float samples[][2],
      * straight out, which played every 22-24 kHz voice at twice its speed
      * and an octave up -- the chipmunk voices.
      *
-     * Linear interpolation between the last two fetched samples, one source
-     * sample fetched at a time. ponytail: linear only; a windowed-sinc
-     * resampler is the upgrade if the high end sounds dull. */
+     * 4-point Hermite (apu_mixmath.h) between h[1] and h[2], one source sample
+     * fetched at a time. Linear interpolation left strong mirror images of a
+     * 22 kHz sample's top octave at 48 kHz, a rasp that moved with an engine's
+     * revs (tests/test_apu_mixmath.c). The first sample is primed as its own
+     * left neighbours and played at phase 0, once (it used to play twice). */
     float step = rate > 0.0f ? 1.0f / rate : 1.0f;
     int n = 0;
 
     if (step > 64.0f) step = 64.0f;
     while (n < requested_num) {
-        /* Advance until the output position lies between a and b. */
+        /* Advance until the output position lies between h[1] and h[2]. */
         while (!s_rs[v].primed || s_rs[v].pos >= 1.0f) {
-            float next[1][2];
+            float next[2];
             if (!s_rs[v].count) {       /* refill: a block at a time, not a sample */
                 int got;
                 if (!voice_get_mask(d, v, NV_PAVS_VOICE_PAR_STATE,
@@ -1083,24 +1097,27 @@ static int voice_resample(MCPXAPUState *d, uint16_t v, float samples[][2],
                 s_rs[v].head = 0;
                 s_rs[v].count = got;
             }
-            next[0][0] = s_rs[v].buf[s_rs[v].head][0];
-            next[0][1] = s_rs[v].buf[s_rs[v].head][1];
+            next[0] = s_rs[v].buf[s_rs[v].head][0];
+            next[1] = s_rs[v].buf[s_rs[v].head][1];
             s_rs[v].head++;
             s_rs[v].count--;
-            if (!s_rs[v].primed) {
-                s_rs[v].b[0] = next[0][0];
-                s_rs[v].b[1] = next[0][1];
+            if (!s_rs[v].primed) {      /* h = s0 s0 s0 s0, then two more fetches put s0 at h[1] */
+                for (int k = 0; k < 4; k++) {
+                    s_rs[v].h[k][0] = next[0];
+                    s_rs[v].h[k][1] = next[1];
+                }
                 s_rs[v].primed = 1;
-                s_rs[v].pos = 1.0f;          /* need one more for a..b */
+                s_rs[v].pos = 2.0f;
+                continue;
             }
-            s_rs[v].a[0] = s_rs[v].b[0];
-            s_rs[v].a[1] = s_rs[v].b[1];
-            s_rs[v].b[0] = next[0][0];
-            s_rs[v].b[1] = next[0][1];
+            memmove(s_rs[v].h[0], s_rs[v].h[1], 3 * sizeof s_rs[v].h[0]);
+            s_rs[v].h[3][0] = next[0];
+            s_rs[v].h[3][1] = next[1];
             s_rs[v].pos -= 1.0f;
         }
-        samples[n][0] = s_rs[v].a[0] + (s_rs[v].b[0] - s_rs[v].a[0]) * s_rs[v].pos;
-        samples[n][1] = s_rs[v].a[1] + (s_rs[v].b[1] - s_rs[v].a[1]) * s_rs[v].pos;
+        for (int ch = 0; ch < 2; ch++)
+            samples[n][ch] = apu_hermite4(s_rs[v].h[0][ch], s_rs[v].h[1][ch], s_rs[v].h[2][ch], s_rs[v].h[3][ch],
+                                          s_rs[v].pos);
         s_rs[v].pos += step;
         n++;
     }
@@ -1250,10 +1267,11 @@ static void voice_process(MCPXAPUState *d,
             memset(&mixbins[mp_bin][0], 0, sizeof(mixbins[0]));
         }
     } else {
-        for (int sample_count = 0; sample_count < NUM_SAMPLES_PER_FRAME;) {
+        int sample_count = 0;
+        while (sample_count < NUM_SAMPLES_PER_FRAME) {
             int active = voice_get_mask(d, v, NV_PAVS_VOICE_PAR_STATE,
                                         NV_PAVS_VOICE_PAR_STATE_ACTIVE_VOICE);
-            if (!active) return;
+            if (!active) break;
             int count = voice_resample(d, v, &samples[sample_count],
                                        NUM_SAMPLES_PER_FRAME - sample_count, rate);
             /* 0 as well as -1: voice_resample returns 0 when the voice had
@@ -1263,11 +1281,13 @@ static void voice_process(MCPXAPUState *d,
             if (count <= 0) break;
             sample_count += count;
         }
+        /* A one-shot that reached its end this frame still plays what it
+         * rendered (the rest is silence); dropping the whole frame cut the
+         * sound's last samples off, a click at its end. */
+        if (!sample_count) return;
+        for (int i = sample_count; i < NUM_SAMPLES_PER_FRAME; i++)
+            samples[i][0] = samples[i][1] = 0.0f;
     }
-
-    int active = voice_get_mask(d, v, NV_PAVS_VOICE_PAR_STATE,
-                                NV_PAVS_VOICE_PAR_STATE_ACTIVE_VOICE);
-    if (!active) return;
 
     {   /* RECOMP_APU_BIN_STATS: a voice whose samples go past full scale (a decoder or format fault) */
         static int on = -1; static unsigned shown;
@@ -1396,20 +1416,29 @@ static void voice_process(MCPXAPUState *d,
         }
     }
 
-    /* Mix into bins */
+    /* Mix into bins. The volume of each route moves from the gain it had last
+     * frame to its new target over the frame's 32 samples (0.67 ms), as the
+     * MCPX's volume tracking does in kind; a game that sets an engine's volume
+     * every frame otherwise steps it every 32 samples, a click or buzz on a
+     * loud sound. A new voice, or a route moved to another bin, starts at its
+     * target. The envelope (ea_value) is applied after the ramp. */
     for (int b = 0; b < 8; b++) {
-        float g = ea_value;
         float hr;
         if ((v < MCPX_HW_MAX_3D_VOICES) && (b < 4)) {
             hr = (float)(1 << d->vp.hrtf_headroom);
         } else {
             hr = (float)(1 << d->vp.submix_headroom[bin[b]]);
         }
-        g *= attenuate(vol[b]) / hr;
+        float g1 = attenuate(vol[b]) / hr;
+        float g0 = (s_gain[v].valid && s_gain[v].bin[b] == bin[b]) ? s_gain[v].g[b] : g1;
+        s_gain[v].g[b] = g1;
+        s_gain[v].bin[b] = bin[b];
         for (int i = 0; i < NUM_SAMPLES_PER_FRAME; i++) {
-            mixbins[bin[b]][i] += g * samples[i][b % channels];
+            float g = g0 + (g1 - g0) * (float)(i + 1) / NUM_SAMPLES_PER_FRAME;
+            mixbins[bin[b]][i] += ea_value * g * samples[i][b % channels];
         }
     }
+    s_gain[v].valid = 1;
 
     /* VP monitor mix */
     if (d->monitor.point == MCPX_APU_DEBUG_MON_VP) {

@@ -22,13 +22,11 @@ enum { RAM = 0x40000, VOICES = 0x10000, SGE = 0x20000, DATA = 0x30000 };
 
 static void put32(uint8_t *ram, uint32_t a, uint32_t v) { memcpy(ram + a, &v, 4); }
 
-/* Plays `laps` laps of a mono 16-bit loop of `len` samples (LBO 0, EBO len-1) and checks every value in order. */
-static void play_loop(MCPXAPUState *d, uint8_t *ram, int len, int laps)
+/* Sets up voice 1 as a mono 16-bit loop of `len` samples (LBO 0, EBO len-1) whose sample i holds i * 256. */
+static void setup_loop(MCPXAPUState *d, uint8_t *ram, int len)
 {
     const uint16_t v = 1;
     const uint32_t voice = VOICES + v * NV_PAVS_SIZE;
-    float buf[32][2];
-    int expect = 0, got_total = 0, calls = 0;
 
     memset(ram, 0, RAM);
     for (int i = 0; i < len; i++) {
@@ -47,7 +45,17 @@ static void play_loop(MCPXAPUState *d, uint8_t *ram, int len, int laps)
     put32(ram, voice + NV_PAVS_VOICE_PAR_OFFSET, 0);                     /* CBO */
     put32(ram, voice + NV_PAVS_VOICE_CUR_PSH_SAMPLE, 0);                 /* LBO */
     put32(ram, voice + NV_PAVS_VOICE_CUR_PSL_START, 0);                  /* BA */
+    voice_reset_filters(d, v);
+}
 
+/* Plays `laps` laps of the loop through the fetcher and checks every value in order. */
+static void play_loop(MCPXAPUState *d, uint8_t *ram, int len, int laps)
+{
+    const uint16_t v = 1;
+    float buf[32][2];
+    int expect = 0, got_total = 0, calls = 0;
+
+    setup_loop(d, ram, len);
     while (got_total < len * laps && calls++ < len * laps) {
         int n = voice_get_samples(d, v, buf, 32);
         CHECK(n > 0);
@@ -66,6 +74,29 @@ static void play_loop(MCPXAPUState *d, uint8_t *ram, int len, int laps)
     }
 }
 
+/* At unity pitch the resampler must hand out every source sample once, in order, from the first: it used to play
+ * the first sample twice (its priming fell through and copied it into both neighbours). */
+static void resample_unity(MCPXAPUState *d, uint8_t *ram, int len)
+{
+    float buf[32][2];
+    int expect = 0;
+    setup_loop(d, ram, len);
+    for (int call = 0; call < 8; call++) {
+        int n = voice_resample(d, 1, buf, 32, 1.0f);
+        CHECK(n == 32);
+        for (int i = 0; i < n; i++) {
+            int value = (int)lrintf(buf[i][0] * 32768.0f / 256.0f);
+            if (value != expect) {
+                fprintf(stderr, "resample of a %d loop: output %d is %d, expected %d\n", len, call * 32 + i, value,
+                        expect);
+                fails++;
+                return;
+            }
+            expect = (expect + 1) % len;
+        }
+    }
+}
+
 int main(void)
 {
     static MCPXAPUState d;
@@ -78,6 +109,8 @@ int main(void)
     play_loop(&d, ram, 64, 4);   /* the usual whole-block lengths stay as they were */
     play_loop(&d, ram, 40, 4);
     play_loop(&d, ram, 1, 8);    /* a one-sample loop */
+    resample_unity(&d, ram, 64);
+    resample_unity(&d, ram, 40);
 
     free(ram);
     if (fails) { fprintf(stderr, "%d failure(s)\n", fails); return 1; }
