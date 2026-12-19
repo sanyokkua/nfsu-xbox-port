@@ -14,10 +14,11 @@ and choose **Rebuild**: it does not ask for the disc again, and your saves and s
   is now straight up to 80 % of full scale and compresses only above it): race peaks are 3 to 6 dB higher and the race
   about 1 dB louder on average, quiet parts the same.
   Volume changes and pitch are smoother (volume ramps over each 32-sample frame, a Hermite resampler), looping sounds play
-  their last sample on every lap. Not yet listened to by a person.
+  their last sample on every lap. Heard in the owner's play test (2026-12-19): no fault.
 - Races and pictures are unchanged: the seeded race is identical to 0.2.1 step by step at 30 fps and with the 60 fps
   tweak, and the race pictures are byte-identical.
 - **Installer**: the footer says how to get the Command Line Tools.
+- **Play-tested** with a pad on 2026-12-19 (the new settings menu, races, sound): no glitches.
 
 ### Technical
 
