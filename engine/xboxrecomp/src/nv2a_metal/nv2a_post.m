@@ -29,6 +29,7 @@
 #include <string.h>
 #include <time.h>
 #include "nv2a_post.h"
+#include "../kernel/video_gamma.h"
 
 /* Renderer and game owned values (weak definitions live in mtl_render.m). */
 extern volatile int nv2a_vk_scale_pct, nv2a_vk_fxaa, nv2a_vk_aniso, nv2a_vk_square;
@@ -79,16 +80,26 @@ static float3 fx_curve(float3 c, float4 G) {
     return identity ? c : pow(max(c, 0.0), float3(G.x)) * G.yzw;
 }
 
-/* ---- present: gamma alone ---- */
+/* The title's scan-out ramp (kernel/video_gamma.h), one entry per 8-bit level, read between entries; then the look. */
+static float3 fx_out(float3 c, float4 G, constant uchar4 *R) {
+    float3 x = clamp(c, 0.0, 1.0) * 255.0, lo = floor(x);
+    uint3 i = uint3(lo), j = min(i + 1u, uint3(255u));
+    float3 a = float3(R[i.r].r, R[i.g].g, R[i.b].b), b = float3(R[j.r].r, R[j.g].g, R[j.b].b);
+    return fx_curve(mix(a, b, x - lo) / 255.0, G);
+}
+
+/* ---- present: the title's ramp and the look ---- */
 fragment float4 fx_grade(FxV in [[stage_in]], texture2d<float> src [[texture(0)]],
-                         sampler filt [[sampler(0)]], constant float4& G [[buffer(0)]]) {
+                         sampler filt [[sampler(0)]], constant float4& G [[buffer(0)]],
+                         constant uchar4 *R [[buffer(1)]]) {
     float4 texel_rgba = src.sample(filt, in.uv);
-    return float4(fx_curve(texel_rgba.rgb, G), texel_rgba.a);
+    return float4(fx_out(texel_rgba.rgb, G, R), texel_rgba.a);
 }
 
 /* ---- present: FXAA 3.11 (quality path) in the source's texels, then gamma ---- */
 fragment float4 fx_smooth_edges(FxV in [[stage_in]], texture2d<float> src [[texture(0)]],
-                                sampler filt [[sampler(0)]], constant float4& G [[buffer(0)]]) {
+                                sampler filt [[sampler(0)]], constant float4& G [[buffer(0)]],
+                                constant uchar4 *R [[buffer(1)]]) {
     const float advance[7] = { 1.0, 1.0, 1.5, 2.0, 2.0, 4.0, 8.0 };
     float2 uv = in.uv;
     float2 texel = 1.0 / float2(src.get_width(), src.get_height());
@@ -103,7 +114,7 @@ fragment float4 fx_smooth_edges(FxV in [[stage_in]], texture2d<float> src [[text
     float lo = min(mid, min(min(side.x, side.y), min(side.z, side.w)));
     float contrast = hi - lo;
     if (contrast < max(0.0312, 0.125 * hi))
-        return float4(fx_curve(rgb, G), 1.0);          /* flat area: no edge to smooth */
+        return float4(fx_out(rgb, G, R), 1.0);          /* flat area: no edge to smooth */
 
     /* corner: x up-left, y up-right, z down-left, w down-right */
     float4 corner = float4(fx_luma(src.sample(filt, uv, int2(-1, -1)).rgb),
@@ -160,7 +171,7 @@ fragment float4 fx_smooth_edges(FxV in [[stage_in]], texture2d<float> src [[text
     float smooth_blend = (3.0 - 2.0 * blend) * blend * blend;
     float shift = max(span_shift, smooth_blend * smooth_blend * 0.75);
     float3 moved = src.sample(filt, uv + normal * (shift * step)).rgb;
-    return float4(fx_curve(moved, G), 1.0);
+    return float4(fx_out(moved, G, R), 1.0);
 }
 
 /* ---- bloom: bright parts at quarter size, four taps two full-size pixels away ---- */
@@ -461,19 +472,45 @@ int nv2a_post_fxaa_on(void)
     return allowed && nv2a_vk_fxaa && s_pipe.present_ok;
 }
 
+/* The title's ramp as the shader reads it (r, g, b, unused per level), taken again when the title sets a new one. */
+static uint8_t s_ramp[256][4];
+static int s_ramp_on = -1;
+static uint32_t s_ramp_gen;
+
+static void sync_ramp(void)
+{
+    uint8_t rgb[768];
+    uint32_t g = video_gamma_gen();
+    if (s_ramp_on >= 0 && g == s_ramp_gen)
+        return;
+    s_ramp_gen = video_gamma_get(rgb);
+    s_ramp_on = !video_gamma_is_identity(rgb);
+    for (int i = 0; i < 256; i++) {
+        s_ramp[i][0] = rgb[i];
+        s_ramp[i][1] = rgb[256 + i];
+        s_ramp[i][2] = rgb[512 + i];
+        s_ramp[i][3] = 255;
+    }
+    if (s_ramp_on)
+        fprintf(stderr, "[post] the title's gamma ramp applied at present (r/g/b at 128: %u/%u/%u)\n", rgb[128],
+                rgb[384], rgb[640]);
+}
+
 void nv2a_post_bind_copy(id<MTLRenderCommandEncoder> e, int force_fxaa)
 {
     id<MTLRenderPipelineState> p = nil;
     if (!s_pipe.present_ok)
         return;
+    sync_ramp();
     if (force_fxaa || nv2a_post_fxaa_on())
         p = s_pipe.edges;
-    else if (!curve_is_identity())
+    else if (!curve_is_identity() || s_ramp_on)
         p = s_pipe.grade;
     if (!p)
         return;                         /* the plain copy already set stays */
     [e setRenderPipelineState:p];
     [e setFragmentBytes:s_cfg.curve length:sizeof s_cfg.curve atIndex:0];
+    [e setFragmentBytes:s_ramp length:sizeof s_ramp atIndex:1];
 }
 
 /* One log line per new drawable size, for the first eight sizes. */

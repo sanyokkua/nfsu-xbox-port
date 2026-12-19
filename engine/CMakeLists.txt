@@ -225,7 +225,8 @@ if(APPLE)
     target_link_libraries(test_guest_sched PRIVATE platform)
     add_test(NAME guest_sched COMMAND test_guest_sched)
     add_executable(test_kernel_parts tests/test_kernel_parts.c ${XBOXRECOMP_DIR}/src/kernel/contig_arena.c
-        ${XBOXRECOMP_DIR}/src/kernel/xbox_devbus.c ${XBOXRECOMP_DIR}/src/kernel/guest_vmem.c)
+        ${XBOXRECOMP_DIR}/src/kernel/xbox_devbus.c ${XBOXRECOMP_DIR}/src/kernel/guest_vmem.c
+        ${XBOXRECOMP_DIR}/src/kernel/video_gamma.c)
     target_include_directories(test_kernel_parts PRIVATE ${XBOXRECOMP_DIR}/src/kernel ${XBOXRECOMP_DIR}/src)
     target_link_libraries(test_kernel_parts PRIVATE platform)
     add_test(NAME kernel_parts COMMAND test_kernel_parts)

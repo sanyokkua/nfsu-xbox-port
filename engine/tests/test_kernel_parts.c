@@ -13,6 +13,7 @@
 #include "contig_arena.h"
 #include "guest_vmem.h"
 #include "launch_policy.h"
+#include "video_gamma.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -342,6 +343,28 @@ static void test_launch_policy(void)
     CHECK(launch_policy(2, 1, 1, 0x10000) == LAUNCH_REFUSE);   /* an Xbox Live reason above 0xFFFF */
 }
 
+/* ---- the title's scan-out gamma ramp ---- */
+static void test_video_gamma(void)
+{
+    uint8_t in[768], out[768];
+    uint32_t g0 = video_gamma_gen();
+    CHECK(video_gamma_get(out) == g0);
+    for (int i = 0; i < 256; i++)               /* not set yet: identity */
+        CHECK(out[i] == i && out[256 + i] == i && out[512 + i] == i);
+    CHECK(video_gamma_is_identity(out));
+    for (int i = 0; i < 256; i++) {
+        in[i] = (uint8_t)i;
+        in[256 + i] = (uint8_t)(i > 10 ? i - 10 : 0);
+        in[512 + i] = (uint8_t)(i / 2);
+    }
+    CHECK(!video_gamma_is_identity(in));
+    video_gamma_set(in);
+    CHECK(video_gamma_gen() == g0 + 1);
+    CHECK(video_gamma_get(out) == g0 + 1 && memcmp(in, out, 768) == 0);
+    video_gamma_set(NULL);                      /* back to identity */
+    CHECK(video_gamma_get(out) == g0 + 2 && video_gamma_is_identity(out));
+}
+
 int main(void)
 {
     test_timer_table();
@@ -353,6 +376,7 @@ int main(void)
     test_lowram_tag();
     test_ext_vma_switch();
     test_launch_policy();
+    test_video_gamma();
     if (failures) {
         fprintf(stderr, "kernel_parts: %d failure(s)\n", failures);
         return 1;

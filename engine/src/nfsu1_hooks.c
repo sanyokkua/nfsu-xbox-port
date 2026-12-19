@@ -28,12 +28,14 @@
 #include "nfsu1_game.h"
 #include "kernel/nv2a_backend.h"
 #include "kernel/xbox_memory_layout.h"
+#include "kernel/video_gamma.h"
 
 /* ---- the lifted functions this file replaces or wraps --------------------------------------------------------- */
 
 extern void sub_001D0340_gen(void);   /* D3D wait for a fence */
 extern void sub_001D9BB0_gen(void);   /* D3D vblank handler */
 extern void sub_001DA120_gen(void);   /* D3D PGRAPH software-method handler */
+extern void sub_001D950E_gen(void);   /* D3D: load the video DAC's palette (the scan-out gamma ramp) */
 extern void sub_001E4CA1_gen(void);   /* DirectSound: post a command to the DSP */
 extern void sub_00018E60_gen(void);   /* projection builder */
 extern void sub_00018E40_gen(void);   /* view x projection */
@@ -228,6 +230,25 @@ static void irql_leave(IrqlRaise r)
 {
     if (r.raised)
         xbox_KfLowerIrql(r.old);
+}
+
+/* D3D's DAC palette load (thiscall; stdcall argument: the ramp, red[256], green[256], blue[256]), called by
+ * SetGammaRamp at once or from the vblank handler. It writes the video DAC's palette (PRMDIO 0x6813C8/C9), which the Xbox
+ * applies to every pixel at scan-out; the renderer applies it at present (kernel/video_gamma.h). */
+void sub_001D950E(void)
+{
+    uint32_t p = MEM32(esp + 4);
+    if (p) {
+        uint8_t rgb[768];
+        for (int i = 0; i < 768; i++)
+            rgb[i] = MEM8(p + (uint32_t)i);
+        video_gamma_set(video_gamma_is_identity(rgb) ? NULL : rgb);
+        static int logged;
+        if (logged++ < 8)
+            fprintf(stderr, "[nfsu1] DAC palette: r %u/%u/%u g %u/%u/%u b %u/%u/%u (in 0/128/255)\n", rgb[0], rgb[128],
+                    rgb[255], rgb[256], rgb[384], rgb[511], rgb[512], rgb[640], rgb[767]);
+    }
+    sub_001D950E_gen();
 }
 
 void sub_001D9BB0(void)
