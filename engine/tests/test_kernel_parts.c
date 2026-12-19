@@ -5,6 +5,7 @@
  * Plain C; exit code 0 = pass. */
 #include "kernel.h"
 #include "xbox_memory_layout.h"
+#include "xbox_phys_tag.h"
 #include "ktimer_table.h"
 #include "vblank_hold.h"
 #include "jmp_slots.h"
@@ -236,6 +237,27 @@ static void test_devbus(void)
     CHECK(xbox_ContiguousIsPhysical(0x005FFFFF));
 }
 
+/* ---- physical addresses of ordinary RAM ----
+ * FlatOut's FMOD streams music from a heap buffer at VA 0x01497B50; its
+ * physical address used to be the VA itself, which the APU read from the
+ * contiguous window once the arena had grown past it: noise. */
+static void test_lowram_tag(void)
+{
+    uint32_t p = xbox_phys_tag_lowram(0x01497B50u);
+    CHECK(p != 0x01497B50u);
+    CHECK(xbox_phys_is_lowram(p));
+    CHECK(xbox_phys_lowram_va(p) == 0x01497B50u);
+    CHECK(xbox_phys_tag_lowram(0x0000F000u) == 0x0000F000u);   /* page zero, fake TIB */
+    CHECK(xbox_phys_tag_lowram(0x04000000u) == 0x04000000u);   /* above the console's RAM */
+    CHECK(!xbox_phys_is_lowram(0x01497B50u));                  /* arena offsets stay plain */
+    CHECK(!xbox_phys_is_lowram(0x03FFF000u));
+    /* the device rule: tagged -> the heap VA, arena -> the window, else as is */
+    xbox_contig_publish_range(0x00400000, 0x02000000);
+    CHECK(xbox_phys_to_guest(p) == 0x01497B50u);
+    CHECK(xbox_phys_to_guest(0x01497B50u) == 0x81497B50u);
+    CHECK(xbox_phys_to_guest(0x02100000u) == 0x02100000u);
+}
+
 /* ---- extended VMA switch ---- */
 
 static void test_ext_vma_switch(void)
@@ -307,6 +329,7 @@ int main(void)
     test_jmp_prune();
     test_arena();
     test_devbus();
+    test_lowram_tag();
     test_ext_vma_switch();
     if (failures) {
         fprintf(stderr, "kernel_parts: %d failure(s)\n", failures);

@@ -10,6 +10,7 @@
 
 #include "kernel.h"
 #include "xbox_memory_layout.h"
+#include "xbox_phys_tag.h"
 
 /* ---- Interrupt lines --------------------------------------------------------
  *
@@ -76,4 +77,15 @@ int xbox_ContiguousIsPhysical(uint32_t phys)
     uint32_t lo = (uint32_t)InterlockedCompareExchange(&s_phys_lo, 0, 0);
     uint32_t hi = (uint32_t)InterlockedCompareExchange(&s_phys_hi, 0, 0);
     return hi > lo && phys >= lo && phys < hi;
+}
+
+/* Where a device finds physical address P: ordinary RAM when tagged
+ * (xbox_phys_tag.h), the arena window when the arena handed P out, else P. */
+uint32_t xbox_phys_to_guest(uint32_t phys)
+{
+    if (xbox_phys_is_lowram(phys))
+        return xbox_phys_lowram_va(phys);
+    if (xbox_ContiguousIsPhysical(phys))
+        return XBOX_CONTIG_BASE + phys;
+    return phys;
 }

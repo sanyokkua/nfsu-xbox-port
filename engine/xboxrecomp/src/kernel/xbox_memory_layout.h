@@ -202,6 +202,7 @@ HANDLE   xbox_irq_wake_event(void);
 uint32_t xbox_irq_pending_mask(void);
 void     xbox_contig_publish_range(uint32_t lo, uint32_t hi);
 int      xbox_ContiguousIsPhysical(uint32_t phys);
+uint32_t xbox_phys_to_guest(uint32_t phys);
 
 int xbox_Nv2aMirrorFence(uint32_t device_ptr_va,
                          uint32_t put_off, uint32_t get_ptr_off);

@@ -16,8 +16,9 @@
  * buffers) is a bus address from MmGetPhysicalAddress. For memory from the
  * contiguous arena that is its physical offset, reached in the guest at
  * 0x80000000 + bus; so is anything below 0x10000 (contiguous memory handed
- * out before the arena moved above the image). Anything else is already a
- * guest address. 0 stays 0 (no descriptor). */
+ * out before the arena moved above the image). A tagged address is ordinary
+ * RAM (kernel/xbox_phys_tag.h). Anything else is already a guest address.
+ * 0 stays 0 (no descriptor). */
 uint32_t ohci_bus_to_guest(uint32_t bus, int (*is_physical)(uint32_t bus));
 
 /* Guest word access by bus address, as the done queue needs it. */

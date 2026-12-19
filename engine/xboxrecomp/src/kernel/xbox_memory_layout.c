@@ -3321,10 +3321,10 @@ void xbox_FreeThreadStack(uint32_t stack_top)
  * textures and frame buffers as it loads areas, and a window that only grows
  * fills up within a long session.
  *
- * The arena starts above the loaded image, so the physical addresses it hands
- * out (VA - XBOX_CONTIG_BASE) never equal a low-RAM VA, which
- * MmGetPhysicalAddress passes through unchanged: a device can tell the two
- * apart (xbox_ContiguousIsPhysical). */
+ * The arena starts above the loaded image, but its physical addresses
+ * (VA - XBOX_CONTIG_BASE) do meet the VAs of the title's heap once it has
+ * grown: MmGetPhysicalAddress tags ordinary RAM (xbox_phys_tag.h), and a
+ * device tells the two apart with xbox_phys_to_guest. */
 #define CONTIG_MAX_BLOCKS 16384
 static ContigBlock s_contig_store[CONTIG_MAX_BLOCKS];
 static ContigArena s_contig;            /* floor 0 until the first allocation */
