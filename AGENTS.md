@@ -8,7 +8,7 @@ evidence, the licence blockers) and [docs/settings-audit.md](docs/settings-audit
 the porting kit (https://github.com/sanyokkua/porting-kit): `docs/games/nfs-underground-xbox.md`,
 `docs/platforms/xbox.md`, `docs/engines/nfs-blackbox.md`, `docs/migration.md`.
 
-## Status (0.2.1, 2026-12-17)
+## Status (0.2.2, 2026-12-19)
 
 | Area | Status |
 |---|---|
@@ -17,6 +17,7 @@ the porting kit (https://github.com/sanyokkua/porting-kit): `docs/games/nfs-unde
 | 60 fps tweak | experimental, off by default, physics differ about 1-3 % |
 | Settings menu (kit overlay) | all 16 rows proven or marked in `docs/settings-audit.md`; every row live (no restart) |
 | Pause from the menu | in a driven race only; not before the green light (the title takes Start there, but no pause signal is known yet), not in a drag race's last seconds |
+| Shared engine | 0.2.2 took the FlatOut port's lifter, kernel, renderer, APU, menu and tool fixes; the seeded race is identical to 0.2.1 (30 and 60 fps); NFSU keeps its LFE (`docs/PORTING.md` "Backport from FlatOut"); the new sound is not yet heard by a person |
 | Installer (kit) | built in this repo; Swift tests 113/113; a clean install from the 0.2.0 DMG checked (headless and in the window) |
 | Own code | renderer, effects, Mac host, kernel, executor, USB written again (clean room); hooks written from facts |
 | Not done | Career played but not to the end; only a PS4 pad tested; performance measured on one M1 Pro only (`docs/PORTING.md` "Performance"); remaining unlicensed upstream (below) |

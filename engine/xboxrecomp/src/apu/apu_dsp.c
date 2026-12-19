@@ -109,7 +109,7 @@ static int mcpx_apu_mixdown_all(void)
  * above what an Xbox plays, into the limiter: loud and harsh at high revs.
  * A game whose mixer sends some sounds to the LFE alone keeps it with
  * mcpx_apu_set_lfe_gain (NFS Underground: mono voices routed only to bin 3
- * while its intro movies play). */
+ * in its intro and attract movies). */
 #define DM_M3DB 0.70710678f
 static float s_downmix[NUM_MIXBINS][2];
 static float s_lfe_gain = 0.0f;

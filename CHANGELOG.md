@@ -1,5 +1,44 @@
 # Changelog
 
+## 0.2.2 (2026-12-19)
+
+Fixes from the FlatOut port, which took this port's engine and fixed shared code. Installed 0.2.x? Open the new installer
+and choose **Rebuild**: it does not ask for the disc again, and your saves and settings stay.
+
+### For players
+
+- **Settings menu**: three parts with a frame on the active one: the sections, a section's settings and the Exit Game /
+  Close Menu buttons. **LB** (Q) jumps to the sections, **RB** (E) to Close Menu, **B** (Esc) goes back one level and
+  closes the menu from the sections. The mouse pointer shows only while the menu is open.
+- **Sound**: the loudest race moments are no longer squashed (the output limiter was a -6 dBFS curve over everything; it
+  is now straight up to 80 % of full scale): peaks are higher and the race is about 1 dB louder, quiet parts the same.
+  Volume changes and pitch are smoother (volume ramps over each 32-sample frame, a Hermite resampler), looping sounds play
+  their last sample on every lap. Not yet listened to by a person.
+- Races and pictures are unchanged: the seeded race is identical to 0.2.1 step by step at 30 fps and with the 60 fps
+  tweak, and the race pictures are byte-identical.
+- **Installer**: the footer says how to get the Command Line Tools.
+
+### Technical
+
+- **Lifter**: cpuid, fcmovcc (11 float min/max helpers were cut short), x87 unordered compares and NaN, lahf after
+  fcomi, comiss NaN, lock xadd flags, jump tables with a null slot 0, ZF joins read the saved result (14 functions),
+  fprem/fprem1/fxtract/fscale, two never-taken join shapes, per-thread KPCR Irql/DpcRoutineActive (the 20 `[IRQLBUG]`
+  warnings of every run are gone), function starts after `push ecx`, lone int3 padding and `mov edi,edi` before switch
+  tables. Function count 13,016 -> 12,948 (72 false starts gone, 3 seeded); 17 stubs, none real code.
+- **Seeds**: three EAGL resource handlers registered by name (0x1717D0, 0x1735C0, 0x1765E0), found by `immscan`'s new
+  `push func; push "name"` scan.
+- **Kernel**: thread objects for `GetExitCodeThread`, setjmp buffers of returned frames dropped, `MEM_COMMIT` on 16 KB
+  pages, `PhyGetLinkState` reports no link, file buffers in extended memory, heap physical-address tag for the APU, a
+  refused dashboard launch returns to the title.
+- **Renderer**: viewport constants 58/59, the colour clear in the surface's format, a render target the title overwrites
+  is dropped; the title's scan-out gamma ramp is applied (NFSU loads only identity ramps: no change); debug tools.
+- **APU**: the stereo downmix of the Xbox (no dry reverb bin, 3D bins at the canceller's level) with **LFE kept**: NFSU
+  sends three movie sounds to LFE alone. `RECOMP_APU_BIN_STATS=1` logs mix bins and voice routes. The guest-visible voice
+  position is unchanged.
+- **Tools**: `stubcheck` alias/table/data classes; `publish_check` NUL-separated, case-blind, fails when git fails; a
+  lifter fix for `_cf` after fcmovcc found in review.
+- Details and evidence: `docs/PORTING.md`, "Backport from FlatOut".
+
 ## 0.2.1 (2026-12-17)
 
 Fixes and tools from NFS Underground 2 0.2.0, which shares this port's engine, lifter, renderer, settings menu and

@@ -137,8 +137,8 @@ static void start_apu(void)
     plain = !strcmp(ac97, "plain");
     if (plain && apu && !strcmp(apu, "0"))
         return;
-    /* The title routes some sounds to the LFE bin alone (mono voices v0E6, v0EC, v0F2, 5-20 s after boot, during the
-     * intro movies [inferred]); the Xbox's stereo output would drop them. Kept at -3 dB to both sides, as before
+    /* The title routes some sounds to the LFE bin alone (mono voices v0E6, v0EC, v0F2 in the intro and attract
+     * movies; never in menus or a race); the Xbox's stereo output would drop them. Kept at -3 dB to both sides, as before
      * (docs/PORTING.md, "Backport from FlatOut"). */
     mcpx_apu_set_lfe_gain(0.70710678f);
     g_apu_state = mcpx_apu_init_standalone((uint8_t *)xbox_GetMemoryBase());

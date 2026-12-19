@@ -155,3 +155,15 @@ option and input tests.
 | Graphics, Car Reflections and below | not reproduced in 0.2.0 code at 2560x1440 or 3456x2234 (the old shot is in the evidence folder); the rows area already ended above the panel there. The same fix covers the resize and footer cases above | same | shots of the last Graphics row |
 | Test controller: no way out with the pad | only Esc, a click or Back + Start ended it | hold B for 1 s ends the test (menu stays); a short press only lights B; bar and hint in the test and in the row's help | `test_test_exit_hold`; shots with the bar; **real pad presses: not verified, only the owner can** |
 | Open folder rows: no feedback | the Finder window opens behind the full-screen game | footer notice "Opened in Finder. It is behind the game window." for 4 s; help says Cmd+Tab shows it | `test_folder_notice`; shot |
+
+## 8. Rows the FlatOut backport touches (0.2.2, 2026-12-19)
+
+| Row | What changed underneath | Check | Status |
+|---|---|---|---|
+| Master Volume | the output limiter after the volume is linear to 80 % of full scale (was a -6 dBFS tanh); the volume itself is unchanged | same seeded route as 0.2.1 with `RECOMP_AUDIO_DUMP`, 100 %: quiet parts the same RMS, race 0.7-0.9 dB louder, peaks up to 28898 (were held under 16384), nothing at full scale. 0 % is still silence (the gain is applied before the limiter) | proven by measurement; not heard by a person |
+| Gamma | the title's own scan-out ramp is applied before the row's curve | NFSU loads only identity ramps (6 loads, boot to race), so every choice looks as in 0.2.1; race shots byte-identical at Original | proven |
+| 60 fps | lifter fixes | seeded race with the tweak identical to 0.2.1 with the tweak for 9,290 steps | proven (unchanged) |
+| Every row: navigation | three zones (sections, rows, Exit/Close bar), LB/RB jumps, B up one level; the pointer only while the menu is open | `nfsu1_table_test` (rows zone), `overlay_core_test`; in the game: open, accept, down, RB, LB, B with a shot after each | proven with injected input; not by a person with a pad |
+
+Other rows (picture, filtering, scale, reflections, detail, effects) draw through code the backport did not change in a
+way that shows: the five race shots are byte-identical to 0.2.1's.

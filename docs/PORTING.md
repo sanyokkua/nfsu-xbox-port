@@ -6,8 +6,9 @@ engine; this file says where NFSU1 differs.
 
 **How to read it.** Sections 1 to 5 and "Verification" are the 0.1.x record (2026-11-19 to 2026-11-28): the host, the renderer,
 the old bash installer and the old overlay they describe have since been replaced (see the next section). Sections from
-"Settings overlay of the porting kit" on are the 0.2.0 work, newest last. Function count: 13,009 (12,899 at the first lift, 13,009
-since the 79 seeds of 0.1.2/0.1.3).
+"Settings overlay of the porting kit" on are the 0.2.0 work, newest last. Function count: 12,948 since 0.2.2 (12,899 at the first lift,
+13,009 after the 79 seeds of 0.1.2/0.1.3, 13,016 in 0.2.1; 0.2.2 dropped 72 false starts and seeded 3, "Backport from
+FlatOut").
 
 ## Migration to kit principles (0.2.0)
 
@@ -1320,3 +1321,123 @@ the time; 4x held 60 but dipped to about 50 fps with many lights or particles on
 with it (expected under the step lock). At 30 fps the bench already showed 6x holding (20 ms GPU) and 8x at 28 fps; the
 owner expects 8x to feel fine at 30 fps (not measured again). Advice in the README and the Resolution Scale help: with
 60 fps choose 3x, or 4x if short dips are fine; at 30 fps up to 6x. No game runs were made for this section.
+
+## Backport from FlatOut (2026-12-19, 0.2.2)
+
+The FlatOut / FlatOut 2 port (flatout-xbox-port, branch `stage1/engine`) took this repo's 0.2.0 engine and fixed shared
+code while bringing up two other titles. Each fix below was brought over as its own commit (the message names the FlatOut
+commit), with its tests. Kept as they were here: the `NFSU1_*`/`NFSU2_*` variable names (FlatOut renamed them to
+`RECOMP_*`), the any-width flag-join marker of the 0.2.1 backport (FlatOut has a narrower one), the single-game installer
+and tools. Not taken: FlatOut's game code (boot hooks, AC'97, its step lock, wide view, level of detail, race recorder),
+the PVIDEO overlay (NFSU never writes the overlay registers: its movies are EA `.mad` drawn as textures) and the multi-game
+installer layout.
+
+**Proof method.** The seeded race route of the 0.2.1 backport (`NFSU1_SEED=1234ABCD`, `NFSU1_PAD_STEPS` driving a Quick
+Race for 3,972 race steps, `NFSU1_STEP_LOG`) and `NFSU1_SHOTS` at race steps 300, 600, 1200, 2000 and 3000, every run in a
+throwaway HOME on an APFS clone of the disc. 0.2.1 against itself: identical (the route is deterministic).
+
+### Lifter and disassembler
+
+| Fix (FlatOut commit) | What was wrong | NFSU |
+|---|---|---|
+| cpuid (2e391a0, fd0268b) | lifted as a no-op; high leaves gave garbage | answers as the Xbox's Pentium III |
+| fcmovcc (807f09c, b2aa91e test) | dropped: st(0) kept its old value | 11 functions in the float min/max helpers (0x32070-0x32580, 0x183E30-0x184090) were cut at an fcmov and are whole now |
+| x87 unordered compares, NaN (fd0268b) | fcom/fucom on NaN left ZF/PF/CF as for "less" | 5 functions read the new compare state |
+| lahf after fcomi (e4c5114) | AH came from stale flags | 1 function (0x72200) |
+| jump table slot 0 null (f801b16) | a table with an unused slot 0 holding 0 was not seen as a table | no change in the lifted code |
+| comiss/ucomiss NaN (79c949e) | unordered did not set ZF, PF and CF | no NFSU function changed |
+| lock xadd flags (fbf52d5) | ZF/SF came from the old value | 1 function (0x1DC240) |
+| mov edi,edi before a switch table (378d402) | the padding was taken as a function start | part of the 72 false starts below |
+| push ecx prologue (d6d8288), lone int3 (46c9dfb) | a function's `push ecx` start, or the int3 before it, was missed or split | part of the function-list change below |
+| ZF join (4a4b84a) | a ZF test at a join re-read the register at the branch, not the result saved at the setter | 14 functions |
+| fprem/fprem1/fxtract/fscale (29a746b, b890930) | fprem left C0-C3 unset; fxtract unlifted; fscale wrong for large exponents | 4 functions |
+| two never-taken joins (1a68e60) | two join shapes compiled as never taken | no NFSU function had them |
+| KPCR Irql / DpcRoutineActive (ad9566d) | one global for all threads | 9 functions; the 20 `[IRQLBUG]` warnings of every 0.2.1 run are gone (0 in every run) |
+| fcmov carry (this repo, found in review) | a function whose fcmovb/nb/be/nbe read an `add`'s carry did not declare `_cf` and would not compile | none in NFSU; test added |
+
+Relift: 13,016 functions became 12,944 (72 false starts gone: strings pushed as arguments, data and padding taken as
+code), then 12,948 with the three seeds below; 36 stubs became 17 (9 mid-instruction, 8 padding), `stubcheck` 0 real
+code, no flag-join warnings. 154 lifted functions changed text, 104 of them only in blank lines. Lifter tests: 554 pass;
+the 11 failures of 0.2.1 are unchanged (they predate this work).
+
+**New functions (seeds).** The new `immscan` scan for `push func; push "name"` pairs (c50e550, f1dfb44) found three EAGL
+resource handlers the title registers by name and the disassembler never reached: 0x1717D0 (`EAGL::TAR`), 0x1735C0
+(`EAGL::GeoPrimState`), 0x1765E0 (`Model`). They are seeded; before, a call to them ran an empty stub. None was seen
+running in the checked route.
+
+**Race and picture.** The lifter build, the seeded build and the final build each drove the seeded route: **identical to
+0.2.1 for all 3,972 race steps** at 30 fps, and identical for 9,290 steps with the 60 fps tweak against 0.2.1 with the
+tweak. The five `NFSU1_SHOTS` pictures of the final build are byte-identical to 0.2.1's. So no lifter change altered
+the race; the changed functions (min/max helpers, x87 compares, KPCR) either did not run in it or gave the same results
+on its data.
+
+### Kernel and runtime
+
+Thread objects for `GetExitCodeThread` (98e0bde, 2572e2b), setjmp buffers of returned frames (58d5f22), `MEM_COMMIT`
+widened to the Mac's 16 KB pages (3d243a0), `PhyGetLinkState` reports no link so the title sees no network (0b19dc7),
+file buffers in extended memory (7ac0910), a physical-address tag on heap memory so the APU reads the title's buffers and
+not the arena (1c2025f), a refused dashboard launch returns to the title with `ERROR_GEN_FAILURE` (dbf9017, 663da0b), the
+IRQL holders named when a GPU trap stalls (e745c02). NFSU has no Xbox Live mode; the network and dashboard paths were
+not reached in the checked routes. Kernel tests pass (ctest 25/25).
+
+### Renderer
+
+Viewport scale/offset write transform constants 58/59 (aa610ad), the colour clear in the surface's own format (96a62fa),
+a render target the title overwrites with a texture upload is dropped as a target (f6e23ea), debug tools (draw probe,
+combiner dump, `RECOMP_SHOT_PRESENTED`, `RECOMP_APU_TRACE` count). Race pictures identical (above); menus and movies
+looked as before in the smoke and overlay runs.
+
+**Scan-out gamma ramp.** FlatOut applies the title's DAC palette at present. NFSU loads it through 0x1D950E (thiscall,
+one stack argument), now hooked; the hook logs the first 8 loads (`[nfsu1] DAC palette`). In boot, menus and the race
+NFSU loads only identity ramps (6 loads), so the picture does not change.
+
+### Sound (APU)
+
+| Fix (FlatOut commit) | NFSU |
+|---|---|
+| loop end off by one (fbb6078) | a looping voice played its last sample once per lap too few; test `apu_loop_end` |
+| clock gap (cab8905) | a short gap in the host's sample counter stops the APU clock instead of dropping frames |
+| limiter linear to 80 % (3bccfce) | was a -6 dBFS tanh over the whole mix |
+| volume ramp per 32-sample frame, Hermite resampler, review fixes (f110262, 4f9f42a) | smoother volume changes and pitch; the voice position (CBO) the title reads is the same as before at pitch 0.5, 1 and 1.7 (checked in `apu_loop_end`); output is 2 samples later |
+| stereo downmix (9b02b21) | no dry I3DL2 bin; 3D bins at the crosstalk canceller's level; LFE **kept** (below) |
+| `RECOMP_APU_BIN_STATS=1` (diagnostic) | per 5 s: each busy bin's level, the folded output, each voice's routes |
+
+**LFE.** FlatOut drops the LFE bin from the stereo fold (the Xbox's stereo output does). NFSU's mixer routes three mono
+voices (v0E6, v0EC, v0F2) to LFE **alone**, in the intro and attract movies: with the pad pressing START, LFE has sound
+only in the first 20 s (-44 to -37 dBFS); with no input it carries sound in 9 of 13 windows of 65 s of movies (-26 to
+-56 dBFS). Dropping it would lose those sounds, so NFSU keeps LFE at -3 dB to both sides
+(`mcpx_apu_set_lfe_gain(0.707)` in `nfsu1_main.c`). NFSU sets the HRTF submix bins but sends nothing to the 3D bins or
+bin 10, so those two changes do not touch it. Menus and the race use bins 0, 1, 2 (centre: engine and speech), 4 and 5.
+
+**Levels before and after** (`RECOMP_AUDIO_DUMP`, the same seeded route, 195 s, 16-bit output):
+
+| Seconds | 0.2.1 RMS / peak | 0.2.2 RMS / peak |
+|---|---|---|
+| 0-20 (boot, movies) | -27.8 dBFS / 12034 | -27.2 / 16682 |
+| 20-45 (menus) | -21.3 / 12324 | -20.8 / 15568 |
+| 45-60 (race start) | -22.0 / 12927 | -22.0 / 18840 |
+| 60-100 (race) | -20.9 / 13711 | -20.2 / 25657 |
+| 100-140 | -18.8 / 13486 | -18.0 / 21196 |
+| 140-190 | -17.8 / 14186 | -16.9 / 28898 |
+
+0.2.1's peaks sat just under its limiter's ceiling (16384, -6 dBFS): the loud race was squashed. Now peaks pass up to
+about -1 dBFS and the race is 0.7-0.9 dB louder on average; the quiet parts are the same. Nothing reached full scale
+(highest peak 28898 of 32767; under 0.01 % of the folded samples above 0.8 in `RECOMP_APU_BIN_STATS`). Heard by a
+person: **not yet**.
+
+### Settings menu and installer
+
+The menu has three zones (sections, rows, the Exit Game / Close Menu bar) with a frame on the active one: LB (Q) jumps
+to the sections, RB (E) to Close Menu, B goes up one level and closes from the sections; the mouse pointer shows only
+while the menu is open (53b2c39 .. 7d46111). Checked in the game with `NFSU1_OVERLAY_SCRIPT` shots: open (sections),
+accept (rows), down, RB (bar on Close Menu), LB (sections), B (closed); `nfsu1_table_test` now focuses the rows zone
+before it walks the rows. Installer: the footer says how to get the Command Line Tools; Stop's SIGKILL runs on its own
+thread (Swift tests 113/113). `tools/publish_check.sh` reads git's list NUL-separated, matches extensions in any case
+and fails when git fails; `tools/stubcheck.py` gained FlatOut's alias, table and data classes.
+
+### Not verified
+
+Sound heard by a person; a full Career; the network and dashboard paths (not reached); the three seeded EAGL handlers
+running; FlatOut's later review notes on shared code that apply here too and were not changed (FPREM quotient bits when
+the division rounds up, an fprem between fcomi and its branch, the gamma generation counter read without a lock,
+direction repeat kept across a zone jump in the menu).
