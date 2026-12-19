@@ -17,9 +17,11 @@
 #include "guest_vmem.h"
 #include "contig_arena.h"
 #include "vblank_hold.h"
+#include "jmp_slots.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <errno.h>
 #include <setjmp.h>
 #if !defined(_WIN32)
 #include <unistd.h>   /* _exit */
@@ -1530,7 +1532,16 @@ static RECOMP_TLS int             s_jmp_used;
 
 jmp_buf *recomp_setjmp_slot(uint32_t buf_va)
 {
-    int i;
+    int i, n = 0;
+
+    /* Drop the buffers of frames that have returned (jmp_slots.h). */
+    for (i = 0; i < s_jmp_used; i++)
+        if (jmp_slots_live(s_jmp[i].buf_va, g_esp)) {
+            if (n != i)
+                s_jmp[n] = s_jmp[i];
+            n++;
+        }
+    s_jmp_used = n;
 
     for (i = 0; i < s_jmp_used; i++)
         if (s_jmp[i].buf_va == buf_va)
@@ -1611,7 +1622,7 @@ static unsigned  s_watchdog_secs;
 static int peek_readable(uint32_t va)
 {
     struct { const void *mapped; uint32_t base; uint64_t size; } win[] = {
-        { g_memory_base,   XBOX_BASE_ADDRESS, (uint64_t)g_memory_size },
+        { g_memory_base,   XBOX_MAP_START,    (uint64_t)g_memory_size },   /* mapped from 0: the TIB page too */
         { g_contig_memory, XBOX_CONTIG_BASE,  XBOX_CONTIG_SIZE },
         { g_nv2a_memory,   XBOX_NV2A_BASE,    XBOX_NV2A_SIZE },
         { g_mcpx_memory,   XBOX_MCPX_BASE,    XBOX_MCPX_SIZE },
@@ -1841,8 +1852,8 @@ static int watch_arm(uint32_t va)
             g_watch_veh = NULL;
         }
         g_watch_page = NULL;
-        fprintf(stderr, "  WATCH: cannot trap 0x%08X; not armed\n",
-                g_watch_va);
+        fprintf(stderr, "  WATCH: cannot trap 0x%08X; not armed (%s)\n",
+                g_watch_va, strerror(errno));
         return 0;
     }
     fprintf(stderr, "  WATCH: writes to the page of 0x%08X are trapped "

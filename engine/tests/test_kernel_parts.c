@@ -7,6 +7,7 @@
 #include "xbox_memory_layout.h"
 #include "ktimer_table.h"
 #include "vblank_hold.h"
+#include "jmp_slots.h"
 #include "contig_arena.h"
 #include "guest_vmem.h"
 
@@ -260,11 +261,33 @@ static void test_ext_vma_switch(void)
     unsetenv("RECOMP_EXT_VMA");
 }
 
+/* ---- setjmp buffers: dead frames' buffers are dropped ---- */
+
+static void test_jmp_prune(void)
+{
+    /* Buffers by guest address, armed in this order; the stack grows down. */
+    uint32_t bufs[5] = { 0x00F7F800u, 0x00F7F400u, 0x00F7F100u, 0x00F7F000u, 0x01200000u };
+    int n;
+
+    /* setjmp armed with esp 0x00F7F200: 0xF7F100 and 0xF7F000 are below it, their frames returned.
+     * 0x01200000 is far above (not this frame's stack): kept. */
+    n = jmp_slots_prune(bufs, 5, 0x00F7F200u);
+    CHECK(n == 3);
+    CHECK(bufs[0] == 0x00F7F800u && bufs[1] == 0x00F7F400u && bufs[2] == 0x01200000u);
+
+    /* A buffer far below esp (another stack, or the heap) is not judged. */
+    bufs[3] = 0x00100000u;
+    n = jmp_slots_prune(bufs, 4, 0x00F7F200u);
+    CHECK(n == 4);
+    CHECK(jmp_slots_prune(bufs, 0, 0x00F7F200u) == 0);
+}
+
 int main(void)
 {
     test_timer_table();
     test_timer_signal_order();
     test_vblank_hold();
+    test_jmp_prune();
     test_arena();
     test_devbus();
     test_ext_vma_switch();
