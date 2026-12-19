@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
 /* Unit tests for the pure parts of the guest kernel: the timer table and its
  * signal ordering (ktimer_table.h), the vblank hold (vblank_hold.h), the
- * contiguous arena (contig_arena.c) and the device bus (xbox_devbus.c).
+ * contiguous arena (contig_arena.c), the device bus (xbox_devbus.c) and the
+ * launch policy (launch_policy.h).
  * Plain C; exit code 0 = pass. */
 #include "kernel.h"
 #include "xbox_memory_layout.h"
@@ -11,6 +12,7 @@
 #include "jmp_slots.h"
 #include "contig_arena.h"
 #include "guest_vmem.h"
+#include "launch_policy.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -321,6 +323,25 @@ static void test_jmp_prune(void)
     CHECK(jmp_slots_prune(bufs, 0, 0x00F7F200u) == 0);
 }
 
+/* ---- launch policy: HalReturnToFirmware ---- */
+
+static void test_launch_policy(void)
+{
+    /* The title quits or fails: the process exits, as before. */
+    CHECK(launch_policy(2, 1, 1, 0) == LAUNCH_EXIT);          /* dashboard, main menu */
+    CHECK(launch_policy(2, 1, 1, 1) == LAUNCH_EXIT);          /* dashboard, error */
+    CHECK(launch_policy(2, 0, 0, 0) == LAUNCH_EXIT);          /* no launch page: plain reboot/quit */
+    CHECK(launch_policy(1, 1, 1, 7) == LAUNCH_EXIT);          /* routine 1 (reboot), not a hand-off */
+    CHECK(launch_policy(2, 1, 0, 7) == LAUNCH_EXIT);          /* launch another title (type 0), not the dashboard */
+    CHECK(launch_policy(2, 1, 3, 7) == LAUNCH_EXIT);
+    /* A dashboard page the port cannot show: refused, back to the title. Reason 7: a title's
+     * "create a new Xbox Live account" (its YES to "return to the Xbox Dashboard?"). */
+    CHECK(launch_policy(2, 1, 1, 7) == LAUNCH_REFUSE);
+    CHECK(launch_policy(2, 1, 1, 2) == LAUNCH_REFUSE);         /* memory */
+    CHECK(launch_policy(2, 1, 1, 3) == LAUNCH_REFUSE);         /* settings */
+    CHECK(launch_policy(2, 1, 1, 0x10000) == LAUNCH_REFUSE);   /* an Xbox Live reason above 0xFFFF */
+}
+
 int main(void)
 {
     test_timer_table();
@@ -331,6 +352,7 @@ int main(void)
     test_devbus();
     test_lowram_tag();
     test_ext_vma_switch();
+    test_launch_policy();
     if (failures) {
         fprintf(stderr, "kernel_parts: %d failure(s)\n", failures);
         return 1;

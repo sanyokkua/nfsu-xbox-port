@@ -36,6 +36,7 @@
 #include "guest_vmem.h"
 #include "recomp_icall_feedback.h"
 #include "vblank_sched.h"
+#include "launch_policy.h"
 #include <stdio.h>
 /* stdlib.h is load-bearing, not tidiness. Without it C89 implicit declaration
  * makes malloc return `int`, so bridge_spawn_thread truncated its heap pointer
@@ -1390,7 +1391,8 @@ static void bridge_ExQueryNonVolatileSetting(void)
 /* HalReturnToFirmware(Routine) - the title asking to reboot or quit.
  *
  * It never returns on hardware. Returning here would let the game run on past
- * a decision to quit, which reads as a hang rather than an exit. */
+ * a decision to quit, which reads as a hang rather than an exit -- except for a
+ * hand-off to a dashboard page the port cannot show (launch_policy.h). */
 static void bridge_HalReturnToFirmware(void)
 {
     uint32_t routine = STACK_ARG(0);
@@ -1424,6 +1426,21 @@ static void bridge_HalReturnToFirmware(void)
             fprintf(stderr, "\n");
         } else {
             fprintf(stderr, "  [KERNEL] no launch data page set\n");
+        }
+
+        /* There is no dashboard to hand off to, and the console is offline. A
+         * request for one of the dashboard's own pages (an Xbox Live account,
+         * network set-up, memory, settings) returns to the title with a
+         * failure, as a launch that could not be done; XLaunchNewImage passes
+         * it on and the title stays where it was. Quitting still exits. */
+        if (launch_policy(routine, page != 0, page ? BRIDGE_MEM32(page) : 0,
+                          page ? BRIDGE_MEM32(page + 1024) : 0) == LAUNCH_REFUSE) {
+            fprintf(stderr, "  [KERNEL] HalReturnToFirmware: dashboard page %u"
+                            " refused (no dashboard, offline); back to the title\n",
+                    BRIDGE_MEM32(page + 1024));
+            fflush(stderr);
+            g_eax = 0xC0000001u; /* STATUS_UNSUCCESSFUL */
+            return;
         }
     }
 
