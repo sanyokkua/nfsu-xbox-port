@@ -38,6 +38,24 @@ typedef struct {
     uint32_t clip_x, clip_y;    /* origin of the clip rectangle, real pixels */
 } Nv2aSurface;
 
+/* NV097_SET_COLOR_CLEAR_VALUE is in the colour surface's own format (SET_SURFACE_FORMAT bits 0-3: 1/2 X1R5G5B5,
+ * 3 R5G6B5, the rest 32-bit); as A8R8G8B8, 16-bit formats opaque. FlatOut clears its R5G6B5 shadow target to
+ * 0xFFFF (white); read as A8R8G8B8 that was 0x0000FFFF, cyan, and the ground under the shadow went teal. */
+static inline uint32_t nv2a_clear_argb(uint32_t surface_color_format, uint32_t v)
+{
+    uint32_t r, g, b;
+    switch (surface_color_format) {
+    case 1: case 2:
+        r = (v >> 10) & 0x1F; g = (v >> 5) & 0x1F; b = v & 0x1F;
+        return 0xFF000000u | ((r << 3) | (r >> 2)) << 16 | ((g << 3) | (g >> 2)) << 8 | ((b << 3) | (b >> 2));
+    case 3:
+        r = (v >> 11) & 0x1F; g = (v >> 5) & 0x3F; b = v & 0x1F;
+        return 0xFF000000u | ((r << 3) | (r >> 2)) << 16 | ((g << 2) | (g >> 4)) << 8 | ((b << 3) | (b >> 2));
+    default:
+        return v;
+    }
+}
+
 /* A texture as the title programmed it. uv in Nv2aVertex are in texels. */
 typedef struct {
     uint32_t offset;            /* guest address of texel (0,0) */

@@ -887,7 +887,9 @@ static void clear_surface(uint32_t param)
         if (!s_gpu.color_offset || !s_gpu.pitch || !s_gpu.clip_h || bpp == 0)
             return;
         current_surface(&surf);
-        s_backend->clear(&surf, &s_gpu.rs, param, s_gpu.clear_color, s_gpu.zstencil_clear);
+        /* the clear value is in the surface's own format; back ends take A8R8G8B8 */
+        s_backend->clear(&surf, &s_gpu.rs, param, nv2a_clear_argb(s_gpu.format & 0xF, s_gpu.clear_color),
+                         s_gpu.zstencil_clear);
         s_gpu.clears++;
         return;
     }
