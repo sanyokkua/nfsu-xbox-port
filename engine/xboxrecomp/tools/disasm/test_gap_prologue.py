@@ -184,6 +184,24 @@ class SehPrologueShapeTest(unittest.TestCase):
 
 
 
+class PushEcxPrologueTest(unittest.TestCase):
+    """push ecx (MSVC reserves one local with it) followed by a register save is a prologue.
+
+    FlatOut 2 (Xbox) 0x0008FA40: push ecx; push edi; mov edi, ecx, after switch tables and int3 padding, called at
+    0x91110. The sweep decoded the table bytes into it, so the seed landed inside an instruction and was rejected:
+    the call stayed a stub.
+    """
+    _probe = SehPrologueShapeTest._probe
+
+    def test_push_ecx_then_a_register_save_is_a_prologue(self):
+        code = bytes.fromhex("51") + bytes.fromhex("57") + bytes.fromhex("8bf9")      # push ecx; push edi; mov edi, ecx
+        self.assertTrue(self._probe(code))
+
+    def test_push_ecx_alone_is_not(self):
+        code = bytes.fromhex("51") + bytes.fromhex("8b4104") + bytes.fromhex("c3")    # push ecx; mov eax,[ecx+4]; ret
+        self.assertFalse(self._probe(code))
+
+
 class JumpTableAfterRetTest(unittest.TestCase):
     def test_mov_edi_edi_padding_before_a_switch_table_is_not_a_start(self):
         # FlatOut (Xbox) sub_00049B..: "ret" at 0x49CF9, then "mov edi, edi" (8B FF, two bytes of padding) and the

@@ -585,6 +585,12 @@ class DisasmEngine:
 
         if m == "push" and ops in ("esi", "edi", "ebx"):
             return True
+        # push ecx reserves one local (MSVC); with a register save after it, it starts a function (FlatOut 2
+        # 0x0008FA40: push ecx; push edi; mov edi, ecx). Alone it is too common inside code to count.
+        if m == "push" and ops == "ecx" and len(insns) > 1:
+            nxt = insns[1]
+            if nxt.mnemonic == "push" and nxt.op_str in ("esi", "edi", "ebx", "ebp"):
+                return True
         if m == "sub" and ops.startswith("esp,"):
             return True
         if m == "mov" and ops.replace(" ", "") == "edi,edi":
