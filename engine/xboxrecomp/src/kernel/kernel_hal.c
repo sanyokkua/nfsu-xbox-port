@@ -981,7 +981,9 @@ ULONGLONG __stdcall xbox_KeQueryInterruptTime(void)
  * stepping 10. What matters to games is the feature word: MMX, FXSR, CMOV and SSE present, SSE2 absent (bit 26), so a
  * game that picks a code path by CPU features takes the one it took on the Xbox. The feature word is the common
  * Pentium III value without the local APIC and serial number bits; its other bits are not checked against hardware.
- * Leaves above 2 and the extended leaves answer 0 (a Pentium III has no extended leaves). */
+ * Any leaf above 2, the extended ones included, answers as leaf 2 does (Intel: an unsupported leaf returns the highest
+ * basic leaf's data), so a probe of 0x80000000 sees no extended leaves. Leaf 2's L2 descriptor (0x41, 128 KB 4-way) is
+ * the nearest the descriptor table has; the Xbox's L2 is 8-way, which no code path is known to test. */
 void xbox_Cpuid(uint32_t leaf, uint32_t subleaf, uint32_t out[4])
 {
     (void)subleaf;
@@ -997,11 +999,9 @@ void xbox_Cpuid(uint32_t leaf, uint32_t subleaf, uint32_t out[4])
         out[0] = 0x0000068Au;
         out[3] = 0x0383F9FFu;
         break;
-    case 2:
+    default:                    /* 2 and above */
         out[0] = 0x03020101u;   /* cache and TLB descriptors: */
         out[3] = 0x0C040841u;   /* 16 KB L1 data, 16 KB L1 code, 128 KB L2 */
-        break;
-    default:
         break;
     }
 }
