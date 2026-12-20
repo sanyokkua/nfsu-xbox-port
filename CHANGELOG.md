@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.2.3 (2026-12-20)
+
+Installed 0.2.x? Open the new installer and choose **Rebuild**: it does not ask for the disc again, and your saves and
+settings stay.
+
+### For players
+
+- **Smoother in busy scenes**: the part that prepares each draw for the Mac's GPU does less work per vertex. Same picture,
+  same game. (Measured: the per-draw culling test went from 0.97 to 0.75 microseconds.)
+- Races and pictures are unchanged: the seeded race is identical to 0.2.2 step by step. Play-tested by the owner on
+  2026-12-20: no issues.
+
 ## 0.2.2 (2026-12-19)
 
 Fixes from the FlatOut port, which took this port's engine and fixed shared code. Installed 0.2.x? Open the new installer
