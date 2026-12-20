@@ -15,6 +15,7 @@
 
 extern int w32_event_waiters(HANDLE h);   /* kernel_bridge.c declares it the same way */
 extern unsigned w32_event_wakes(HANDLE h);
+extern void w32_event_last_set(int *waiters, unsigned *wakes);
 
 static int failures;
 
@@ -241,6 +242,11 @@ static void test_wakes(void)
     CHECK(wait_waiters(s_ev, 1));
     before = w32_event_wakes(s_ev);
     SetEvent(s_ev);
+    {
+        int w; unsigned k;
+        w32_event_last_set(&w, &k);
+        CHECK(w == 1 && k == before);           /* what the set found, under the lock */
+    }
     for (int i = 0; i < 2000 && InterlockedCompareExchange(&s_woken, 0, 0) == 0; i++)
         Sleep(1);
     CHECK(wait_waiters(s_ev, 1));               /* back in its wait: the waiter count alone says nothing happened */
@@ -251,6 +257,16 @@ static void test_wakes(void)
     CloseHandle(th);
     CloseHandle(s_ev);
     CHECK(w32_event_wakes((HANDLE)(uintptr_t)0x00123450) == 0);
+
+    /* A set of an event already set releases nobody new: it merged. */
+    s_ev = CreateEventA(NULL, FALSE, TRUE, NULL);
+    SetEvent(s_ev);
+    {
+        int w; unsigned k;
+        w32_event_last_set(&w, &k);
+        CHECK(w == 0);
+    }
+    CloseHandle(s_ev);
 }
 
 static void test_interlocked(void)
