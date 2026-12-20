@@ -20,6 +20,7 @@
 #include "recomp_funcs.h"
 
 #include <math.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -164,6 +165,38 @@ void recomp_unimpl(const char *text, uint32_t va)
                         "RECOMP_UNIMPL_TRAP=1 to stop here)\n", text, va);
         fflush(stderr);
     }
+    if (trap)
+        abort();
+}
+
+/* A guest div/idiv that would raise #DE on x86 (zero divisor or a quotient that does not fit); the lift goes on
+ * with quotient 0 (recomp_types.h). Reported per site at its 1st, 10th, 100th ... hit, for at most 16 sites (the
+ * rest counted together); RECOMP_UNIMPL_TRAP=1 stops at the first, as for an untranslated instruction. */
+void recomp_div_fault(uint32_t va)
+{
+    static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+    static uint32_t seen[16];
+    static uint64_t hits[17];
+    static int used;
+    const char *t = getenv("RECOMP_UNIMPL_TRAP");
+    int trap = t && *t && *t != '0', i;
+    uint64_t n;
+
+    pthread_mutex_lock(&lock);
+    for (i = 0; i < used && seen[i] != va; i++)
+        ;
+    if (i == used && used < 16)
+        seen[used++] = va;
+    n = ++hits[i];
+    while (n >= 10 && n % 10 == 0)
+        n /= 10;
+    if (n == 1 || trap) {
+        fprintf(stderr, "[DIV] divide error (#DE on the console) at 0x%08X, hit %llu%s: zero divisor or quotient "
+                        "overflow; went on with quotient 0\n", va, (unsigned long long)hits[i],
+                i < 16 ? "" : " of sites past the table");
+        fflush(stderr);
+    }
+    pthread_mutex_unlock(&lock);
     if (trap)
         abort();
 }
