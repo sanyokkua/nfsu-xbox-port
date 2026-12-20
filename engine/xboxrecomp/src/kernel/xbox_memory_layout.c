@@ -18,6 +18,7 @@
 #include "contig_arena.h"
 #include "vblank_hold.h"
 #include "jmp_slots.h"
+#include "ke_tick.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -1178,8 +1179,8 @@ static DWORD WINAPI nv2a_tick_thread(LPVOID param)
 {
     (void)param;
     while (!InterlockedCompareExchange(&g_nv2a_ack_stop, 0, 0)) {
-        *(volatile uint32_t *)((uintptr_t)(XBOX_KERNEL_DATA_BASE + KDATA_TICK_COUNT)
-                               + g_memory_offset) = GetTickCount();
+        ke_tick_publish((volatile uint32_t *)((uintptr_t)(XBOX_KERNEL_DATA_BASE + KDATA_TICK_COUNT)
+                                              + g_memory_offset), GetTickCount());   /* two writers: never back */
         Sleep(1);
     }
     return 0;
@@ -1355,8 +1356,8 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
          * up XNet. A live clock is also just the truth -- KeTickCount ticks on
          * hardware whether or not anyone is asleep. GetTickCount() shares the
          * millisecond unit, so the rate matches. */
-        *(volatile uint32_t *)((uintptr_t)(XBOX_KERNEL_DATA_BASE + KDATA_TICK_COUNT)
-                               + g_memory_offset) = GetTickCount();
+        ke_tick_publish((volatile uint32_t *)((uintptr_t)(XBOX_KERNEL_DATA_BASE + KDATA_TICK_COUNT)
+                                              + g_memory_offset), GetTickCount());   /* two writers: never back */
 
         {
             long long now_us = nv2a_clock_us();
