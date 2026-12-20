@@ -13,6 +13,7 @@
 #include "contig_arena.h"
 #include "guest_vmem.h"
 #include "ke_tick.h"
+#include "guest_span.h"
 #include "launch_policy.h"
 #include "video_gamma.h"
 
@@ -389,6 +390,27 @@ static void test_ke_tick_publish(void)
     CHECK(t == 0x90000000u);
 }
 
+/* A span counts as memory only in a window that is mapped (audit review 2026-12-20). */
+static void test_guest_span(void)
+{
+    const GuestWindow w[] = {
+        { 0xF0000000u, 0xF4000000u, 1 },     /* tiled aperture, first */
+        { 0x00010000u, 0x04000000u, 1 },     /* RAM */
+        { 0x04000000u, 0x08000000u, 0 },     /* a mirror whose map failed */
+        { 0x08000000u, 0x0C000000u, 1 },
+    };
+    CHECK(guest_span_in(w, 4, 0x00010000u, 4) == 1);
+    CHECK(guest_span_in(w, 4, 0x03FFFFFCu, 4) == 1);
+    CHECK(guest_span_in(w, 4, 0x03FFFFFEu, 4) == -1);          /* straddles RAM and the failed mirror */
+    CHECK(guest_span_in(w, 4, 0x04001000u, 4) == 0);           /* nominally mirrored, not mapped */
+    CHECK(guest_span_in(w, 4, 0x08001000u, 4) == 1);
+    CHECK(guest_span_in(w, 4, 0xF3FFFFFCu, 4) == 1);
+    CHECK(guest_span_in(w, 4, 0xF3FFFFFDu, 4) == -1);          /* runs past the aperture */
+    CHECK(guest_span_in(w, 4, 0x00000034u, 4) == -1);          /* page zero */
+    CHECK(guest_span_in(w, 4, 0x00010000u, 0) == 0);
+    CHECK(guest_span_in(w, 4, 0xFFFFFFFFFFFFFFFEull, 4) == 0); /* wraps */
+}
+
 int main(void)
 {
     test_timer_table();
@@ -402,6 +424,7 @@ int main(void)
     test_launch_policy();
     test_video_gamma();
     test_ke_tick_publish();
+    test_guest_span();
     if (failures) {
         fprintf(stderr, "kernel_parts: %d failure(s)\n", failures);
         return 1;
