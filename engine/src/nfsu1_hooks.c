@@ -170,8 +170,9 @@ void recomp_unimpl(const char *text, uint32_t va)
 }
 
 /* A guest div/idiv that would raise #DE on x86 (zero divisor or a quotient that does not fit); the lift goes on
- * with quotient 0, or the quotient's low bits on an overflow (recomp_types.h). Reported per site at its 1st, 10th, 100th ... hit, for at most 16 sites (the
- * rest counted together); RECOMP_UNIMPL_TRAP=1 stops at the first, as for an untranslated instruction. */
+ * with quotient 0, or the quotient's low bits on an overflow (recomp_types.h). Reported per site at its 1st, 10th,
+ * 100th ... hit, for at most 16 sites (the rest counted together); RECOMP_UNIMPL_TRAP=1 stops at the first, as for
+ * an untranslated instruction. */
 void recomp_div_fault(uint32_t va)
 {
     static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
