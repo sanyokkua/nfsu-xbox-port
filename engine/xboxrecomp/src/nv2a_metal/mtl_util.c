@@ -291,3 +291,16 @@ int mu_write_bmp(const char *path, const uint8_t *bgra, uint32_t w, uint32_t h, 
     }
     return fclose(f) == 0;
 }
+
+void mu_tex_signed_rgba16f(const uint32_t *argb, size_t n, unsigned sign, uint16_t *out)
+{
+    /* RGBA order: R is ARGB bits 16..23 (sign bit 1), G 8..15 (bit 2), B 0..7 (bit 3), A 24..31 (bit 0) */
+    static const int shift[4] = { 16, 8, 0, 24 }, flag[4] = { 2, 4, 8, 1 };
+    for (size_t i = 0; i < n; i++)
+        for (int c = 0; c < 4; c++) {
+            uint32_t b = (argb[i] >> shift[c]) & 0xFFu;
+            float v = (sign & (unsigned)flag[c]) ? (float)(int8_t)b / 127.0f : (float)b / 255.0f;
+            _Float16 h = (_Float16)(v < -1.0f ? -1.0f : v);
+            memcpy(&out[4 * i + (size_t)c], &h, sizeof h);
+        }
+}

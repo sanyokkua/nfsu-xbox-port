@@ -64,6 +64,11 @@ void xl_comb_capture(const uint32_t *regs, XlCombState *out);
 enum { XL_SAMPLE_NONE, XL_SAMPLE_2D, XL_SAMPLE_CUBE };
 unsigned xl_stage_mode(const XlCombState *cs, int t);
 int xl_stage_kind(const XlCombState *cs, int t);
+/* Stage t (1..3) is a bump-environment stage (mode 6 BUMPENVMAP, 7 BUMPENVMAP_LUMINANCE): it samples its 2D texture
+ * at its coordinates plus the source stage's (blue, green) turned by its bump matrix. Such a pixel program reads
+ * XlBumpParams at fragment buffer 1 (xl_uses_bump). */
+int xl_stage_bump(const XlCombState *cs, int t);
+int xl_uses_bump(const XlCombState *cs);
 /* Whether the pixel program can read stage t's result (combiner inputs, final inputs, or a
  * later stage with a dependent / bump / dot mode). A stage that is not read needs no texture. */
 int xl_stage_read(const XlCombState *cs, int t);
@@ -107,6 +112,16 @@ typedef struct {
     float test[4];              /* alpha function (0x200..0x207), alpha reference 0..255, clip-range cull on, 0 */
     float zrange[4];            /* clip-range cull bounds (z / zmax): low, high */
 } XlPixelParams;
+
+/* Fragment buffer 1 of a pixel program with a bump-environment stage (xl_uses_bump). */
+typedef struct {
+    float mat[4][4];            /* per stage: the bump matrix m00, m01, m10, m11 (u' = u + m00 du + m10 dv,
+                                 * v' = v + m01 du + m11 dv) */
+    float lum[4][4];            /* per stage: SET_TEXTURE_SET_BUMP_ENV_SCALE, _OFFSET, 0, 0 */
+    float conv[4][4];           /* per stage, of its source: blue / green held unsigned (read as two's complement),
+                                 * red held signed (read as unsigned luminance), 0 */
+} XlBumpParams;
+void xl_bump_fill(const uint32_t *regs, const XlCombState *cs, const unsigned signed_read[4], XlBumpParams *out);
 
 #ifdef __cplusplus
 }

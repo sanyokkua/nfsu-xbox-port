@@ -989,6 +989,7 @@ static id<MTLTexture> cube_from_targets(uint32_t addr, uint32_t w, uint32_t h, u
 
 typedef struct {
     uint32_t addr, color, w, h, face_bytes, levels;       /* identity */
+    uint32_t sign;                                        /* SET_TEXTURE_FILTER >> 28: signed channels (RGBA16Float) */
 } TexKey;
 
 typedef struct {
@@ -1013,6 +1014,7 @@ static uint32_t texkey_head(const TexKey *k)
     uint64_t h = (uint64_t)k->addr * 0x9E3779B1u;
     h ^= ((uint64_t)k->color << 40) ^ ((uint64_t)k->w << 20) ^ ((uint64_t)k->h << 8) ^ k->levels;
     h ^= (uint64_t)k->face_bytes * 0x85EBCA77u;
+    h ^= (uint64_t)k->sign << 60;
     h ^= h >> 31;
     h *= 0xBF58476D1CE4E5B9ull;
     return (uint32_t)(h >> 40) & (TEXCACHE_HEADS - 1);
@@ -1109,6 +1111,12 @@ static uint32_t texcache_digest(const TexSlot *s)
     return h;
 }
 
+/* A DXT texture kept compressed (BC); a signed one is decoded to RGBA16Float instead. */
+static int tex_as_bc(const TexKey *k)
+{
+    return mu_tex_dxt_block(k->color) && R.bc_textures && !k->sign;
+}
+
 /* One face's level-0 image as BGRA8 rows. 0 if the format cannot be decoded. */
 static int texcache_decode(const TexSlot *s, uint32_t addr, uint32_t *out)
 {
@@ -1137,7 +1145,7 @@ static int texcache_fill(TexSlot *s)
 {
     double t0 = now_ms();
     uint32_t block = mu_tex_dxt_block(s->key.color);
-    int as_bc = block && R.bc_textures;
+    int as_bc = tex_as_bc(&s->key);
     int faces = s->is_cube ? 6 : 1;
     size_t moved = 0;
 
@@ -1163,6 +1171,27 @@ static int texcache_fill(TexSlot *s)
                 lev_w = lev_w > 1 ? lev_w >> 1 : 1;
                 lev_h = lev_h > 1 ? lev_h >> 1 : 1;
             }
+            continue;
+        }
+        if (s->key.sign) {                   /* signed channels: decoded, then converted to RGBA16Float */
+            size_t texels = (size_t)s->key.w * s->key.h, row = (size_t)s->key.w * 8, n = row * s->key.h;
+            uint32_t *argb = malloc(texels * 4);
+            id<MTLBuffer> buf;
+            NSUInteger off;
+            uint8_t *dst = argb ? stage_bytes(n, 16, &buf, &off) : NULL;
+            if (!dst) {
+                free(argb);
+                return 0;
+            }
+            if (!texcache_decode(s, addr, argb))
+                for (size_t i = 0; i < texels; i++)
+                    argb[i] = 0xFFFF00FFu;
+            mu_tex_signed_rgba16f(argb, texels, s->key.sign, (uint16_t *)dst);
+            free(argb);
+            [uploads_encoder() copyFromBuffer:buf sourceOffset:off sourceBytesPerRow:row sourceBytesPerImage:n
+                      sourceSize:MTLSizeMake(s->key.w, s->key.h, 1) toTexture:s->tex destinationSlice:(NSUInteger)f
+                destinationLevel:0 destinationOrigin:MTLOriginMake(0, 0, 0)];
+            moved += n;
             continue;
         }
         {
@@ -1262,9 +1291,8 @@ static id<MTLTexture> texcache_lookup(const TexKey *key, uint32_t pitch, uint32_
     s->is_cube = is_cube;
     s->checked_in = s->used_in = R.frame;
     {
-        uint32_t block = mu_tex_dxt_block(key->color);
-        int as_bc = block && R.bc_textures;
-        MTLPixelFormat pf = MTLPixelFormatBGRA8Unorm;
+        int as_bc = tex_as_bc(key);
+        MTLPixelFormat pf = key->sign ? MTLPixelFormatRGBA16Float : MTLPixelFormatBGRA8Unorm;
         MTLTextureDescriptor *d;
         if (as_bc)
             pf = key->color == 0x0C ? MTLPixelFormatBC1_RGBA : key->color == 0x0E ? MTLPixelFormatBC2_RGBA
@@ -1275,7 +1303,7 @@ static id<MTLTexture> texcache_lookup(const TexKey *key, uint32_t pitch, uint32_
         d.usage = MTLTextureUsageShaderRead | (key->levels > 1 && !as_bc ? MTLTextureUsageRenderTarget : 0);
         d.storageMode = MTLStorageModePrivate;
         s->tex = [R.dev newTextureWithDescriptor:d];
-        s->bytes = as_bc ? mu_tex_level_bytes(key->color, key->w, key->h) : (size_t)key->w * key->h * 4;
+        s->bytes = as_bc ? mu_tex_level_bytes(key->color, key->w, key->h) : (size_t)key->w * key->h * (key->sign ? 8 : 4);
         s->bytes += key->levels > 1 ? s->bytes / 3 : 0;
         s->bytes *= is_cube ? 6 : 1;
         if (Opt.log_creates)
@@ -1571,6 +1599,7 @@ typedef struct {
     id<MTLSamplerState> sampler[4];
     int self_sample[4];                 /* samples the target it draws into: gets the copy */
     int src_target[4];                  /* the render target a 2D stage samples, -1 none */
+    unsigned sign[4];                   /* SET_TEXTURE_FILTER >> 28 where the upload made those channels signed */
 } StageSet;
 
 static id<MTLSamplerState> plain_sampler(void) { return sampler_for(0, 0, 0, 0, 0, 0); }
@@ -1586,6 +1615,15 @@ static void note_border(int t, uint32_t axes, uint32_t colour)
     Note.border[Note.border_count][1] = axes;
     Note.border[Note.border_count][2] = colour;
     Note.border_count++;
+}
+
+/* The signed channels (SET_TEXTURE_FILTER bits 28..31: A, R, G, B) a texture is uploaded with (RGBA16Float). Not for
+ * DXT (kept compressed with the title's mips) or images over 2048 x 1024 (the staging limit): those read unsigned. */
+static unsigned tex_sign(uint32_t color, uint32_t w, uint32_t h, uint32_t filter)
+{
+    if (mu_tex_dxt_block(color) || (size_t)w * h > 2048u * 1024u)
+        return 0;
+    return filter >> 28;
 }
 
 /* Texture stage t of a draw: find or upload its texture, pick its sampler, and fill its
@@ -1608,6 +1646,7 @@ static void prepare_stage(const Nv2aRawBatch *b, const XlCombState *cs, int t, i
     set->sampler[t] = nil;
     set->self_sample[t] = 0;
     set->src_target[t] = -1;
+    set->sign[t] = 0;
     if (Opt.probe)
         Note.modes_seen[t] |= 1u << xl_stage_mode(cs, t);
     if (kind == XL_SAMPLE_NONE)
@@ -1663,7 +1702,8 @@ static void prepare_stage(const Nv2aRawBatch *b, const XlCombState *cs, int t, i
             TexKey key;
             if (!linear && Opt.mip_chains)
                 levels = (int)mu_tex_levels(w, h, (fmt >> 16) & 0xF);
-            key = (TexKey){ b->tex_va[t], color, w, h, 0, (uint32_t)levels };
+            key = (TexKey){ b->tex_va[t], color, w, h, 0, (uint32_t)levels, tex_sign(color, w, h, filter) };
+            set->sign[t] = key.sign;
             tex = texcache_lookup(&key, pitch, (pal & ~0x3Fu) ? b->pal_va[t] : 0, 256u >> ((pal >> 2) & 3), 0);
         }
         if (!from_target && !tex)
@@ -1682,7 +1722,7 @@ static void prepare_stage(const Nv2aRawBatch *b, const XlCombState *cs, int t, i
                 from_target = 1;
             } else if (w == h) {                     /* Metal cubes are square */
                 uint32_t pal = st[8];
-                TexKey key = { b->tex_va[t], color, w, h, face_bytes, 1 };
+                TexKey key = { b->tex_va[t], color, w, h, face_bytes, 1, tex_sign(color, w, h, filter) };
                 tex = texcache_lookup(&key, 0, (pal & ~0x3Fu) ? b->pal_va[t] : 0, 256u >> ((pal >> 2) & 3), 1);
             }
         }
@@ -2512,6 +2552,11 @@ static void draw_one(const Nv2aRawBatch *b)
         [e setFragmentBytes:&pp length:sizeof pp atIndex:0];
         Enc.fparams = pp;
         Enc.fparams_known = 1;
+    }
+    if (xl_uses_bump(&cs)) {                /* bump-environment stages: their matrices at fragment buffer 1 */
+        XlBumpParams bp;
+        xl_bump_fill(regs, &cs, stages.sign, &bp);
+        [e setFragmentBytes:&bp length:sizeof bp atIndex:1];
     }
     for (int s = 0; s < 4; s++) {
         if (!stages.tex[s])

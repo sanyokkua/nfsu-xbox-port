@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: MIT
  * Copyright (c) 2026 sanyokkua and contributors
  */
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -143,6 +144,33 @@ static void test_bmp(void)
     CHECK(file[62] == 1 && file[65] == 4);
 }
 
+static float half_at(const uint16_t *h, int i)
+{
+    _Float16 v;
+    memcpy(&v, &h[i], sizeof v);
+    return (float)v;
+}
+
+/* Signed texture channels (SET_TEXTURE_FILTER bits 28..31) to RGBA16Float. */
+static void test_signed_texels(void)
+{
+    const uint32_t px[3] = { 0x80FF017Fu, 0x00800000u, 0xFF7F80FFu };
+    uint16_t h[12];
+    /* unsigned: b / 255, RGBA order */
+    mu_tex_signed_rgba16f(px, 1, 0, h);
+    CHECK(fabsf(half_at(h, 0) - 1.0f) < 1e-3f && fabsf(half_at(h, 1) - 1.0f / 255) < 1e-3f);
+    CHECK(fabsf(half_at(h, 2) - 127.0f / 255) < 1e-3f && fabsf(half_at(h, 3) - 128.0f / 255) < 1e-3f);
+    /* every channel signed: 0xFF -> -1/127, 0x01 -> 1/127, 0x7F -> 1, 0x80 -> -1 (clamped from -128/127) */
+    mu_tex_signed_rgba16f(px, 3, 0xF, h);
+    CHECK(fabsf(half_at(h, 0) + 1.0f / 127) < 1e-3f && fabsf(half_at(h, 1) - 1.0f / 127) < 1e-3f);
+    CHECK(fabsf(half_at(h, 2) - 1.0f) < 1e-3f && half_at(h, 3) == -1.0f);
+    CHECK(half_at(h, 4) == -1.0f && half_at(h, 5) == 0.0f && half_at(h, 6) == 0.0f && half_at(h, 7) == 0.0f);
+    /* only B and G signed (a V8U8 / X8L8V8U8 bump map): R (luminance) and A stay unsigned */
+    mu_tex_signed_rgba16f(&px[2], 1, 0xC, h);
+    CHECK(fabsf(half_at(h, 0) - 127.0f / 255) < 1e-3f && half_at(h, 1) == -1.0f);
+    CHECK(fabsf(half_at(h, 2) + 1.0f / 127) < 1e-3f && fabsf(half_at(h, 3) - 1.0f) < 1e-3f);
+}
+
 int main(void)
 {
     test_prims();
@@ -151,6 +179,7 @@ int main(void)
     test_hashes();
     test_rects();
     test_bmp();
+    test_signed_texels();
     printf("mtl_util: %d checks, %d failed\n", s_checks, s_fail);
     return s_fail != 0;
 }

@@ -63,6 +63,11 @@ MuRect mu_scissor_rect(uint32_t horiz, uint32_t vert, uint32_t aa_x, uint32_t aa
 /* Half a stored pixel in title pixels, for the vertex snap of one axis: 0.5 * title / stored. */
 float mu_snap_half(uint32_t title, uint32_t stored);
 
+/* SET_TEXTURE_FILTER bits 28..31 (A, R, G, B SIGNED; the title's D3DTSS_COLORSIGN): a channel so marked holds a
+ * two's-complement byte, read as max(b / 127, -1); the others read b / 255. Converts n decoded ARGB8 texels to
+ * RGBA16Float (4 halves each, as uint16 bits) for a texture uploaded in that format. sign = filter >> 28. */
+void mu_tex_signed_rgba16f(const uint32_t *argb, size_t n, unsigned sign, uint16_t *out);
+
 /* ---- BMP: 24-bit, rows bottom-up, from BGRA rows top-first ---- */
 int mu_write_bmp(const char *path, const uint8_t *bgra, uint32_t w, uint32_t h, size_t row_bytes);
 
