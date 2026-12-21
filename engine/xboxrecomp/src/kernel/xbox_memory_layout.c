@@ -29,6 +29,8 @@
 #include <unistd.h>   /* _exit */
 #endif
 
+KeTick g_ke_tick;   /* the guest's KeTickCount: written forward only (ke_tick.h) */
+
 /* XBE header field offsets (per xboxdevwiki.net/Xbe) */
 #define XBE_MAGIC_OFFSET        0x0000
 #define XBE_BASE_ADDR_OFFSET    0x0104
@@ -700,22 +702,22 @@ int xbox_Nv2aMirrorFence(uint32_t device_ptr_va,
 /* 1 when every byte of [va, va + bytes) is guest memory that is mapped now: RAM, a mirror whose view mapped, the
  * contiguous window or the tiled aperture once mapped, or committed extended VMA. The nominal windows are not
  * enough: a mirror can be skipped or fail, and a word the GPU writes there would fault. */
+_Static_assert(GUEST_RAM_FIRST == XBOX_TIB_MAIN, "RAM's first page is the main TIB's");
 int xbox_GuestSpanMapped(uint32_t va, uint32_t bytes)
 {
     GuestWindow w[3 + XBOX_NUM_MIRRORS];
-    int n = 0, m, r;
+    int mirror_mapped[XBOX_NUM_MIRRORS];
+    int n, m, r;
     uint64_t tiled = xbox_TiledApertureSize();
     if (g_memory_base == NULL || !g_memory_size)
         return 0;
     if (tiled > XBOX_CONTIG_SIZE)
         tiled = XBOX_CONTIG_SIZE;          /* the view is mapped at most this large (the layout's init) */
-    w[n++] = (GuestWindow){ XBOX_TILED_BASE, (uint64_t)XBOX_TILED_BASE + tiled, g_tiled_view != NULL };
-    w[n++] = (GuestWindow){ XBOX_CONTIG_BASE, (uint64_t)XBOX_CONTIG_BASE + XBOX_CONTIG_SIZE, g_contig_memory != NULL };
-    w[n++] = (GuestWindow){ XBOX_FS_BASE, g_memory_size, 1 };
-    for (m = 0; m < XBOX_NUM_MIRRORS; m++) {
-        uint64_t lo = (uint64_t)(m + 1) * g_memory_size;
-        w[n++] = (GuestWindow){ lo, lo + g_memory_size, g_mirror_views[m] != NULL };
-    }
+    for (m = 0; m < XBOX_NUM_MIRRORS; m++)
+        mirror_mapped[m] = g_mirror_views[m] != NULL;
+    /* RAM from a fixed first page (guest_span.h), not from XBOX_FS_BASE: that is the calling thread's TIB. */
+    n = guest_layout_windows(w, XBOX_TILED_BASE, tiled, g_tiled_view != NULL, XBOX_CONTIG_BASE, XBOX_CONTIG_SIZE,
+                             g_contig_memory != NULL, g_memory_size, mirror_mapped, XBOX_NUM_MIRRORS);
     r = guest_span_in(w, n, va, bytes);
     return r >= 0 ? r : guest_vmem_committed(va, bytes);
 }
@@ -729,7 +731,7 @@ static int fence_readable(uint32_t va, uint32_t bytes)
      * just "not null": the device pointer is zero until the title creates the
      * device, and this thread polls from before that. Rejecting only 0 let
      * dev + get_ptr_off through as 0x34 and faulted on the very first tick. */
-    if (g_memory_base == NULL || va < XBOX_FS_BASE)
+    if (g_memory_base == NULL || va < GUEST_RAM_FIRST)   /* a fixed page, not this thread's TIB (guest_span.h) */
         return 0;
     /* The contiguous window is mapped separately and sits far above the main
      * range, so a size check against g_memory_size rejects it. The fence a
@@ -1203,8 +1205,8 @@ static DWORD WINAPI nv2a_tick_thread(LPVOID param)
 {
     (void)param;
     while (!InterlockedCompareExchange(&g_nv2a_ack_stop, 0, 0)) {
-        ke_tick_publish((volatile uint32_t *)((uintptr_t)(XBOX_KERNEL_DATA_BASE + KDATA_TICK_COUNT)
-                                              + g_memory_offset), GetTickCount());   /* two writers: never back */
+        ke_tick_publish(&g_ke_tick, (volatile uint32_t *)((uintptr_t)(XBOX_KERNEL_DATA_BASE + KDATA_TICK_COUNT)
+                                              + g_memory_offset), GetTickCount64());   /* two writers: never back */
         Sleep(1);
     }
     return 0;
@@ -1380,8 +1382,8 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
          * up XNet. A live clock is also just the truth -- KeTickCount ticks on
          * hardware whether or not anyone is asleep. GetTickCount() shares the
          * millisecond unit, so the rate matches. */
-        ke_tick_publish((volatile uint32_t *)((uintptr_t)(XBOX_KERNEL_DATA_BASE + KDATA_TICK_COUNT)
-                                              + g_memory_offset), GetTickCount());   /* two writers: never back */
+        ke_tick_publish(&g_ke_tick, (volatile uint32_t *)((uintptr_t)(XBOX_KERNEL_DATA_BASE + KDATA_TICK_COUNT)
+                                              + g_memory_offset), GetTickCount64());   /* two writers: never back */
 
         {
             long long now_us = nv2a_clock_us();
