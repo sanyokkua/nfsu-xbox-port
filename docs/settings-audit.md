@@ -77,7 +77,7 @@ Default `=` original means the default is what the Xbox game did. `Order` is "le
 |---|---|---|---|
 | Game files, Saves, Logs: Open | `do_open_game/saves/logs` -> `overlay_request(OPEN_FOLDER)` -> the host's `open` on the main thread | the "Where" line shows the real folder (the throwaway game folder in the run); the Finder window itself was not opened in this audit | partly |
 | About | `build_builtin` | shot: title, "v0.1.4", the credits line | proven |
-| All settings: Reset to default | `do_reset` | after Gamma Warm, Effects Off, Aniso 2x: Reset gave one `[overlay]` line per row (Display mode = Full Screen, Resolution Scale = 4x, Picture = 16:9, Show FPS = Off, AA On, Aniso 16x, Square On, Reflections On, Gamma Original, Effects Off, Master Volume, 60 fps Off, Keyboard Without a controller), the frame equals the control (diff 0.07), settings.ini and `nfsu1x_options.txt` hold the defaults (2026-12-15; since 0.2.4 Resolution Scale resets to the display's first-run step, section 9) | proven |
+| All settings: Reset to default | `do_reset` | after Gamma Warm, Effects Off, Aniso 2x: Reset gave one `[overlay]` line per row (Display mode = Full Screen, Resolution Scale = 4x, Picture = 16:9, Show FPS = Off, AA On, Aniso 16x, Square On, Reflections On, Gamma Original, Effects Off, Master Volume, 60 fps Off, Keyboard Without a controller), the frame equals the control (diff 0.07), settings.ini and `nfsu1x_options.txt` hold the defaults (2026-12-15; since 0.2.4 Resolution Scale resets to the display's first-run step, section 9, and settings.ini drops the rows that are back at their defaults, section 10) | proven |
 
 ## 3. The 60 fps tweak
 
@@ -210,3 +210,19 @@ between green step 300 and the race's last step (the step log's clock mapped to 
 `engine/CMakeLists.txt`. On the 16" MacBook Pro the first run is 5x, below the cap; the cap binds on displays that want 8x
 (more than 3360 lines, 7x's own, e.g. a 6K display). The owner's 0.2.1 play test held 60 fps at 3x; this route's busiest
 parts do not at 3x on the same Mac: the 60 fps help now says so. Not measured: other Macs, a window, an idle Mac.
+
+## 10. settings.ini stores only what the player changed (0.2.4, 2026-12-21)
+
+The kit's overlay core as in the HP1 port (main f35becf, its PORTING 3x): `settings_save` writes a row only when the player
+chose it (from the file or the menu) and it differs from the row's default as the next start will see it; a row set back
+to its default leaves the file, a variable set by hand is never stored, and after loading (and after Reset all) the rows
+are asked for their defaults again. No row changes its default or its choices. Resolution Scale has no settings.ini key in
+NFSU (the game keeps it in `nfsu1x_options.txt`, and only once the player picks a step), so its first-run step was never
+frozen here; the new `nfsu1_table` check proves that two starts with nothing changed write no row (only the title line)
+and never set the game's scale, and that Gamma Modern is stored and leaves the file when set back to Original.
+
+| Item | Proof | Status |
+|---|---|---|
+| Untouched rows not stored | `nfsu1_table` (fails with the 0.2.4 overlay before this change: every row was written); `overlay_core_test` | proven (unit) |
+| Fresh install, two starts with nothing changed | see `docs/PORTING.md`, "HP1 engine review and shared UX fixes" | see there |
+

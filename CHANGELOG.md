@@ -18,6 +18,11 @@ your saves and settings stay.
 - The window's title is "NFS Underground" (it was "NV2A (Metal)").
 - **Installer**: the porting kit's newest installer (the one of the Harry Potter port); the new app replaces the old one,
   your saves and settings stay (checked: an install of 0.2.3 with changed settings and a save, rebuilt with 0.2.4).
+- **settings.ini keeps only what you changed**: a setting you never touched follows its default, so a better default in a
+  later version reaches you; a setting set back to its default leaves the file.
+- **The pointer hides only over the game's picture**: in a window it stays visible over the menu bar and other windows.
+- **Installer**: Finish cannot be stopped half way (the Stop button is off in the last step), and the installer will not
+  replace the app or move settings while the game is running (it asks you to quit it, and waits at the end of the build).
 - Races and pictures are unchanged: the seeded race is identical to 0.2.3 step by step at 30 fps and with the 60 fps tweak,
   and the race pictures are byte-identical at 30 fps. Frame times in the checked race are the same as 0.2.3 (NFSU had no
   stutter of its own there).
@@ -41,6 +46,15 @@ your saves and settings stay.
   ctest); the installer's schema 2 (`games[]`, one game `nfsu1`), the probe's `game_id`, Remove also clears `cache/`.
   The Mac host reads the display's native pixels before the settings; `RECOMP_NOTCH` (the old `NFSU2_NOTCH` still works).
   Details: `docs/PORTING.md`, "Overlay and installer from the HP1 port".
+- **HP1's engine review and shared UX fixes** (HP1 PORTING 3w, 3x): lifter: a shift or rotate by CL that masks to 0 keeps
+  the previous setter's flags (0 such sites in NFSU's lift; the relift is byte-identical); KeTickCount strictly forward
+  with a 64-bit count; the GPU span check starts RAM at a fixed page; the NtSetEvent hand-off ends only on a waiter the set
+  found blocked; the hitch profiler's limits follow the flip period (and `NFSU2_FPS_LIMIT`); texture decoders for
+  0x3A-0x3C, G8B8 and R6G5B5 (`nv2a_texel.h`); a log line when signed channels are read unsigned; pad-row tests for a CR.
+  Overlay core, its tests and the installer sources are HP1's (main f35becf); `install_steps.sh` got the running-game
+  guard and a whole Finish by hand. Under CPU load (2x the cores busy) the seeded race stays identical: NFSU does not have
+  the APU wall-clock split found in the Chamber of Secrets port. Details: `docs/PORTING.md`, "HP1 engine review and
+  shared UX fixes".
 
 ## 0.2.3 (2026-12-20)
 
