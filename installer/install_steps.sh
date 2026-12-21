@@ -64,7 +64,33 @@ step_clt() {
   fi
 }
 
+# True while a program from inside the installed app runs (the game). It writes its settings on quit and its saves
+# while it plays, so they must not move under it, and its app is the one being replaced.
+game_running() {
+  local cmd
+  [ -d "$PORT_APP" ] || return 1
+  while IFS= read -r cmd; do
+    case "$cmd" in "$PORT_APP/Contents/"*) return 0 ;; esac
+  done < <(/bin/ps -axww -o command= 2>/dev/null)
+  return 1
+}
+
+quit_message() { echo "Quit NFS Underground first (it is running), then press Try again."; }
+
+# At the end of the app step, while Stop still works: the player may have started the game during the build. Waits
+# up to PORT_GAME_WAIT seconds (default 10 minutes) for it to quit.
+wait_for_game() {
+  local waited=0 limit="${PORT_GAME_WAIT:-600}"
+  game_running || return 0
+  echo "PROGRESS 95 Waiting: Quit NFS Underground to finish the install."
+  while game_running; do
+    [ "$waited" -ge "$limit" ] && fail "$(quit_message)"
+    sleep 1; waited=$((waited + 1))
+  done
+}
+
 step_disc() {
+  game_running && fail "$(quit_message)"
   if [ "$PORT_MODE" = rebuild ]; then
     # the game's files are already in place: check the program the build starts from
     /usr/bin/python3 -IB "$PORT_KIT/mac/xbe_check.py" "$PORT_DATA/default.xbe" >/dev/null 2>&1 ||
@@ -123,6 +149,7 @@ step_app() {
   echo "PROGRESS 50 Assembling the app"
   bash "$PORT_KIT/mac/assemble_app.sh" "$PORT_WORK/nfsu1" "$PORT_KIT/libs" "$icon" "$PORT_WORK/app.new" \
     "$(cat "$PORT_KIT/$APP_VERSION_FILE")" || fail "The app could not be put together."
+  wait_for_game
 }
 
 # The 0.1.x installers kept the game's saves in <data>/UDATA and <data>/TDATA; the game now reads and writes
@@ -207,6 +234,11 @@ migrate_settings() {
 }
 
 step_finish() {
+  # The commit: the installer offers no Stop here, and a Stop signal sent just before is ignored from the first line,
+  # so the run never ends between the swap and the saves and settings move (the player would have the new app while
+  # the installer reports a rollback). Everything that can fail comes before the swap.
+  trap '' TERM INT
+  game_running && fail "$(quit_message)"
   # the build work goes; the new app waits in PORT_WORK/app.new for the swap
   find "$PORT_WORK" -mindepth 1 -maxdepth 1 ! -name app.new -exec rm -rf {} +
   [ -d "$PORT_WORK/app.new" ] || fail "The new app was not built."
@@ -214,11 +246,14 @@ step_finish() {
   # after the swap, so that nothing in them can cost the player the app
   migrate_saves
   migrate_settings "$(player_dir)/player/settings.ini"
+  # the signals stay ignored to the end of the script: Finish is the last step, and a Stop sent just before it began
+  # may still arrive; ending after the swap but before DONE would make the installer roll back the record only
 }
 
 # The old app is moved aside inside PORT_WORK, the new one renamed into place, then the old one deleted. Anything that
 # fails before the rename leaves the old app where it was. A Stop (TERM, INT) is ignored while the two moves run, and an
-# EXIT trap puts the old app back if the script ends with no app in place. app.old is not announced (a rollback must
+# EXIT trap puts the old app back if the script ends with no app in place. The Stop signals stay ignored after it: the
+# caller (step_finish) moves the saves and settings next, to the end of the script. app.old is not announced (a rollback must
 # never delete the only app), and PORT_APP is announced once the rename has worked.
 restore_old_app() {
   if [ ! -e "$PORT_APP" ] && [ -e "$PORT_WORK/app.old" ]; then mv "$PORT_WORK/app.old" "$PORT_APP"; fi
@@ -235,7 +270,6 @@ swap_app() {
   trap - EXIT
   rm -rf "$PORT_WORK/app.old"
   rmdir "$PORT_WORK" 2>/dev/null || true   # nothing is left in it
-  trap - TERM INT
 }
 
 # when sourced (by the tests), only the functions and the table are defined

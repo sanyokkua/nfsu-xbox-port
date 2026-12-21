@@ -1628,3 +1628,79 @@ are those of 0.2.4, so an upgrade needs none).
   step) for its N lines", tested); the Watch out text was cut in very narrow windows (shortened); the README overstated
   the 60 fps and 5x runs (reworded to the table). Not changed: with Picture "Screen" the advice uses the window's display
   while the renderer's shape uses the main display (a known issue in the README).
+
+## HP1 engine review and shared UX fixes (2026-12-21, 0.2.4, unreleased)
+
+The HP1 Xbox port fixed the open findings of several engine reviews (its PORTING 3w, range 39ef497..13068b2) and the
+shared overlay and installer problems found by the FlatOut sync (its 3x, 13068b2..f35becf). Taken here, branch
+`backport/hp1-3w-3x`: by `git apply` where NFSU's files matched HP1's, by hand where they differ.
+
+| HP1 item (commits) | NFSU | What was done |
+|---|---|---|
+| Lifter: CL shift/rotate that masks to 0 keeps the previous flags (d4e139e, 4d11a83) | taken, by hand | NFSU's lifter is older (no flag hand-off across calls): `_flags_read_after`, `_shift_zero_sites` (only in-function readers: jcc/setcc/cmovcc, lahf, adc/sbb/rcl/rcr, pushf, rep compares; after an inc/dec only CF), `_shift_zero_keep` and the counts, HP1's `test_shift_zero_flags.py` unchanged (4 of 5 fail with the sites switched off). Relift of the same disc: byte-identical to master's lift, 0 sites |
+| KeTickCount forward-only, 64-bit (4715e5b, 645c804) | taken | `ke_tick.h` is HP1's file; the tests (wrap through 0, stale samples, two writers across the wrap) in `test_kernel_parts` |
+| KeTickCount wrap (dcc6dfd) | already there | NFSU's `ke_tick.h` was HP1's file at 39ef497, which has it; now replaced by the 64-bit version |
+| Guest span RAM start (cfa8702) | taken | `GUEST_RAM_FIRST`, `guest_layout_windows`, test |
+| Wake hand-off (49c5d3e) | taken | the set sequence in `win32_compat.c`, `test_wakes` |
+| Step-lock pad row check (3f42751) | already there | NFSU's own `nfsu1_pad_row` already refused text after the fields, also after a CR; two tests added (junk after a CR, a CRLF row) |
+| Hitch profiler limits per flip period (511f17b, fa199c3) | taken | `hc_hitch_limits`, `hc_hitch_next`; the host limit is NFSU's `NFSU2_FPS_LIMIT` (HP1 reads `RECOMP_FPS_LIMIT`, which NFSU does not have; found by the review) |
+| Texture decoders 0x3A/0x3B/0x3C, G8B8, R6G5B5 (b1502e6, 3dad5d5) | taken | `nv2a_texel.h` is HP1's file; NFSU's texel switch was HP1's, so the move applied as it is; test in `test_kernel_parts` |
+| Signed-channel log (a9b5d0b) | taken | `[MTL] signed channels ... read unsigned` (render targets after the no-reader return, DXT, large, cube faces); none in the runs below |
+| settings.ini stores only changed rows (f97a7ed, 74210e3, af9a10c) | taken | `overlay/` is HP1's at f35becf (byte-identical). NFSU's Resolution Scale has no settings.ini key (the game keeps it in `nfsu1x_options.txt` once chosen), so its first-run step was not frozen here; the other rows now follow their defaults too. Table test: two starts with nothing changed write no row and never set the game's scale; it fails with master's overlay |
+| FlatOut step-list functions (f90e3be) | taken (unused) | in `resolution_scale.cpp`; NFSU keeps its own percent-step code in `nfsu1_options.cpp`, which already gives the same sizes |
+| Scale labels with shape + square-pixel width (e788785) | already there | NFSU's labels already widen the columns as `nv2a_post_surface_dims` does, from the renderer's live shape and `NFSU2_SQUARE` (0.2.4 review, `nfsu1_table` checks 853 and 1707 columns at 16:9); same rounding (to the nearest pixel) |
+| Pointer hidden only over the game content (5e114a7) | taken | `apple_cursor_over_game()` in `apple_window.m` |
+| Installer: Finish is whole, no Stop in the last step (a5017ec, 6f8612e, af9a10c) | taken | the Swift sources, tests and `fake_swap_steps.sh` are HP1's |
+| `install_steps.sh` game_running guard, signals ignored through Finish (5983904) | taken, by hand | NFSU's script is its own (bash settings migration, no `games/<id>/`): `game_running`, `wait_for_game` (end of App), refusals in Disc and Finish with "Quit NFS Underground first", TERM/INT ignored from the first line of Finish to the end; HP1's tests adapted (9 fail against the old script) |
+| `migrate_settings` retry test (3ee53ae) | not applicable | NFSU has no `migrate_settings.py`; its bash migration rewrites the file in one `mv` and is safe to run again (existing tests) |
+| Lake ripple map, HP1 docs | not applicable | HP1's game |
+
+**The APU wall clock (the Chamber of Secrets finding).** In CoS the APU runs on the host's wall clock, the game's sound
+emitters poll their sounds' end once a pass, and a slow host made a sound end some passes earlier: replays split under
+load (hpcos b484f27, 3a1c2c6 lock the APU to the presents in proof runs). NFSU's APU is the same wall-clock design
+(`apu_core.c`), so the seeded race was run with every core kept busy (`yes > /dev/null`) for part of the run:
+| Run (branch build) | Load | Host lateness | Against the quiet run |
+|---|---|---|---|
+| 30 fps | every core busy (10 × `yes`) from 60 to 180 s | 193 step gaps over 50 ms (quiet: 95), up to 107 dropped vblanks | identical, 4115 race steps |
+| 30 fps, master build | the same | | identical to master's quiet run (3664) and to the branch's (4170) |
+| 30 fps + `NFSU1_STALL=1000:3000` | 2 × the cores (20 × `yes`) from 60 to 180 s, a 3 s stall after green step 1000 | 332 gaps over 50 ms, one of 3.03 s | identical, 4050 race steps |
+| 60 fps tweak | 2 × the cores from 60 to 180 s | 608 step gaps over 33 ms (quiet: 62) | identical, 6730 race steps (also to master's quiet 60 fps run) |
+So NFSU's race state does not depend on the APU's timing (the race reads no sound state that decides anything), and
+the CoS lock is not ported (NFSU's APU has no fast-forward clock to lock to, and nothing to fix).
+
+**Evidence (2026-12-21, M1 Pro, other ports' sessions on the Mac at the same time).**
+- Determinism: the seeded race (`NFSU1_SEED=1234ABCD`, menus by `RECOMP_PAD_SCRIPT`, the race by `NFSU1_PAD_STEPS`,
+  `NFSU1_STEP_LOG`, 200 s, throwaway HOME on an APFS clone of the disc, under the shared game lock), master (76adbc5)
+  against the branch, compared from green step 0 in every field before `|` except `in=`, `clk=`, `c60=`: identical for
+  3664 race steps at 30 fps and 8329 with the 60 fps tweak; `NFSU1_SHOTS` at race steps 300, 600, 1200, 2000 and 3000
+  byte-identical at 30 fps. No `[DIV]`, signed-channel or shift-zero line in any run.
+- ctest 27/27 (new: `kernel_parts` KeTick wrap/threads, guest layout windows, texel decoders; `win32_compat` wakes;
+  `host_calc` hitch; `nfsu1_logic` CR rows; `nfsu1_table` untouched rows); overlay `compile_check.sh` (overlay_core,
+  resolution_scale 141 checks, example table 498, sdl2_key); installer Swift tests 143/143; repo Python tests 115;
+  lifter suite 600 passed (`test_shift_zero_flags.py` 5); fresh relift byte-identical to master's lift.
+- `tools/smoke.sh` 75 s: OK (menu frames looked at: the main menu and its profile prompt drawn correctly).
+- DMG `NFS-Underground-0.2.4.dmg` (5.8 MB), `tests/dmg_no_game_code.sh` PASS; a headless install from it into a throwaway
+  HOME: exit 0 in 181 s; two starts with nothing changed (45 s each): both chose the display's step (5x on 3456×2234),
+  `settings.ini` holds only its title line after each, and `nfsu1x_options.txt` was never written.
+- `tools/publish_check.sh` PASS.
+
+**Review (Codex, gpt-6.2-sol, high) of the diff.** Fixed: the hitch profiler read HP1's `RECOMP_FPS_LIMIT` (now
+`NFSU2_FPS_LIMIT`); the table test could take a real player folder from `NFSU1_PLAYER_DIR` and remove its settings.ini
+(now unset). Not changed here, all in code shared with HP1 and recorded for it: the game can still be started in the
+moment between Finish's check and the swap, and the new app is launchable before the saves and settings have moved
+(HP1's "Left" list); a legacy (0.1.x) upgrade whose record write fails after the swap may report a rollback (a full disk at that moment; not
+reproduced); `settings_save` re-reads the row table
+(the same pointer) while the menu draws, and NFSU's `overlay_game_rows` writes the scale row's default that
+`scale_row_update` also writes (the same value, from the same inputs); the shift-zero keep does not cover PF (`jp`/`jnp`
+after a CL shift lifts to the `_flags` fallback, as before), and a setter whose condition carries a comment is counted as
+a miss (a warning, never a wrong value): 0 sites in NFSU's lift either way; the hitch limits are computed once (a live
+60 fps switch keeps the old ones; diagnostic only).
+
+### Not verified
+
+- The pointer over the menu bar in a window and the installer's greyed Stop in Finish were not looked at on screen (code
+  and HP1's tests only); the running-game refusal was checked by the script tests, not with the real game.
+- The loaded runs used `yes` processes; other kinds of host pressure (memory, GPU, disk) were not tried. The Mac also had
+  other ports' sessions running.
+- Whether NFSU uploads any texture of the newly decoded formats (0x3A-0x3C, G8B8, R6G5B5) was not counted; the race
+  pictures are byte-identical, so the checked route does not.

@@ -16,6 +16,9 @@
 #include "guest_span.h"
 #include "launch_policy.h"
 #include "video_gamma.h"
+#include "nv2a_texel.h"
+#include <pthread.h>
+#include <sched.h>
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -368,29 +371,86 @@ static void test_video_gamma(void)
 }
 
 /* KeTickCount has two writers (the executor's ack pass and the 1 ms tick thread), each storing a GetTickCount()
- * it sampled a moment before: the later store must never put the clock back (audit 2026-12-20). */
+ * it sampled a moment before: the later store must never put the clock back (audit 2026-12-20), at the 2^32 ms wrap
+ * and after it, whatever the sample's age, and a published 0 is a value like any other (review 2026-12-21). */
 static void test_ke_tick_publish(void)
 {
-    volatile uint32_t t = 100;
-    ke_tick_publish(&t, 99);
-    CHECK(t == 100);                           /* a stale sample does not go back */
-    ke_tick_publish(&t, 100);
+    KeTick k = {0};
+    volatile uint32_t t = 0xDEADBEEFu;
+    ke_tick_publish(&k, &t, 100);              /* never written: the first sample lands, whatever the slot held */
     CHECK(t == 100);
-    ke_tick_publish(&t, 101);
+    ke_tick_publish(&k, &t, 99);
+    CHECK(t == 100);                           /* a stale sample does not go back */
+    ke_tick_publish(&k, &t, 100);
+    CHECK(t == 100);
+    ke_tick_publish(&k, &t, 101);
     CHECK(t == 101);
-    t = 0xFFFFFFF0u;
-    ke_tick_publish(&t, 5);                    /* forward across the 49.7-day wrap */
-    CHECK(t == 5);
-    ke_tick_publish(&t, 0xFFFFFFF0u);          /* and a stale one from before it stays out */
-    CHECK(t == 5);
-    t = 0;                                     /* never written, host up for more than 24.8 days: */
-    ke_tick_publish(&t, 0x90000000u);          /* the first sample still lands (it looked 2^31 behind) */
-    CHECK(t == 0x90000000u);
-    ke_tick_publish(&t, 0x90000000u - 5);      /* a sample a few ms stale still does not */
-    CHECK(t == 0x90000000u);
-    t = 0;                                     /* never written, host clock in the minute before the wrap: */
-    ke_tick_publish(&t, 0xFFFFFFFFu - 30000u); /* the first sample lands (it looked 30 s stale against the zero) */
-    CHECK(t == 0xFFFFFFFFu - 30000u);
+    ke_tick_publish(&k, &t, 1);                /* any age: not back */
+    CHECK(t == 101);
+    ke_tick_publish(&k, &t, 101 + 0x80000000ull); /* a real gap of 2^31 ms is forward (it read as stale mod 2^32) */
+    CHECK(t == 101u + 0x80000000u);
+
+    KeTick w = {0};
+    volatile uint32_t s = 0;
+    ke_tick_publish(&w, &s, 0xFFFFFFF0ull);
+    CHECK(s == 0xFFFFFFF0u);
+    ke_tick_publish(&w, &s, 0x100000000ull);   /* the guest's wrap lands exactly on 0 */
+    CHECK(s == 0);
+    ke_tick_publish(&w, &s, 0xFFFFFFF8ull);    /* a sample from before the wrap: 0 is a value, not "unset" */
+    CHECK(s == 0);
+    ke_tick_publish(&w, &s, 0xFFFFFFF0ull - 90000u); /* one from 90 s before the wrap: not back either */
+    CHECK(s == 0);
+    ke_tick_publish(&w, &s, 0x100000005ull);
+    CHECK(s == 5 && w.last == 0x100000005ull);
+
+    KeTick z = {0};
+    volatile uint32_t u = 7;
+    ke_tick_publish(&z, &u, 0);                /* the first sample is 0 */
+    CHECK(u == 0 && z.written);
+    ke_tick_publish(&z, &u, 0);
+    CHECK(u == 0);
+    ke_tick_publish(&z, &u, 1);
+    CHECK(u == 1);
+}
+
+/* Two writers at once, each publishing a sample of a shared clock it took a moment before (and then yields), across
+ * the wrap: a reader never sees the slot go back. */
+static volatile uint64_t s_tk_clock = 0xFFFF0000ull;
+static volatile uint32_t s_tk_slot;
+static volatile int s_tk_stop;
+static KeTick s_tk;
+
+static void *tk_writer(void *arg)
+{
+    (void)arg;
+    for (int i = 0; i < 200000; i++) {
+        uint64_t now = __atomic_add_fetch(&s_tk_clock, 1, __ATOMIC_SEQ_CST);
+        if (i % 7 == 0)
+            sched_yield();                     /* preempted between the sample and the publish */
+        ke_tick_publish(&s_tk, &s_tk_slot, now);
+    }
+    return NULL;
+}
+
+static void test_ke_tick_threads(void)
+{
+    pthread_t a, b;
+    ke_tick_publish(&s_tk, &s_tk_slot, s_tk_clock);
+    pthread_create(&a, NULL, tk_writer, NULL);
+    pthread_create(&b, NULL, tk_writer, NULL);
+    uint32_t prev = __atomic_load_n(&s_tk_slot, __ATOMIC_ACQUIRE);
+    int back = 0;
+    for (int i = 0; i < 2000000; i++) {
+        uint32_t v = __atomic_load_n(&s_tk_slot, __ATOMIC_ACQUIRE);
+        if ((int32_t)(v - prev) < 0)
+            back++;
+        prev = v;
+    }
+    pthread_join(a, NULL);
+    pthread_join(b, NULL);
+    CHECK(back == 0);
+    CHECK(s_tk_slot == (uint32_t)s_tk_clock);  /* the newest sample is the last word */
+    CHECK(s_tk.last == 0xFFFF0000ull + 400000ull);
 }
 
 /* A span counts as memory only in a window that is mapped (audit review 2026-12-20). */
@@ -414,8 +474,76 @@ static void test_guest_span(void)
     CHECK(guest_span_in(w, 4, 0xFFFFFFFFFFFFFFFEull, 4) == 0); /* wraps */
 }
 
+/* The layout's windows (xbox_GuestSpanMapped) start RAM at a fixed page, whatever thread asks: the GPU semaphore check
+ * used the calling thread's TIB (g_fs_base) as RAM's first byte, so on a thread whose TIB is high in the heap every word
+ * below it looked unmapped (review 2026-12-21). */
+static void test_guest_layout_windows(void)
+{
+    GuestWindow w[3 + 4];
+    const int mirrors[4] = { 1, 0, 1, 1 };
+    const uint64_t ram = 0x04000000u;
+    int n = guest_layout_windows(w, 0xF0000000u, 0x02000000u, 1, 0x80000000u, 0x04000000u, 1, ram, mirrors, 4);
+    CHECK(n == 7);
+    CHECK(guest_span_in(w, n, 0x00010000u, 4) == 1);           /* below any guest thread's TIB: RAM */
+    CHECK(guest_span_in(w, n, GUEST_RAM_FIRST, 4) == 1);
+    CHECK(guest_span_in(w, n, GUEST_RAM_FIRST - 4, 4) == -1);  /* page zero: in no window */
+    CHECK(guest_span_in(w, n, 0x03FFFFFCu, 4) == 1);
+    CHECK(guest_span_in(w, n, 0x04000010u, 4) == 1);           /* the first mirror, mapped */
+    CHECK(guest_span_in(w, n, 0x08000010u, 4) == 0);           /* the second, not mapped */
+    CHECK(guest_span_in(w, n, 0x80000000u, 4) == 1);           /* the contiguous window */
+    CHECK(guest_span_in(w, n, 0xF1FFFFFCu, 4) == 1);           /* the aperture, up to its mapped size */
+    CHECK(guest_span_in(w, n, 0xF2000000u, 4) == -1);
+}
+
+/* NV2A texel decoders (nv2a_texel.h). 0x3A is SZ_A8B8G8R8, which Xbox D3D uses for Q8W8V8U8 (HP1's lake ripple map):
+ * U in byte 0 (red), V byte 1 (green), W byte 2 (blue), Q byte 3 (alpha); it had no decoder and uploaded magenta.
+ * The pattern is placed by a Morton index written out here (x0 | y0 << 1 | x1 << 2 | y1 << 3 for a 4x4), not by the
+ * runtime's swizzle code, and read back through it. */
+static void test_nv2a_texel(void)
+{
+    uint32_t img[16], argb = 0;
+    for (uint32_t y = 0; y < 4; y++)
+        for (uint32_t x = 0; x < 4; x++) {
+            uint32_t m = (x & 1) | (y & 1) << 1 | (x & 2) << 1 | (y & 2) << 2;
+            uint8_t uu = (uint8_t)(x * 0x20 - 0x30), vv = (uint8_t)(0x90 + y), ww = (uint8_t)(x + 4 * y), qq = 0xC0;
+            img[m] = (uint32_t)uu | (uint32_t)vv << 8 | (uint32_t)ww << 16 | (uint32_t)qq << 24;
+        }
+    CHECK(nv2a_linear_twin(0x3A) == 0x3F);
+    for (uint32_t y = 0; y < 4; y++)
+        for (uint32_t x = 0; x < 4; x++) {
+            uint32_t uu = (uint8_t)(x * 0x20 - 0x30), vv = 0x90 + y, ww = x + 4 * y;
+            CHECK(nv2a_texel_linear(nv2a_linear_twin(0x3A), (const uint8_t *)img, swizzle_offset(x, y, 4, 4), &argb));
+            CHECK(argb == (0xC0000000u | uu << 16 | vv << 8 | ww));   /* A = Q, R = U, G = V, B = W */
+        }
+    /* the other two channel-swapped formats: bytes 0..3 = 11 22 33 44 */
+    {
+        const uint8_t px[4] = { 0x11, 0x22, 0x33, 0x44 };
+        CHECK(nv2a_linear_twin(0x3B) == 0x40 && nv2a_linear_twin(0x3C) == 0x41);
+        CHECK(nv2a_texel_linear(0x40, px, 0, &argb) && argb == 0x11223344u);   /* B8G8R8A8: A byte 0, R byte 1 */
+        CHECK(nv2a_texel_linear(0x41, px, 0, &argb) && argb == 0x11443322u);   /* R8G8B8A8: A byte 0, R byte 3 */
+    }
+    /* G8B8 (V8U8): byte 0 to blue and red, byte 1 to green and alpha */
+    {
+        const uint8_t gb[4] = { 0x81, 0x7F, 0x01, 0xFE };
+        CHECK(nv2a_linear_twin(0x28) == 0x17);
+        CHECK(nv2a_texel_linear(0x17, gb, 0, &argb) && argb == 0x7F817F81u);
+        CHECK(nv2a_texel_linear(0x17, gb, 1, &argb) && argb == 0xFE01FE01u);
+    }
+    /* R6G5B5 (L6V5U5): R6 bits 10..15, G5 5..9, B5 0..4; a negative 5-bit V (0x10) keeps the top bit of its byte */
+    {
+        const uint16_t rgb[2] = { (uint16_t)(63u << 10 | 0x10u << 5 | 0x0Fu), 0 };
+        CHECK(nv2a_linear_twin(0x27) == 0x37);
+        CHECK(nv2a_texel_linear(0x37, (const uint8_t *)rgb, 0, &argb));
+        CHECK(argb >> 24 == 0xFF && ((argb >> 16) & 0xFF) == 0xFF && ((argb >> 8) & 0xFF) == 0x84
+              && (argb & 0xFF) == 0x7B);   /* top bits repeated: 10000 -> 10000100, 01111 -> 01111011 */
+        CHECK(nv2a_texel_linear(0x37, (const uint8_t *)rgb, 1, &argb) && argb == 0xFF000000u);
+    }
+    CHECK(!nv2a_texel_linear(0x3A, (const uint8_t *)img, 0, &argb));   /* swizzled codes go through the twin */
+}
+
 int main(void)
 {
+    test_nv2a_texel();
     test_timer_table();
     test_timer_signal_order();
     test_vblank_hold();
@@ -427,7 +555,9 @@ int main(void)
     test_launch_policy();
     test_video_gamma();
     test_ke_tick_publish();
+    test_ke_tick_threads();
     test_guest_span();
+    test_guest_layout_windows();
     if (failures) {
         fprintf(stderr, "kernel_parts: %d failure(s)\n", failures);
         return 1;

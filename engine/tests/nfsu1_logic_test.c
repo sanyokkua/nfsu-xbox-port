@@ -271,9 +271,11 @@ static void test_pad_row(void)
     CHECK(!nfsu1_pad_row("6 000102030405060708090a0b0c0d0e0f10ff\n", &step, &race, pad));       /* no race */
     CHECK(!nfsu1_pad_row("x 1 000102030405060708090a0b0c0d0e0f10ff\n", &step, &race, pad));
     CHECK(!nfsu1_pad_row("6 1 000102030405060708090a0b0c0d0e0f10ff junk\n", &step, &race, pad));
+    CHECK(!nfsu1_pad_row("6 1 000102030405060708090a0b0c0d0e0f10ff\rjunk\n", &step, &race, pad));  /* junk after a CR */
     CHECK(!nfsu1_pad_row("99999999999999999999999 1 000102030405060708090a0b0c0d0e0f10ff\n", &step, &race, pad));
     CHECK(!nfsu1_pad_row("", &step, &race, pad));
     CHECK(step == 9);                                          /* nothing written on a bad row */
+    CHECK(nfsu1_pad_row("6 1 000102030405060708090a0b0c0d0e0f10ff\r\n", &step, &race, pad) && step == 6);  /* a CRLF row */
 }
 
 int main(void)
