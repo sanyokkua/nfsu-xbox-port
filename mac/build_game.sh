@@ -92,7 +92,10 @@ translate() {
   [ -f "$xbe" ] || die "The game's program (default.xbe) is missing."
   mkdir -p "$work"
   work="$(absolute "$work")"; kit="$(absolute "$kit")"; xbe="$(absolute "$xbe")"
-  if [ ! -f "$work/gen/.done" ]; then
+  # .done holds the digest of the lift's register model (recomp_types.h, recomp_cpu.h): a lift made by another kit is
+  # made again, as its generated code does not link against this kit's runtime.
+  local stamp; stamp="$(cat "$kit/lift/templates/runtime/recomp_types.h" "$kit/lift/templates/runtime/recomp_cpu.h" | shasum -a 256 | cut -d' ' -f1)"
+  if [ "$(cat "$work/gen/.done" 2>/dev/null)" != "$stamp" ]; then
     say 1 "Translating the game's program to C"
     rm -rf "$work/gen" "$work/tk"
     mkdir -p "$work/gen" "$work/tk"
@@ -116,7 +119,7 @@ translate() {
         lift_py -m tools.recomp "$xbe" --game-name "NFS Underground" --all --split 250 --gen-dir "$work/gen" \
           --exclude-manual "$com/src/nfsu1_hooks.c" --mmio-sections DSOUND,XPP -v ||
       die "The game's program could not be translated. Details: $(lift_lines | tail -n 2 | tr '\n' ' ')"
-    touch "$work/gen/.done"
+    echo "$stamp" > "$work/gen/.done"
   fi
   say 100 "Translated"
 }
