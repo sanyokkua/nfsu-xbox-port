@@ -1624,3 +1624,7 @@ are those of 0.2.4, so an upgrade needs none).
 - Not changed here: HP1's multi-game installer checks overlapping game ids case-sensitively (shared code, NFSU has one
   game; reported to the kit), and `[NSCursor setHiddenUntilMouseMoves:]` can hide the pointer while it is over another
   display in a windowed launch (same as HP1; a known limit).
+- Second pass on the final diff: the help said 8x "fills" a display taller than 3840 lines (fixed: "8x (the highest
+  step) for its N lines", tested); the Watch out text was cut in very narrow windows (shortened); the README overstated
+  the 60 fps and 5x runs (reworded to the table). Not changed: with Picture "Screen" the advice uses the window's display
+  while the renderer's shape uses the main display (a known issue in the README).

@@ -285,6 +285,9 @@ To remove the game, use **Remove** in the installer, or delete **NFS Underground
 - **Performance was measured on one M1 Pro.** Resolution Scale above 4x needs a fast Mac (see [Performance](#performance)).
 - **The first run picks the display's Resolution Scale (5x on a 16" MacBook Pro) and 16x filtering**; they look
   sharper than the Xbox; 1x and Off are the original. The first-run step was measured on one M1 Pro only.
+- **Resolution Scale's "best step" with Picture "Screen" on a second display** follows the display the window is on,
+  while the picture's shape follows the main display; the advice can then be one step high. A window launched on
+  another display may also hide the pointer there until the mouse moves.
 - **Objects still swap to simpler models in the distance**, as on the Xbox; Detail Distance moves the swaps farther out.
   Light glares look soft: that is the game's own halo and speed blur.
 - **The sound changes of 0.2.2** (output limiter, resampler, volume ramps) were measured, not yet listened to by a
