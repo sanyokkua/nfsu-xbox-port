@@ -1,5 +1,32 @@
 # Changelog
 
+## 0.2.4 (unreleased)
+
+Shared engine fixes from the Harry Potter and the Sorcerer's Stone Xbox port. Installed 0.2.x? Open the new installer and
+choose **Rebuild**: it does not ask for the disc again, it translates the game again (the register model changed), and
+your saves and settings stay.
+
+### For players
+
+- Races and pictures are unchanged: the seeded race is identical to 0.2.3 step by step at 30 fps and with the 60 fps tweak,
+  and the race pictures are byte-identical at 30 fps. Frame times in the checked race are the same as 0.2.3 (NFSU had no
+  stutter of its own there).
+
+### Technical
+
+- **Lifter**: div/idiv read the divisor first, divide at 8/16 bits and report a zero divisor or an overflow instead of
+  crashing; CL shifts and rotates by a count that masks to 0 change nothing; rol/ror/shift CF; byte-wide mul/imul; movsx
+  from bp/sp; CF/OF liveness across jumps. Lifter tests 595 passed, 0 failed.
+- **Guest registers in one thread-local block** (`RecompCpu`): one thread-local access per function instead of one per
+  register. `build_release.sh` and the installer lift again when the generated code is older.
+- **Kernel/runtime**: KeTickCount only moves forward; GPU semaphore writes checked, atomic; APU flags atomic; a Mach port
+  leak in `GlobalMemoryStatusEx`; the event hand-off holds a reference; the pad replay loader checks every row.
+- **Stutter fixes** (no change seen in NFSU): DPCs after the ISR, OHCI immediate passes, NtSetEvent hand-off, guest-lock
+  cancellation, the dispatcher clock every 256th call; `RECOMP_HITCH_PROF` and `tools/hitch_report.py` for diagnosis.
+- **Renderer**: PROJECT3D divides by q, bump-environment stages and signed texture channels (HP1's lake). NFSU never uses
+  them (counted: 0 of 22 million stage set-ups).
+- Details and evidence: `docs/PORTING.md`, "Backport from Harry Potter and the Sorcerer's Stone".
+
 ## 0.2.3 (2026-12-20)
 
 Installed 0.2.x? Open the new installer and choose **Rebuild**: it does not ask for the disc again, and your saves and

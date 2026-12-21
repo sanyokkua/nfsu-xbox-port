@@ -1443,3 +1443,102 @@ Sound heard by a person; a full Career; the network and dashboard paths (not rea
 running; FlatOut's later review notes on shared code that apply here too and were not changed (FPREM quotient bits when
 the division rounds up, an fprem between fcomi and its branch, the gamma generation counter read without a lock,
 direction repeat kept across a zone jump in the menu).
+
+## Backport from Harry Potter and the Sorcerer's Stone (2026-12-21, 0.2.4, unreleased)
+
+The HP1 Xbox port ([hp1-xbox-port](https://github.com/sanyokkua/hp1-xbox-port), main at a801108) took this engine family
+and fixed shared code during its play tests: a lifter and runtime audit, its stutters and its lake. Each change was
+brought over as its own commit with its tests (cherry-picked where the files matched, by hand where NFSU's older code
+differs). Not taken: HP1's game code and HP1-only docs, and the fixes for code NFSU does not have: the render-target
+view cache and its `RECOMP_PB_CLEAR_LATCH` switch (NFSU's renderer has no alpha-1 view cache or clear latch), the DPC
+busy count (NFSU's kernel has no `xbox_Nv2aDpcBusy`), the APU fast-forward throttle, HP1's window/display code and its
+`RECOMP_MTL_BUMP_LOG` dev log.
+
+**Proof method.** As in the FlatOut backport: the seeded Quick Race route (`NFSU1_SEED=1234ABCD`, `NFSU1_PAD_STEPS`,
+`NFSU1_STEP_LOG`, 200 s, every run in a throwaway HOME on an APFS clone of the disc), step logs compared from green step
+0 in every field before `|` except `in=`, `clk=`, `c60=`; `NFSU1_SHOTS` at race steps 300, 600, 1200, 2000 and 3000.
+
+### Lifter (audit)
+
+div/idiv read the divisor before writing and divide at 8 and 16 bits; a zero divisor or a quotient overflow calls
+`recomp_div_fault` (here in `nfsu1_hooks.c`: reported at the 1st, 10th and 100th hit of a site, `RECOMP_UNIMPL_TRAP`
+stops) instead of crashing the host; a shift or rotate by CL whose count masks to 0 changes nothing (x86), CF of rol/ror
+and shifts, one-operand mul/imul at byte width, movsx from bp/sp, CF/OF liveness of mul/imul/rol/ror across jumps.
+Relift of the same disc: 12,948 functions (unchanged); against master 9,485 changed lines once the register-block
+`#undef/#define` lines are left out: 642 CL-shift guards, 230 div/idiv sites (153 idiv, 77 div, all 32-bit), imul
+multiplying unsigned (same low half), rol/ror/shift CF. Lifter tests 595 passed, 0 failed (0.2.3: 555 passed, 11 failed;
+the 11 were fixed upstream).
+
+### Guest registers in one block
+
+The guest registers (`g_eax` .. `g_esp`, `g_seh_ebp`, the x87 control state, `fs` base) are one thread-local struct
+`RecompCpu g_recomp_cpu` (`recomp_cpu.h`); the old names are macros, so a function does one thread-local access instead
+of one per register. Code that declared `extern RECOMP_TLS uint32_t g_*` was changed (`nfsu1_main.c`, `nfsu1_hooks.c`).
+The initial values are NFSU's old ones (`fs` base `XBOX_TIB_MAIN`, FPU control 0x037F, `fp_cc` 0x4000).
+`tools/build_release.sh` lifts again when `engine/gen` holds the old register model or a lift that stopped half way; the
+installer's `gen/.done` now holds the digest of the register headers, so a Rebuild after updating lifts again.
+
+### Kernel and runtime
+
+KeTickCount only moves forward and its first sample is taken also near the 32-bit wrap; the GPU semaphore word is
+written only where guest memory is mapped, atomically, by `memcpy`; the APU's pause flags atomic and its idle thread
+re-checks every 10 ms; `GlobalMemoryStatusEx` drops its host-port reference (a Mach port leak); the overlay closes a
+second SDL open of a pad; `nv2a_vsh`'s culling fast form only takes constant indices in range; the pad replay loader
+checks every row (`nfsu1_pad_row`, unit-tested) and turns the replay off on a bad row instead of reading past it.
+
+### Stutter fixes
+
+DPCs queued by an ISR off the timer thread run when the ISR returns; the OHCI controller runs a pass at once when the
+driver fills a list, retries a stuck pass and owes the periodic list per tick; NtSetEvent hands the guest lock to the
+woken thread until the event's satisfied-wait count moves; cancellation is off only around the guest-lock wait; the
+kernel dispatcher reads the clock every 256th call. `RECOMP_HITCH_PROF=<file>` (off by default) and
+`tools/hitch_report.py` (with a test) sample every thread while a flip is late.
+
+### Renderer (HP1's lake)
+
+PROJECT3D texture stages divide by q, BUMPENVMAP and BUMPENVMAP_LUMINANCE stages perturb the next stage's coordinates,
+and textures whose filter word marks signed channels are uploaded as RGBA16Float (signed). NFSU's renderer is older than
+HP1's (no texgen mask or fog unit), so this was ported by hand (`mtl_translate.c`, `mtl_render.m`, `mtl_util.c`) with
+HP1's tests (test_mtl_translate 209 checks, test_mtl_util 50, 0 failures). **NFSU does not use any of it**: a temporary
+counting build (not committed) over the seeded route counted 22 million texture-stage set-ups with 0 PROJECT3D (mode 2)
+stages, 0 bump or bump-luminance stages and 0 textures with signed channels. So the change cannot alter NFSU's picture;
+the race pictures below confirm it.
+
+### Review (Codex, gpt-6.2-sol) and what was changed
+
+Fixed: the event hand-off's waiter and wake counts take a reference on the event (a close could free it while the setter
+polled with the guest lock let go); the semaphore span check caps the tiled window at the size the view is mapped; a
+signed cube texture records its signed channels for a bump stage; the two build paths above lift again after a half-way
+or older lift. Not changed (shared with HP1, reported upstream, no effect seen here): a CL shift whose count masks to 0
+still lets the next branch read that shift's flags (as before this backport: the old unguarded shift did the same); the
+bump stage reaches the older texture decoder, which has no V8U8/G8B8/X8L8V8U8 cases (unused in NFSU, above); KeTickCount
+publication of 0 at the wrap looks unset; the hitch profiler can join two normal frames into one hitch; the replay
+loader does not check that steps rise (files come from the recorder, in order).
+
+### Evidence (2026-12-21, M1 Pro; other ports' runs on the machine at the same time)
+
+- **Race**: six branch runs at 30 fps against master: **identical up to green step 4035** (the last step both 200 s runs
+  reached; 3905 in one shorter run); two at 60 fps with the tweak: identical up to green steps 5531 and 5048 (master against master: 4994).
+- **Pictures**: the five race shots byte-identical at 30 fps. At 60 fps the step-300 shot differs from master by 644 and
+  856 pixels (largest channel difference 2); two master runs differ the same way (975 pixels, 2), so it is run-to-run,
+  not the change; the other four are byte-identical.
+- **Tests**: ctest 25/25, lifter 595 passed, `nfsu1_logic_test` (with `test_pad_row`), repo Python tests 7/7,
+  `publish_check` PASS. Smoke 75 s: clean exit, menus drawn; `[UNIMPL]` lines the same as master (50).
+- **Frame times** (game lock, master and branch alternated, flips after the first 300, 200 s seeded race):
+
+  | run | flips >= 50 ms | >= 100 ms | p99 ms | p99.9 ms | max ms |
+  |---|---|---|---|---|---|
+  | master 1 / 2 | 15 / 11 | 2 / 0 | 33.8 / 33.7 | 72.1 / 73.2 | 120.3 / 83.5 |
+  | master 3 / 4 | 5 / 5 | 0 / 0 | 33.5 / 33.9 | 33.9 / 34.4 | 80.3 / 67.6 |
+  | branch 3 / 4 | 6 / 5 | 1 / 0 | 33.6 / 33.6 | 34.4 / 33.8 | 504.4 / 73.0 |
+
+  The five 63-80 ms flips of every run are the `NFSU1_SHOTS` captures (a 3413x1920 BMP written at each). The 504 ms flip
+  of branch run 3 is a single one; run 4 has none. NFSU had no stutter of its own in this route, so the stutter fixes
+  show no gain here; they do not cost either. Branch runs 1 and 2 had `RECOMP_HITCH_PROF` on (143 and 48 flips >= 50
+  ms): at 30 fps every 33 ms frame passes the profiler's 25 ms threshold, so it samples on every frame and makes its own
+  hitches. Use it at 60 fps, or read its numbers knowing that.
+
+### Not verified
+
+A person playing this build; the bump and signed-texture paths in NFSU (never used); the div fault path (no zero divisor
+in the route: no `recomp_div_fault` line); the replay loader with a recorded file (the route uses `NFSU1_PAD_STEPS`).
