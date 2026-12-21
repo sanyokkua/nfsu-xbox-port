@@ -208,5 +208,5 @@ between green step 300 and the race's last step (the step log's clock mapped to 
 
 `GAME_SCALE_SMOOTH_MAX` = 7 (first run) and `GAME_SCALE_SMOOTH_MAX_60` = 2 (the help with the 60 fps tweak) in
 `engine/CMakeLists.txt`. On the 16" MacBook Pro the first run is 5x, below the cap; the cap binds on displays that want 8x
-(more than 3413 lines at 16:9, e.g. a 6K display). The owner's 0.2.1 play test held 60 fps at 3x; this route's busiest
+(more than 3360 lines, 7x's own, e.g. a 6K display). The owner's 0.2.1 play test held 60 fps at 3x; this route's busiest
 parts do not at 3x on the same Mac: the 60 fps help now says so. Not measured: other Macs, a window, an idle Mac.

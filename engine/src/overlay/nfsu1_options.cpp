@@ -190,9 +190,8 @@ static OverlayRow g_rows[] = {
   {OV_GRAPHICS, 0, "Resolution Scale",
    "Draws the game at a multiple of the Xbox's own 640×480: real extra detail, not a stretched picture.",
    "A sharper picture in races and menus.",   /* rewritten each frame by scale_row_update */
-   "Bigger steps need a faster Mac (8x: about 1 GB of graphics memory); if it cannot keep up, the whole game runs "
-   "slower. On an M1 Pro, in a race: 30 fps holds up to 7x; with 60 fps, 2x holds and 3x dips in busy parts. "
-   "Movies keep their size. Also in Options > Camera.",
+   "Bigger steps need a faster Mac (8x: 1 GB of graphics memory); if it cannot keep up, the game runs slower. "
+   "M1 Pro race: 30 fps up to 7x; 60 fps up to 2x. Also in Options > Camera.",
    k_scale, N_SCALE, SCALE_UNKNOWN /* the display's best step: overlay_game_rows */, 0, 0, 0, 0, 0, get_scale, set_scale,
    0, 0, scale_row_update},
   {OV_GRAPHICS, 0, "Picture",
@@ -336,8 +335,9 @@ static int scale_row_update(void) {
   if (best < 0) {
     see += " The display size is unknown, so no step is marked as best.";
   } else if (cap >= 0 && best > cap) {                 // the display wants more than the Mac keeps smooth in a race
-    std::string need = disp + " would need " + k_scale_name[best] + " to fill its " + std::to_string(lines) +
-                       " lines, which drops frames in busy races.";
+    std::string need = disp + " would need " + k_scale_name[best] +
+                       (scale_lines(best) >= lines ? " to fill its " : " (the highest step) for its ") +
+                       std::to_string(lines) + " lines, which drops frames in busy races.";
     if (chosen == cap) see += std::string(" This is the best step for ") + rate + ": " + need;
     else see += std::string(" Best for ") + rate + ": " + k_scale_name[cap] + "; " + need;
     if (chosen > cap) see += std::string(" Steps above ") + k_scale_name[cap] + " can drop frames there.";

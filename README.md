@@ -243,10 +243,11 @@ Measured on a MacBook Pro M1 Pro (32 GB), macOS 27, 3456x2234 display, in races:
   of lights or particles (smoke, sparks) it dipped to about 50 fps, and the game slowed a little with it. At 30 fps, 6x
   holds (measured above); the player expects 8x to feel fine at 30 fps too, though the bench shows it about 8 % slow.
   **Advice:** with 60 fps choose 3x, or 4x if short dips are fine; at 30 fps up to 7x.
-- **The first-run cap (2026-12-21, 0.2.4):** the same seeded race at each step, 30 fps: up to 7x every frame on time (p99
-  33.5 to 33.7 ms, no second under 29 frames, two runs at 7x); 8x dropped frames in each of three runs (a second at 11 to
-  22 frames). So a first run picks at most 7x (this Mac's 16:10 panel gets 5x). With the 60 fps tweak, in that race: 2x
-  held 60, 2.5x to 4x fell to about 30 fps for some seconds in the busiest parts (the menu's help says "2x" for 60 fps;
+- **The first-run cap (2026-12-21, 0.2.4):** the same seeded race at each step, 30 fps: 4x to 7x kept time (p99 33.5 to
+  33.7 ms, no second under 29 frames; one of two 5x runs dropped frames while other work ran on the Mac, the repeat held;
+  both 7x runs held); 8x dropped frames in each of three runs (a second at 11 to 22 frames). So a first run picks at most 7x (this Mac's 16:10 panel gets 5x). With the 60 fps tweak, in that race: 2x
+  kept p99 at 17.2 ms with one late frame per run (so not a clean pass); 2.5x dropped to 45 fps in its slowest second,
+  3x and 4x to about 30 fps for some seconds in the busiest parts (the menu's help says "2x" for 60 fps;
   the play test above found 3x fine).
 - Each scale gives exactly the same race (checked step by step).
 - Install: 2 minutes 14 seconds. The game itself (the process) peaks at about 0.47 GB of memory.

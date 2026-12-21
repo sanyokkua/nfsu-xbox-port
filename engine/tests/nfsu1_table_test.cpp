@@ -256,7 +256,8 @@ int main() {
     g_opt[1] = 9;
     rs->visible();
     if (cap >= 0 && cap < 9)
-      CHECK(has(rs->see, "would need 8x") && has(rs->see, (std::string("Steps above ") + names[cap]).c_str()));
+      CHECK(has(rs->see, "would need 8x (the highest step) for its 4320 lines") &&   // 8x draws 3840: it cannot fill 4320
+            has(rs->see, (std::string("Steps above ") + names[cap]).c_str()));
     else
       CHECK(has(rs->see, "This is the best step for this display"));
     g_disp_w = g_disp_h = 0;
