@@ -6,6 +6,9 @@
 volatile int nv2a_vk_scale_pct, nv2a_vk_cube_maps, nv2a_vk_fxaa, nv2a_vk_aniso, nv2a_vk_square;
 #include "../src/nfsu1_options_game.c"
 
+static int g_first_run = 4;                 /* the settings menu's first-run step (nfsu1_options.cpp): 3x here */
+int nfsu1_scale_first_run(void) { return g_first_run; }
+
 #include <unistd.h>
 
 static int s_failed;
@@ -25,10 +28,24 @@ int main(void)
     char dir[] = "/tmp/nfsu1-opt-XXXXXX", text[512];
     if (!mkdtemp(dir) || chdir(dir)) return 2;
 
-    /* no file, no variable: the game's own defaults, the ones the overlay table's `def` must name (nfsu1_table_test) */
+    /* a saved scale wins over the first-run step */
     unsetenv("RECOMP_GL_SCALE");
+    put_file("scale=250\n");
     nfsu1_options_load();
-    CHECK(!strcmp(nfsu1_row_text(0), "On") && !strcmp(nfsu1_row_text(1), "4x") && !strcmp(nfsu1_row_text(2), "On"));
+    CHECK(nfsu1_option_get(1) == 3 && nv2a_vk_scale_pct == 250);
+    remove("nfsu1x_options.txt");
+    s_scale_saved = 0;
+    s_choice[ROW_SCALE] = 2;
+    /* a first-run step out of range keeps 2x */
+    g_first_run = 10;
+    nfsu1_options_load();
+    CHECK(nfsu1_option_get(1) == 2 && nv2a_vk_scale_pct == 200);
+    g_first_run = 4;
+
+    /* no file, no variable: the game's own defaults, the ones the overlay table's `def` must name (nfsu1_table_test);
+     * the scale is the settings menu's first-run step */
+    nfsu1_options_load();
+    CHECK(!strcmp(nfsu1_row_text(0), "On") && !strcmp(nfsu1_row_text(1), "3x") && !strcmp(nfsu1_row_text(2), "On"));
     CHECK(!strcmp(nfsu1_row_text(3), "16x") && !strcmp(nfsu1_row_text(4), "On"));
     nv2a_vk_scale_pct = 0;                  /* as at process start, for the RECOMP_GL_SCALE case below */
 

@@ -28,9 +28,21 @@ volatile float nfsu1_detail_distance = -1.0f;
 volatile int nfsu1_fps60_want = -1;
 static std::string g_picture;
 void nfsu1_picture_set(const char *screen) { g_picture = screen; }
+static double g_aspect = 16.0 / 9.0;
+double xbox_video_aspect(void) { return g_aspect; }
 }
 
+// The display the game opens on (the host's native pixels); 0 = unknown, as before the host has read it.
+static int g_disp_w, g_disp_h;
+int overlay_host_display_pixels(int *w, int *h) {
+  if (!g_disp_w || !g_disp_h) return 0;
+  *w = g_disp_w; *h = g_disp_h;
+  return 1;
+}
+extern "C" int nfsu1_scale_first_run(void);
+
 static bool filled(const char *s) { return s && *s; }
+static bool has(const char *s, const char *part) { return s && std::strstr(s, part) != nullptr; }
 static const OverlayRow *find(const char *label) {
   int n = 0;
   const OverlayRow *rows = overlay_game_rows(&n);
@@ -174,7 +186,7 @@ int main() {
   // The defaults, one by one (docs/settings-audit.md): the Xbox's own value where the game had the setting, otherwise the
   // port's choice. The game-owned rows must also name the game's own defaults (nfsu1_options_test).
   static const char *const defaults[][2] = {
-    {"Display mode", "Full Screen"}, {"Resolution Scale", "4x"}, {"Picture", "16:9"}, {"Show FPS", "Off"}, {"FPS Corner", "Top left"}, {"FPS Size", "Medium"},
+    {"Display mode", "Full Screen"}, {"Resolution Scale", GAME_SCALE_SMOOTH_MAX == 1 ? "1x" : "2x"}, {"Picture", "16:9"}, {"Show FPS", "Off"}, {"FPS Corner", "Top left"}, {"FPS Size", "Medium"},
     {"Anti-Aliasing", "On"}, {"Anisotropic Filtering", "16x"}, {"Square Pixels", "On"}, {"Car Reflections", "On"},
     {"Detail Distance", "4x"},
     {"Gamma", "Original"}, {"Effects", "Off"}, {"Master Volume", "100%"}, {"60 fps", "Off"},
@@ -182,6 +194,77 @@ int main() {
   for (const auto &d : defaults) {
     const OverlayRow *r = find(d[0]);
     CHECK(r != nullptr && std::string(r->choices[r->def]) == d[1]);
+  }
+
+  // Resolution Scale starts at the best step for the display the game opens on (480 lines; Picture 16:9 before the
+  // settings load), no higher than the step measured smooth in a race at 30 fps (GAME_SCALE_SMOOTH_MAX); 2x when the
+  // display is unknown. The game reads the same step (nfsu1_scale_first_run) when nfsu1x_options.txt has no scale.
+  {
+    static const char *const names[] = {"1x", "1.5x", "2x", "2.5x", "3x", "4x", "5x", "6x", "7x", "8x"};
+    static const int pct[] = {100, 150, 200, 250, 300, 400, 500, 600, 700, 800};
+    int cap = -1;
+    for (int i = 9; GAME_SCALE_SMOOTH_MAX > 0 && i >= 0 && cap < 0; i--)
+      if (pct[i] <= GAME_SCALE_SMOOTH_MAX * 100) cap = i;
+    auto capped = [cap](int c) { return cap >= 0 && c > cap ? cap : c; };
+    unsetenv("NFSU2_SCREEN");
+    const OverlayRow *rs = find("Resolution Scale");
+    CHECK(rs->n == 10 && rs->def == capped(2) && nfsu1_scale_first_run() == rs->def);          // unknown: 2x
+    g_disp_w = 3456; g_disp_h = 2234;                                                          // MacBook Pro 16"
+    rs = find("Resolution Scale");
+    CHECK(rs->def == capped(6) && nfsu1_scale_first_run() == rs->def);                         // 1944 lines: 5x
+    g_disp_w = 2560; g_disp_h = 1440;
+    CHECK(find("Resolution Scale")->def == capped(4));                                         // 3x
+    g_disp_w = 1920; g_disp_h = 1080;
+    CHECK(find("Resolution Scale")->def == capped(3));                                         // 2.5x: 1200 lines
+    g_disp_w = 1680; g_disp_h = 1050;
+    CHECK(find("Resolution Scale")->def == capped(2));                                         // 16:9: 945 lines: 2x
+    setenv("NFSU2_SCREEN", "4:3", 1);
+    CHECK(find("Resolution Scale")->def == capped(2));         // the row's default (Reset all) is at the default Picture
+    CHECK(nfsu1_scale_first_run() == capped(3));               // the game's first run reads the saved one: 1050 lines: 2.5x
+    unsetenv("NFSU2_SCREEN");
+    // each choice names its size and tier; the help names the chosen step's and the best one for the display
+    g_disp_w = 2560; g_disp_h = 1440;
+    rs = find("Resolution Scale");
+    g_opt[1] = 4;                                                                              // 3x
+    CHECK(rs->visible && rs->visible() == 1);
+    CHECK(std::string(rs->choices[0]) == "1x  640\xC3\x97" "480  SD");
+    CHECK(std::string(rs->choices[1]) == "1.5x  960\xC3\x97" "720  HD");
+    CHECK(std::string(rs->choices[4]) == "3x  1920\xC3\x97" "1440  2K");
+    CHECK(std::string(rs->choices[5]) == "4x  2560\xC3\x97" "1920  2K");
+    CHECK(std::string(rs->choices[9]) == "8x  5120\xC3\x97" "3840  4K");
+    g_opt[4] = 1;                                                                              // Square Pixels: 16:9 columns
+    rs->visible();
+    CHECK(std::string(rs->choices[0]) == "1x  853\xC3\x97" "480  SD" && std::string(rs->choices[2]) == "2x  1707\xC3\x97" "960  HD");
+    g_aspect = 4.0 / 3.0;                                                                      // the renderer's shape
+    rs->visible();
+    CHECK(std::string(rs->choices[0]) == "1x  640\xC3\x97" "480  SD");
+    g_aspect = 16.0 / 9.0;
+    setenv("NFSU2_SQUARE", "0", 1);                                                            // not allowed: 4:3 columns
+    rs->visible();
+    CHECK(std::string(rs->choices[0]) == "1x  640\xC3\x97" "480  SD");
+    unsetenv("NFSU2_SQUARE");
+    g_opt[4] = 0;
+    rs->visible();
+    CHECK(has(rs->see, "3x = 1920\xC3\x97" "1440 (2K QHD 1440p).") && has(rs->see, "This is the best step for this display"));
+    g_opt[1] = 3;                                                                              // 2.5x
+    rs->visible();
+    CHECK(has(rs->see, "2.5x = 1600\xC3\x97" "1200 (Full HD 1080p).") && has(rs->see, "Best for this display (2560\xC3\x97" "1440 pixels): 3x"));
+    g_opt[1] = 7;                                                                              // 6x
+    rs->visible();
+    CHECK(has(rs->see, "Steps above it only smooth edges"));
+    g_disp_w = 7680; g_disp_h = 4320;                                                          // an 8K display
+    g_opt[1] = 9;
+    rs->visible();
+    if (cap >= 0 && cap < 9)
+      CHECK(has(rs->see, "would need 8x (the highest step) for its 4320 lines") &&   // 8x draws 3840: it cannot fill 4320
+            has(rs->see, (std::string("Steps above ") + names[cap]).c_str()));
+    else
+      CHECK(has(rs->see, "This is the best step for this display"));
+    g_disp_w = g_disp_h = 0;
+    rs->visible();
+    CHECK(has(rs->see, "The display size is unknown"));
+    g_opt[1] = 0;
+    (void)names;
   }
 
   // every section draws with every row focused

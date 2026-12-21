@@ -788,9 +788,10 @@ void act(Act a) {
   switch (a) {
     // The three zones (sections, a section's rows, the Exit Game / Close Menu bar): LB jumps to the sections, RB to the
     // bar on Close Menu, Back goes one zone up (rows and bar to the sections, the sections close the menu).
-    case ACT_PREV: c.zone = ZONE_SECTIONS; break;
-    case ACT_NEXT: c.zone = ZONE_BAR; c.bar = 1; break;
-    case ACT_BACK: if (c.zone == ZONE_SECTIONS) menu_close(); else c.zone = ZONE_SECTIONS; break;
+    // A zone change latches a held direction, so it does not repeat on into the new zone.
+    case ACT_PREV: if (c.zone != ZONE_SECTIONS) { c.zone = ZONE_SECTIONS; hold_latch(); } break;
+    case ACT_NEXT: if (c.zone != ZONE_BAR) hold_latch(); c.zone = ZONE_BAR; c.bar = 1; break;
+    case ACT_BACK: if (c.zone == ZONE_SECTIONS) menu_close(); else { c.zone = ZONE_SECTIONS; hold_latch(); } break;
     case ACT_UP: move(-1); break;
     case ACT_DOWN: move(1); break;
     case ACT_LEFT: change(-1); break;
@@ -932,6 +933,9 @@ __attribute__((weak)) void overlay_host_open_folder(const char *path) {
   std::thread([pid] { int status; waitpid(pid, &status, 0); }).detach();   // reap it: no zombie
 }
 
+__attribute__((weak)) int overlay_host_display_pixels(int *, int *) { return 0; }   // unknown display
+__attribute__((weak)) void overlay_host_cursor(int) {}                          // SDL_ShowCursor alone
+
 }  // extern "C"
 
 ov::InputMap *overlay_input_map(void) { return &core().map; }
@@ -939,6 +943,11 @@ ov::InputMap *overlay_input_map(void) { return &core().map; }
 void overlay_set_dead_zone(float zone) {
   std::lock_guard<std::mutex> g(core().lock);
   core().map.dead_zone = zone;
+}
+
+void overlay_set_stick_range(int on) {
+  std::lock_guard<std::mutex> g(core().lock);
+  core().map.stick_range = on != 0;
 }
 
 int overlay_input_read(ov::ConsoleValue *out) {

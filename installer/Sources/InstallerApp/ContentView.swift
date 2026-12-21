@@ -10,6 +10,7 @@ struct ContentView: View {
     var body: some View {
         let m = state.model
         VStack(alignment: .leading, spacing: 0) {
+            if state.showList { GamesView() } else {
             switch m.screen {
             case .starting, .choose: ChooseView()
             case .found: FoundView()
@@ -21,8 +22,9 @@ struct ContentView: View {
             case .stopped: StoppedView()
             case .alreadyInstalled: AlreadyInstalledView()
             case .cannotManage: CannotManageView()
-            case .removing: BusyView(text: "Removing \(m.config.title)…")
+            case .removing: BusyView(text: "Removing \(m.game.title)…")
             case .removed: RemovedView()
+            }
             }
         }
         .padding(24)
@@ -210,7 +212,9 @@ struct FoundView: View {
         switch p.verdict {
         case .ok: return "This port can use it."
         case .wrongEdition: return "This is not the edition this port supports."
-        case .wrongGame: return "This is a \(m.config.platform) disc, but not \(m.config.title)."
+        case .wrongGame: return m.config.isMultiGame ? "This is a \(m.config.platform) disc, but not a game this installer supports."
+                                                     : "This is a \(m.config.platform) disc, but not \(m.config.title)."
+        case .notReady: return "\(p.game.isEmpty ? "This game" : p.game) cannot be installed yet."
         case .notPlatform: return "This is not a \(m.config.platform) disc."
         case .incomplete: return "\(p.missing.count) of \(p.expected.count) expected files are missing."
         case .unreadable: return "This could not be read."
@@ -233,7 +237,7 @@ struct PathsView: View {
     @EnvironmentObject var state: AppState
 
     var body: some View {
-        let m = state.model, c = m.config
+        let m = state.model, c = m.game
         let rows: [(String, String, PortConfig.Target, String, String)] = [
             ("App", "app", c.targets.app, m.targets.app, "The game you open from Launchpad and Applications."),
             ("Game data", "data", c.targets.data, m.targets.data, "A copy of your disc's files and the translated game.\(c.spaceNeededMB > 0 ? " About \(DiskInfo.format(Int64(c.spaceNeededMB) * 1_000_000))." : "")"),
@@ -279,7 +283,7 @@ struct InstallingView: View {
 
     var body: some View {
         let m = state.model
-        Heading(title: rollback ? "Stopping and cleaning up" : "Installing \(m.config.title)",
+        Heading(title: rollback ? "Stopping and cleaning up" : "Installing \(m.game.title)",
                 lead: rollback ? "Removing everything this installer wrote. Your disc image is not touched."
                                : "You can keep using your Mac. Stop at any time; nothing is left behind.")
         HStack { Text(rollback ? "Rolling back" : "Overall"); Spacer(); Text("\(Int(m.overall * 100))%") }.font(.callout)
@@ -372,7 +376,7 @@ struct DoneView: View {
     @EnvironmentObject var state: AppState
     var body: some View {
         let m = state.model
-        CenterMessage(symbol: "checkmark.circle.fill", color: .green, title: "\(m.config.title) is ready",
+        CenterMessage(symbol: "checkmark.circle.fill", color: .green, title: "\(m.game.title) is ready",
                       text: "Installed in \(duration(m.doneSeconds)). Your saves and logs are in the player folder. "
                           + "Play it from Applications: this installer is not needed for that and is safe to delete. "
                           + "To update or remove the game later, open the installer from its disk image again.")
@@ -437,7 +441,7 @@ struct AlreadyInstalledView: View {
         let m = state.model, c = m.config
         let inst = m.existing
         let changes = Changelog.newer(than: m.isLegacy ? "0.0.0" : (inst?.portVersion ?? c.version), in: state.changelog)
-        Heading(title: "\(c.title) is already installed", lead: "What would you like to do?")
+        Heading(title: "\(m.game.title) is already installed", lead: state.notice ?? "What would you like to do?")
         HStack(spacing: 12) {
             card("Installed", inst?.portVersion ?? "", inst.map { prettyDate($0.installedAt) } ?? "", highlight: false)
             card("This installer", c.version + (m.installerIsNewer ? "  (newer)" : ""), "", highlight: m.installerIsNewer)
@@ -463,6 +467,7 @@ struct AlreadyInstalledView: View {
             Button(m.rebuildLabel) { state.install() }.keyboardShortcut(.defaultAction)
             Button(m.showInfo ? "Hide info" : "Show info") { state.model.showInfo.toggle() }
             Button("Remove…") { state.askRemove() }
+            if c.isMultiGame { Button("Back") { state.startAgain() } }
             Button("Close, change nothing") { NSApp.terminate(nil) }
         }.padding(.top, 12)
         if m.showInfo, let i = inst {
@@ -502,8 +507,10 @@ struct AlreadyInstalledView: View {
 struct CannotManageView: View {
     @EnvironmentObject var state: AppState
     var body: some View {
-        CenterMessage(symbol: "exclamationmark.triangle.fill", color: .orange, title: state.config.title, text: state.model.unusableText)
-        Footer { Button("Close") { NSApp.terminate(nil) }.keyboardShortcut(.defaultAction) }
+        CenterMessage(symbol: "exclamationmark.triangle.fill", color: .orange, title: state.model.game.title, text: state.model.unusableText)
+        Footer {
+            if state.config.isMultiGame { Button("Back") { state.startAgain() } }
+            Button("Close") { NSApp.terminate(nil) }.keyboardShortcut(.defaultAction) }
     }
 }
 
@@ -511,11 +518,14 @@ struct RemovedView: View {
     @EnvironmentObject var state: AppState
     var body: some View {
         let m = state.model
-        CenterMessage(symbol: "checkmark.circle.fill", color: .green, title: "\(m.config.title) was removed",
+        CenterMessage(symbol: "checkmark.circle.fill", color: .green, title: "\(m.game.title) was removed",
                       text: (m.removedSaves ? "The app, game data, saves and settings are gone."
                                             : "The app and game data are gone. Your saves and settings are kept for a later install.")
                         + (m.leftovers.isEmpty ? "" : "\nKept: " + m.leftovers.map(shortPath).joined(separator: ", ")))
-        Footer { Button("Close") { NSApp.terminate(nil) }.keyboardShortcut(.defaultAction) }
+        Footer {
+            if m.config.isMultiGame { Button("Back") { state.startAgain() } }
+            Button("Close") { NSApp.terminate(nil) }.keyboardShortcut(.defaultAction)
+        }
     }
 }
 
@@ -524,7 +534,7 @@ struct RemoveSheet: View {
     var body: some View {
         let m = state.model
         VStack(alignment: .leading, spacing: 10) {
-            Text("Remove \(m.config.title)?").font(.headline)
+            Text("Remove \(m.game.title)?").font(.headline)
             Text(m.isLegacy ? "This removes only the app and the game data. The old installer kept no list of other files, so nothing else is touched:" : "This removes:")
             ForEach(state.removeSizes.filter { (m.removeSaves || $0.label != "Saves and settings") && !(m.isLegacy && $0.label == "Logs") }, id: \.label) { s in
                 Text("• \(s.label) (\(DiskInfo.format(s.bytes)))")
@@ -536,5 +546,48 @@ struct RemoveSheet: View {
                 Button("Remove", role: .destructive) { state.confirmRemove() }
             }
         }.padding(20).frame(width: 420)
+    }
+}
+
+// MARK: Installed games (several games)
+
+/// The installed games, each with its own Rebuild, Remove and Info. Each acts on that game's folders only.
+struct GamesView: View {
+    @EnvironmentObject var state: AppState
+    var body: some View {
+        Heading(title: "Installed games", lead: "Each game has its own app, game data and saves.")
+        VStack(alignment: .leading, spacing: 10) {
+            ForEach(state.installs, id: \.game.id) { item in
+                HStack(spacing: 10) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(item.game.title).font(.headline)
+                        Text(summary(item.existing)).font(.callout).foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    Spacer()
+                    if case .unusable = item.existing {} else {
+                        Button("Info") { state.manage(item.game, then: "info") }
+                        Button("Remove…") { state.manage(item.game, then: "remove") }
+                        Button("Rebuild") { state.manage(item.game, then: "rebuild") }
+                    }
+                }
+                .padding(10)
+                .background(Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+            }
+        }
+        Spacer()
+        Footer(note: "Rebuild keeps your saves and settings and does not ask for the disc again.") {
+            Button("Close") { NSApp.terminate(nil) }
+            Button("Install another game…") { state.installAnother() }.keyboardShortcut(.defaultAction)
+        }
+    }
+
+    func summary(_ e: ExistingInstall) -> String {
+        switch e {
+        case .manifest(let m): return "Version \(m.portVersion), installed \(prettyDate(m.installedAt)) · \(shortPath(m.targets.app))"
+        case .legacy(let m): return "Installed by an earlier installer · \(shortPath(m.targets.app))"
+        case .unusable(let why): return why
+        case .none: return ""
+        }
     }
 }

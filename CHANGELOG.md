@@ -8,6 +8,16 @@ your saves and settings stay.
 
 ### For players
 
+- **The mouse pointer is hidden over the game at once**, also with a still mouse after the start; it shows only
+  while the settings menu is open (checked full screen; a window and Cmd+Tab back are covered by the code and tests).
+- **Resolution Scale names what you get**: each step shows its size and tier ("3x  1920×1440  2K", "2.5x  1600×1200
+  Full HD"), and the help says which step is best for your display.
+- **Resolution Scale starts at the best step for your display** when you have not chosen one (it was 4x on every Mac),
+  but never above 7x, the highest step measured smooth at 30 fps on an M1 Pro. A step you chose stays. Reset all goes
+  back to the display's step.
+- The window's title is "NFS Underground" (it was "NV2A (Metal)").
+- **Installer**: the porting kit's newest installer (the one of the Harry Potter port); the new app replaces the old one,
+  your saves and settings stay (checked: an install of 0.2.3 with changed settings and a save, rebuilt with 0.2.4).
 - Races and pictures are unchanged: the seeded race is identical to 0.2.3 step by step at 30 fps and with the 60 fps tweak,
   and the race pictures are byte-identical at 30 fps. Frame times in the checked race are the same as 0.2.3 (NFSU had no
   stutter of its own there).
@@ -26,6 +36,11 @@ your saves and settings stay.
 - **Renderer**: PROJECT3D divides by q, bump-environment stages and signed texture channels (HP1's lake). NFSU never uses
   them (counted: 0 of 22 million stage set-ups).
 - Details and evidence: `docs/PORTING.md`, "Backport from Harry Potter and the Sorcerer's Stone".
+- **Settings menu and installer from the HP1 port**: the kit's `overlay/` (pointer hook `overlay_host_cursor`, display
+  pixels, `resolution_scale`, held direction latched on a zone change, `overlay_set_stick_range`, `sdl2_key_test` in
+  ctest); the installer's schema 2 (`games[]`, one game `nfsu1`), the probe's `game_id`, Remove also clears `cache/`.
+  The Mac host reads the display's native pixels before the settings; `RECOMP_NOTCH` (the old `NFSU2_NOTCH` still works).
+  Details: `docs/PORTING.md`, "Overlay and installer from the HP1 port".
 
 ## 0.2.3 (2026-12-20)
 

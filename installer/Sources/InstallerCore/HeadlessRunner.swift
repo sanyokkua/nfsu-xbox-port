@@ -6,6 +6,8 @@ import Foundation
 /// `<PREFIX>_NO_UI=1`: the same model and session without a window (docs/release-and-installer.md section 2.6).
 /// It prints `state:`, `step:`, `done:`, `error:`, `failed:`, `progress:` and `log:` lines, one per event.
 /// Exit codes: 0 done, 2 the probe said no, 3 failed and rolled back, 4 stopped and rolled back.
+/// With several games, `<PREFIX>_GAME=<id>` names the game. An install takes the game from the probe (a `<PREFIX>_GAME`
+/// that names another game is exit 2); Rebuild and Remove need it unless exactly one game is installed.
 public enum HeadlessRunner {
     public static func isRequested(config: PortConfig, env: [String: String]) -> Bool {
         env[config.prefix + "_NO_UI"] == "1"
@@ -20,9 +22,45 @@ public enum HeadlessRunner {
                            extraEnvironment: [String: String] = [:], realHome: String = systemHome(),
                            out: (String) -> Void) -> Int32 {
         func v(_ key: String) -> String? { env[config.prefix + "_" + key].flatMap { $0.isEmpty ? nil : $0 } }
+        let overrides = TargetOverrides(installDir: v("INSTALL_DIR"), dataDir: v("DATA_DIR"))
         // the overrides live in the session, so the defaults, a legacy install and a recorded install all follow them
-        let session = InstallerSession(config: config, resources: resources, home: home, extraEnvironment: extraEnvironment,
-                                       overrides: TargetOverrides(installDir: v("INSTALL_DIR"), dataDir: v("DATA_DIR")))
+        func session(_ g: PortConfig.Game) -> InstallerSession {
+            InstallerSession(config: config, game: g, resources: resources, home: home, extraEnvironment: extraEnvironment,
+                             overrides: overrides)
+        }
+        let action = v("ACTION") ?? "install"
+        guard ["install", "rebuild", "remove"].contains(action) else { out("error: unknown action \(action)"); return 2 }
+        let known = config.games.map(\.id).joined(separator: ", ")
+        let wanted = config.isMultiGame ? v("GAME") : nil      // one game: nothing to choose
+        if let w = wanted, config.game(w) == nil {
+            out("error: \(config.prefix)_GAME=\(w) is not a game of this installer. Known: \(known)"); return 2
+        }
+
+        // which game: from the probe for an install, from <PREFIX>_GAME or the only installed game otherwise
+        var game = config.game(wanted) ?? config.games[0]
+        var probed: ProbeResult?
+        if action == "install" {
+            guard let source = v("IMPORT_ISO") else { out("error: \(config.prefix)_IMPORT_ISO is not set"); return 2 }
+            let p = session(game).probe(source: source)    // the probe is the installer's, not a game's
+            probed = p
+            if p.canContinue {
+                guard let g = config.game(for: p) else {
+                    out("error: the disc check named a game this installer does not know: \(p.gameId)"); return 2
+                }
+                if let w = wanted, w != g.id {
+                    out("error: the disc is \(g.title) (\(g.id)), but \(config.prefix)_GAME is \(w)"); return 2
+                }
+                game = g
+            }
+        } else if wanted == nil, config.isMultiGame {
+            let installed = InstallerSession.installs(config: config, resources: resources, home: home, overrides: overrides)
+                .filter { $0.existing != .none }
+            guard installed.count == 1 else {
+                out("error: set \(config.prefix)_GAME to one of: \(known)"); return installed.isEmpty ? 3 : 2
+            }
+            game = installed[0].game
+        }
+        let session = session(game)
         let targets = session.defaultTargets()
         // a test HOME must not reach the real /Applications through the default app folder
         if PathGuard.normalize(home.path) != PathGuard.normalize(realHome),
@@ -30,12 +68,11 @@ public enum HeadlessRunner {
             out("error: this run uses another HOME, but the app would go to /Applications. Set \(config.prefix)_INSTALL_DIR.")
             return 2
         }
-        var model = InstallerModel(config: config, targets: targets)
+        var model = InstallerModel(config: config, game: game, targets: targets)
         var shown: InstallerModel.Screen?
         func report() {
             if model.screen != shown { shown = model.screen; out("state: \(model.screen)") }
         }
-        let action = v("ACTION") ?? "install"
         let existing = session.existingInstall()
         model.start(existing: action == "install" ? .none : existing)
         if let m = model.existing, PathGuard.normalize(home.path) != PathGuard.normalize(realHome),
@@ -55,12 +92,11 @@ public enum HeadlessRunner {
         }
 
         if action == "install" {
-            if existing != .none { out("error: \(config.title) is already installed. Use \(config.prefix)_ACTION=rebuild or remove."); return 2 }
-            guard let source = v("IMPORT_ISO") else { out("error: \(config.prefix)_IMPORT_ISO is not set"); return 2 }
-            let probe = session.probe(source: source)
+            guard let source = v("IMPORT_ISO"), let probe = probed else { return 2 }
             model.chose(source: source, probe: probe); report()
             out("probe: \(probe.verdict.rawValue) \(probe.message)")
             guard model.proceed() else { return 2 }
+            if existing != .none { out("error: \(game.title) is already installed. Use \(config.prefix)_ACTION=rebuild or remove."); return 2 }
             report()
         } else if action == "rebuild" {
             guard model.existing != nil else { out("error: nothing is installed"); return 3 }

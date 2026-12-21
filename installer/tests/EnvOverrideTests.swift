@@ -19,6 +19,12 @@ struct EnvOverrideTests {
         return r
     }
 
+    @Test func aGameIdIsIgnoredWithOneGame() throws {
+        let r = Rig()
+        let (code, lines) = try r.run(["SR_IMPORT_ISO": r.disc(), "SR_GAME": "anything"])
+        #expect(code == 0, "\(lines)")
+    }
+
     @Test func sessionDefaultTargetsFollowTheOverrides() throws {
         let r = Rig()
         let o = TargetOverrides(installDir: r.apps, dataDir: r.d.sub("elsewhere/game"))

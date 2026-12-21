@@ -3,7 +3,7 @@
 # Copyright (c) 2026 sanyokkua and contributors
 """The port's probe: `probe <path>` reads a disc image or a folder of game files and prints one JSON object
 (porting kit docs/release-and-installer.md section 2.3). Read-only: it writes nothing anywhere.
-Python 3.9 standard library only; run it as `/usr/bin/python3 -I`.
+Python 3.9 standard library only; run it as `/usr/bin/python3 -IB`.
 
 Sources: an Xbox disc image (.iso, .xiso, .bin with 2048 or 2352 byte sectors, .cue) or a folder of the game's files.
 default.xbe is checked with mac/xbe_check.py (section digests, because disc dumps differ in a few media-patched bytes).
@@ -22,6 +22,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..
 import xbe_check  # noqa: E402
 import xdvdfs  # noqa: E402
 
+GAME_ID = "nfsu1"  # installer.json games[].id
 GAME = "Need for Speed: Underground"
 PLATFORM = "Xbox"
 REGION = "USA (NTSC-U)"
@@ -37,7 +38,7 @@ ARCHIVES = (".zip", ".7z", ".rar")
 
 
 def result(verdict, **more):
-    base = {"verdict": verdict, "game": GAME, "platform": PLATFORM, "region": "", "edition": "", "kind": "",
+    base = {"verdict": verdict, "game_id": GAME_ID if verdict == "ok" else "", "game": GAME, "platform": PLATFORM, "region": "", "edition": "", "kind": "",
             "size_bytes": 0, "hash": None, "message": "", "expected": [], "missing": []}
     base.update(more)
     return base

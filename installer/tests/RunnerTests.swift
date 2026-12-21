@@ -36,7 +36,8 @@ struct ProcessRunnerTests {
         let d = TempDir()
         let s = script(d, "sleep 30 & sleep 30; echo late")
         let runner = ProcessRunner()
-        DispatchQueue.global().asyncAfter(deadline: .now() + 0.4) { runner.stop() }
+        // a thread of its own: with many tests in parallel the shared Dispatch pool can be busy for seconds
+        Thread.detachNewThread { Thread.sleep(forTimeInterval: 0.4); runner.stop() }
         let t0 = Date()
         var out: [String] = []
         let code = try runner.run(executable: s, environment: ["PATH": "/usr/bin:/bin"], onStdout: { out.append($0) })

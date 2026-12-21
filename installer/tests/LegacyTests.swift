@@ -27,8 +27,8 @@ struct LegacyTests {
 
     @Test func configReadsTheMarker() throws {
         let c = try Fixtures.config()
-        #expect(c.legacyInstall?.marker == "~/Library/Application Support/{title}/game/legacy.bin")
-        #expect(c.legacyInstall?.sha1 == nil)
+        #expect(c.games[0].legacyInstall?.marker == "~/Library/Application Support/{title}/game/legacy.bin")
+        #expect(c.games[0].legacyInstall?.sha1 == nil)
     }
 
     @Test func markerPresentMeansAlreadyInstalled() throws {
@@ -49,9 +49,9 @@ struct LegacyTests {
     @Test func shaMismatchMeansNormalChoose() throws {
         let r = Rig(); r.oldInstall()
         var c = try Fixtures.config()
-        c.legacyInstall?.sha1 = String(repeating: "0", count: 40)
+        c.games[0].legacyInstall?.sha1 = String(repeating: "0", count: 40)
         #expect(try r.session(c).existingInstall() == .none)
-        c.legacyInstall?.sha1 = Insecure.SHA1.hash(data: Data("old".utf8)).map { String(format: "%02x", $0) }.joined()
+        c.games[0].legacyInstall?.sha1 = Insecure.SHA1.hash(data: Data("old".utf8)).map { String(format: "%02x", $0) }.joined()
         if case .legacy = try r.session(c).existingInstall() {} else { Issue.record("sha should match") }
     }
 
@@ -111,5 +111,21 @@ struct LegacyTests {
         #expect(try r.run(["SR_ACTION": "remove", "SR_DELETE_SAVES": "1"]).code == 0)
         #expect(!r.d.exists(udata) && !r.d.exists(tdata))
         #expect(!r.d.exists(r.player + "/game"))
+    }
+
+    /// The upgrade path of a port whose old installer kept saves both in saves/ and in the data folder (HP1 0.1.x):
+    /// a Rebuild, then a Remove without the tick, never touch either, nor the settings in player/.
+    @Test func legacyRebuildThenRemoveKeepsSavesAndSettings() throws {
+        let r = Rig(); r.oldInstall()
+        let save = r.d.write("home/Library/Application Support/Sample Racer (PS2)/saves/xboxrecomp/UserData/s.sav", "s")
+        let udata = r.d.write("home/Library/Application Support/Sample Racer (PS2)/game/UDATA/t/save.bin", "u")
+        let settings = r.d.write("home/Library/Application Support/Sample Racer (PS2)/player/settings.ini", "k=v")
+        let (code, lines) = try r.run(["SR_ACTION": "rebuild"])
+        #expect(code == 0, "\(lines)")
+        #expect(r.d.exists(save) && r.d.exists(udata) && r.d.exists(settings))
+        #expect(try r.run(["SR_ACTION": "remove"]).code == 0)
+        #expect(r.d.exists(save) && r.d.exists(udata) && r.d.exists(settings))
+        #expect(!r.d.exists(r.player + "/game/legacy.bin") && !r.d.exists(r.player + "/install.json"))
+        #expect(!r.d.exists(r.apps + "/Sample Racer (PS2).app"))
     }
 }

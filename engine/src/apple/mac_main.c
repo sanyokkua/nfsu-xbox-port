@@ -22,7 +22,7 @@
 // for the game's file writes (a save in progress) and for the GPU and the shader cache file, then _exit(0). The guest
 // and the renderer are not torn down.
 //
-// Env: RECOMP_VK_HEADLESS, NFSU2_WINDOW, NFSU2_FULLSCREEN, NFSU2_NOTCH (apple_window.m), NFSU2_SMOKE_SECONDS (1..600),
+// Env: RECOMP_VK_HEADLESS, NFSU2_WINDOW, NFSU2_FULLSCREEN, RECOMP_NOTCH (apple_window.m), NFSU2_SMOKE_SECONDS (1..600),
 // NFSU2_PAD_HOTPLUG_TEST (ms), RECOMP_QOS (darwin_qos.c), RECOMP_FPS_LOG and RECOMP_FRAME_CSV (mac_perf.m).
 #include <pthread.h>
 #include <stdio.h>
@@ -91,6 +91,8 @@ void overlay_host_quit(void)
 }
 
 // ---- window, full screen, Metal layer ------------------------------------------------------------------------
+
+#define GAME_TITLE "NFS Underground"   /* the window's title, as the app and the settings menu name the game */
 
 static void *cocoa_window(void)
 {
@@ -178,7 +180,7 @@ static void make_window(void)
 {
     SDL_MetalView view;
     hc_window_size(getenv("NFSU2_WINDOW"), &s_win_w, &s_win_h);
-    s_window = SDL_CreateWindow("NV2A (Metal)", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, s_win_w, s_win_h,
+    s_window = SDL_CreateWindow(GAME_TITLE, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, s_win_w, s_win_h,
                                 SDL_WINDOW_METAL | SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI);
     if (!s_window) {
         fprintf(stderr, "[apple] Metal window: %s\n", SDL_GetError());
@@ -279,6 +281,41 @@ static int handle(const SDL_Event *e)
     return -1;
 }
 
+/* The settings menu's Resolution Scale asks for the display's native pixels from the render thread: kept here, read
+ * again once a second on the main thread (the window may move to another display). */
+static uint64_t s_disp;   /* width << 32 | height, one atomic word: a reader never pairs an old width with a new height */
+int overlay_host_display_pixels(int *width, int *height)
+{
+    uint64_t v = __atomic_load_n(&s_disp, __ATOMIC_ACQUIRE);
+    if (!v)
+        return 0;
+    *width = (int)(v >> 32);
+    *height = (int)(v & 0xFFFFFFFFu);
+    return 1;
+}
+
+void overlay_host_cursor(int shown)
+{
+    apple_cursor_show(shown);
+}
+
+static void display_pixels_refresh(Uint64 now)
+{
+    static Uint64 next;
+    int w = 0, h = 0;
+    uint64_t v;
+    if (now < next)
+        return;
+    next = now + 1000;
+    if (!apple_display_native_pixels(cocoa_window(), &w, &h) || w <= 0 || h <= 0)
+        return;
+    v = (uint64_t)(uint32_t)w << 32 | (uint32_t)h;
+    if (v == __atomic_load_n(&s_disp, __ATOMIC_ACQUIRE))
+        return;
+    __atomic_store_n(&s_disp, v, __ATOMIC_RELEASE);
+    fprintf(stderr, "[apple] display native pixels %dx%d\n", w, h);
+}
+
 static int run_loop(Uint64 smoke_at)
 {
     for (;;) {
@@ -289,6 +326,7 @@ static int run_loop(Uint64 smoke_at)
             fprintf(stderr, "[apple] smoke time limit reached\n");
             host_quit("smoke timer");
         }
+        display_pixels_refresh(now);
         overlay_main_tick();
         pad_churn_step(now);
         if (!SDL_WaitEventTimeout(&e, overlay_input_blocked() ? 16 : 50))
@@ -314,11 +352,12 @@ int main(int argc, char **argv)
     }
     if (!apple_player_has_game()) {
         fprintf(stderr, "[apple] no game files: %s/default.xbe\n", nfsu1_game_dir());
-        SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "NFS Underground",
+        SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, GAME_TITLE,
                                  "The game files are not installed.\n\nInstall the game with the NFS Underground "
                                  "installer, then open the game again.", NULL);
         return 1;
     }
+    display_pixels_refresh(SDL_GetTicks64());   /* before the settings: Resolution Scale starts at this display's best step */
     overlay_settings_load();
     set_picture_shape();
     nfsu1_pad_setup();

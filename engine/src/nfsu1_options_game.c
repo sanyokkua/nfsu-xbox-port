@@ -38,13 +38,11 @@ static const Row s_rows[ROW_TOTAL] = {
     { "Square Pixels:",     2, { "Off", "On" },                         { 0, 1 } },
 };
 
-#ifdef NFSU2_METAL
-#define DEFAULT_SCALE_CHOICE 5
-#else
-#define DEFAULT_SCALE_CHOICE 1
-#endif
+/* Resolution Scale with nothing saved: the settings menu's first-run step (src/overlay/nfsu1_options.cpp: this display's
+ * best step, no higher than the step measured smooth in races; 2x when the display is unknown). */
+int nfsu1_scale_first_run(void);
 
-static int s_choice[ROW_TOTAL] = { 1, DEFAULT_SCALE_CHOICE, 1, 4, 1 };
+static int s_choice[ROW_TOTAL] = { 1, 2, 1, 4, 1 };
 static int s_scale_saved;       /* the scale was chosen by the player (file or row), so the file keeps it */
 
 const char *nfsu1_row_label(int row) { return s_rows[row].label; }
@@ -157,6 +155,11 @@ void nfsu1_options_load(void)
 {
     const char *env;
     read_file();
+    if (!s_scale_saved) {
+        int c = nfsu1_scale_first_run();
+        if (c >= 0 && c < s_rows[ROW_SCALE].n)
+            s_choice[ROW_SCALE] = c;
+    }
     apply_reflections();
 #if HAVE_VIDEO_ROWS
     env = getenv("RECOMP_GL_SCALE");

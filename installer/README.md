@@ -14,11 +14,27 @@ work). The app shows the screens, keeps the manifest, and rolls back exactly wha
 | `Sources/InstallerCore/` | Everything except the windows: config, probe result, line protocol, manifest and `paths.ini`, rollback, changelog diff, the screen state machine (`InstallerModel`), `ProcessRunner`, `InstallerSession` (probe, install, remove), `HeadlessRunner`. |
 | `Sources/InstallerApp/` | The SwiftUI app: one window, one view per screen. `main.swift` runs the headless runner when `<PREFIX>_NO_UI=1`. |
 | `tests/` | Swift Testing tests. `tests/fixtures/` holds a fake probe and fake install scripts (one follows the app swap rule) that only create small files (no game data). |
-| `installer.json` | Example config for the sample game "Sample Racer (PS2)". |
+| `installer.json` | This port's config (schema 2): one game, `nfsu1`, with the 0.1.x marker `game/default.xbe` and `keep` UDATA, TDATA. The probe prints `game_id` `nfsu1`. |
 | `probe.example.py` | Example probe (Python 3.9 standard library, read-only). |
 | `install_steps.example.sh` | Example install script with the line protocol and a real Command Line Tools check. |
 | `build_installer.sh` | Builds and signs `<title> Installer.app`. |
 | `test.sh` | Runs `swift test` with the flag the Command Line Tools need. |
+
+## One installer, several games (schema 2)
+
+`installer.json` schema 2 keeps the installer-wide fields at the top (`title`, `prefix`, `platform`, `version`,
+`bundle_id`, `accepts`, `probe`, `install`, `steps`) and lists the games in `games[]`: `id`, `title`, `prefix`,
+`bundle_id`, optional `targets` (default: `/Applications/{title}.app` and `~/Library/Application Support/{title}/game`,
+`saves`, `logs`, where `{title}` is the game's title), `space_needed_mb`, optional `legacy_install`. A schema 1 file
+(one game, targets at the top) is read as a list of one game, so single-game ports need no change.
+
+- The probe is the installer's. It prints `game_id` (a `games[].id`); the app takes that game's targets, player folder,
+  `install.json`, `paths.ini` and legacy marker. Remove and Rebuild act on one game and never touch another's folders.
+  A probe answer `not_ready` (a known game whose port is not finished) is refused with its message.
+- The install script gets `PORT_GAME=<id>` (not set for a schema 1 config).
+- With several games installed, the app starts on a list with Rebuild, Remove and Info per game, and Install another
+  game. Headless: `<PREFIX>_GAME=<id>`. An install takes the game from the probe (a `<PREFIX>_GAME` naming another game
+  is exit 2); Rebuild and Remove need it unless exactly one game is installed.
 
 ## What a port fills in
 
@@ -51,6 +67,9 @@ work). The app shows the screens, keeps the manifest, and rolls back exactly wha
    `keep` is optional: paths relative to the data folder where the game keeps its own saves (older Xbox ports:
    `UDATA`, `TDATA`). Remove (legacy or not) and rollback never delete them unless the player ticks "delete saves";
    the data folder stays if one is inside it. Paths that are empty, absolute or have `..` are ignored. The example `installer.json` does not set it.
+- Remove (any install) deletes what the record lists, and the player folder's `cache/`. With "delete saves" ticked it
+  also deletes the saves folder and `player/` (settings). Both are written by the game after the install, so they are
+  never in the record; their names are fixed. Logs and any other file in the player folder stay.
 5. Put a `CHANGELOG.md` with `## <version> (<date>)` sections and `- ` items in the app, for the "what changed" list.
 
 Notes on what the app does:
@@ -113,10 +132,11 @@ line per state change and exits.
 | `<PREFIX>_DATA_DIR` | The game data target. |
 | `<PREFIX>_ACTION` | `install` (default), `rebuild` or `remove`. |
 | `<PREFIX>_STOP_AFTER` | A step id: stop when it is done, to test rollback. |
+| `<PREFIX>_GAME` | A `games[].id` (several games). Install: must agree with the probe. Rebuild, remove: which game. |
 | `<PREFIX>_DELETE_SAVES` | `1` with `remove`: also delete saves and settings (an addition to the spec, needed to test it). |
 | `<PREFIX>_RESOURCES` | Folder with `installer.json` when the binary runs outside an app bundle (`swift run`). |
 
-Use a throw-away `HOME`: the manifest and `paths.ini` go to `$HOME/Library/Application Support/<title>/`.
+Use a throw-away `HOME`: the manifest and `paths.ini` go to `$HOME/Library/Application Support/<game title>/`.
 
 Exit codes: 0 done (or removed); 2 the probe said no, or a missing/unknown setting; 3 the install failed and was
 rolled back, or a rebuild/remove found nothing installed; 4 stopped and rolled back.

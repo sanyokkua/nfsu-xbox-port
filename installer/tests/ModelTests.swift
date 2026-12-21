@@ -10,7 +10,7 @@ struct ModelTests {
 
     func model() throws -> InstallerModel {
         let c = try Fixtures.config()
-        return InstallerModel(config: c, targets: c.resolvedTargets(home: URL(fileURLWithPath: "/h"), applicationsWritable: true))
+        return InstallerModel(config: c, targets: c.games[0].resolvedTargets(home: URL(fileURLWithPath: "/h"), applicationsWritable: true))
     }
     func probe(_ v: Verdict) -> ProbeResult { ProbeResult(verdict: v) }
     func manifest(version: String = "0.3.0") -> Manifest {
