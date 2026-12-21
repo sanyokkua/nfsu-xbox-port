@@ -681,6 +681,9 @@ class FunctionTranslator:
         # the count of other fallbacks (no flag state at all).
         self.flag_join_warnings = []
         self.flag_fallbacks = 0
+        # Shifts/rotates by CL that keep the previous setter's flags for a count of 0, and the ones that cannot.
+        self.shift_zero_kept = 0
+        self.shift_zero_misses = []
         self.lifter = Lifter(func_db=func_db, label_db=label_db, abi_db=abi_db,
                              xbe_data=xbe_data, seh_prolog=seh_prolog,
                              setjmp_fn=setjmp_fn, longjmp_fn=longjmp_fn,
@@ -1558,64 +1561,119 @@ class FunctionTranslator:
     })
 
     @staticmethod
+    def _flags_read_after(instructions, k, reads, of_live=False, at=None):
+        """Whether some path from instruction k reads the flags before a new setter: the instructions are followed
+        (fall-through and jump targets inside the function). reads(insn, of_live) says whether insn reads them. A
+        return or an indirect jump ends a path unread. A shift or rotate by CL does not end it: with a count that
+        masks to 0 it leaves every flag as it was (x86)."""
+        from .lifter import (FLAG_SETTERS, _EFLAGS_SETTERS, _FLAGS_UNDEFINED, FCOMI_SETTERS, _is_rep_compare,
+                             _is_zero_count_shift, _is_cl_count_shift)
+
+        if at is None:
+            at = {insn.address: j for j, insn in enumerate(instructions)}
+        seen = set()
+        todo = [(k, of_live)]                          # a work list, not recursion: jump chains can be long
+        while todo:
+            k, of_live = todo.pop()
+            while k < len(instructions):
+                if (k, of_live) in seen:
+                    break
+                seen.add((k, of_live))
+                insn = instructions[k]
+                m = insn.mnemonic
+                if reads(insn, of_live):
+                    return True
+                if insn.is_ret:
+                    break
+                if insn.is_branch:
+                    t = at.get(insn.jump_target) if insn.jump_target is not None else None
+                    if t is not None:
+                        todo.append((t, of_live))
+                    if insn.is_jump:
+                        break                          # an indirect or outside target ends the path
+                    k += 1
+                    continue
+                if _is_zero_count_shift(insn):
+                    k += 1
+                    continue                           # changes nothing, flags included
+                if _is_cl_count_shift(insn):
+                    # Its flags, or (count 0) the ones before it: a reader after it may read either.
+                    k += 1
+                    continue
+                if m in ("inc", "dec"):
+                    of_live = False                    # they set OF and keep CF
+                elif (m in ("mul", "imul", "rol", "ror") or m in FLAG_SETTERS or m in _EFLAGS_SETTERS
+                      or m in _FLAGS_UNDEFINED or m in FCOMI_SETTERS or m in ("popfd", "popf")
+                      or _is_rep_compare(insn)):
+                    break
+                k += 1
+        return False
+
+    @staticmethod
+    def _cc_of(m):
+        if m.startswith("j") and len(m) > 1:
+            return m[1:]
+        if m.startswith("set"):
+            return m[3:]
+        if m.startswith("cmov") and len(m) > 4:
+            return m[4:]
+        if m.startswith("fcmov") and len(m) > 5:
+            return m[5:]
+        return None
+
+    @staticmethod
     def _mul_flag_sites(instructions):
         """Addresses of the mul/imul (CF and OF) and rol/ror (CF) whose flags some path reads: from each, the
         instructions are followed (fall-through and jump targets inside the function) until a reader or a new
         setter. Only these compute them (a wider multiply and a compare, the bit that went round); the lift
         answers a branch from such a setter only at these sites (lifter setter "__cf_not_kept" otherwise), so a
         branch never reads a _cf that was not set. A return or an indirect jump ends a path unread."""
-        from .lifter import (FLAG_SETTERS, _EFLAGS_SETTERS, _FLAGS_UNDEFINED, FCOMI_SETTERS, _is_rep_compare,
-                             _is_zero_count_shift)
-
         at = {insn.address: k for k, insn in enumerate(instructions)}
+        cc_of = FunctionTranslator._cc_of
 
-        def cc_of(m):
-            if m.startswith("j") and len(m) > 1:
-                return m[1:]
-            if m.startswith("set"):
-                return m[3:]
-            if m.startswith("cmov") and len(m) > 4:
-                return m[4:]
-            if m.startswith("fcmov") and len(m) > 5:
-                return m[5:]
-            return None
-
-        def read_from(k, of_live, seen):
-            while k < len(instructions):
-                if (k, of_live) in seen:
-                    return False
-                seen.add((k, of_live))
-                insn = instructions[k]
-                m = insn.mnemonic
-                cc = cc_of(m)
-                if m in ("adc", "sbb", "rcl", "rcr") or cc in FunctionTranslator._CARRY_CC or (
-                        of_live and cc in ("o", "no")):
-                    return True
-                if insn.is_ret:
-                    return False
-                if insn.is_branch:
-                    t = at.get(insn.jump_target) if insn.jump_target is not None else None
-                    if t is not None and read_from(t, of_live, seen):
-                        return True
-                    if insn.is_jump:
-                        return False                   # an indirect or outside target ends the path
-                    k += 1
-                    continue
-                if _is_zero_count_shift(insn):
-                    k += 1
-                    continue                           # changes nothing, flags included
-                if m in ("inc", "dec"):
-                    of_live = False                    # they set OF and keep CF
-                elif (m in ("mul", "imul", "rol", "ror") or m in FLAG_SETTERS or m in _EFLAGS_SETTERS
-                      or m in _FLAGS_UNDEFINED or m in FCOMI_SETTERS or m in ("popfd", "popf")
-                      or _is_rep_compare(insn)):
-                    return False
-                k += 1
-            return False
+        def reads(insn, of_live):
+            m = insn.mnemonic
+            cc = cc_of(m)
+            return (m in ("adc", "sbb", "rcl", "rcr") or cc in FunctionTranslator._CARRY_CC
+                    or (of_live and cc in ("o", "no")))
 
         return {insn.address for k, insn in enumerate(instructions)
                 if insn.mnemonic in ("mul", "imul", "rol", "ror")
-                and read_from(k + 1, insn.mnemonic in ("mul", "imul"), set())}
+                and FunctionTranslator._flags_read_after(instructions, k + 1, reads,
+                                                         insn.mnemonic in ("mul", "imul"), at)}
+
+    @staticmethod
+    def _shift_zero_sites(instructions, flag_in=None, exports=False, start=0, end=0):
+        """Addresses of the shifts and rotates by CL whose flags some path reads (a jcc, setcc, cmovcc, lahf,
+        loope/ne, adc/sbb/rcl/rcr, pushf, a REPE/REPNE compare's ZF in; with flags handed across calls
+        (flag_in, exports; none in this lift), a call or jump to an entry that reads flags, the ret of a
+        function that hands its flags back). With a count that masks to 0 at run time the
+        shift leaves every flag as the instruction before left it, so the lift writes those into the shift's own
+        snapshot there (Lifter._shift_zero_keep)."""
+        from .lifter import flags_read_by, _is_cl_count_shift, _is_rep_compare
+
+        flag_in = flag_in or {}
+        at = {insn.address: k for k, insn in enumerate(instructions)}
+
+        def reads(insn, all_live):
+            # After an inc or dec (all_live False) only CF is still the shift's (or the one before it).
+            m = insn.mnemonic
+            if m in ("adc", "sbb", "rcl", "rcr", "pushf", "pushfd", "lahf"):
+                return True
+            if flags_read_by(m) or _is_rep_compare(insn):
+                return all_live or "C" in flags_read_by(m)
+            if insn.is_ret:
+                return exports
+            if insn.is_call:
+                return insn.call_target in flag_in
+            if m == "jmp" or insn.is_cond_jump:
+                t = insn.jump_target or 0
+                return not (start <= t < end) and t in flag_in
+            return False
+
+        return {insn.address for k, insn in enumerate(instructions)
+                if _is_cl_count_shift(insn)
+                and FunctionTranslator._flags_read_after(instructions, k + 1, reads, True, at)}
 
     @staticmethod
     def _function_needs_cf(instructions):
@@ -2606,6 +2664,7 @@ class FunctionTranslator:
         # idiom MSVC emits for odd trailing elements.
         self.lifter.needs_cf = has_carry
         self.lifter.mul_flag_sites = self._mul_flag_sites(instructions)
+        self.lifter.shift_zero_sites = frozenset(self._shift_zero_sites(instructions))
         # Whether a jb/jae with no flag state reads _cf: decided here, so a
         # join that switches _cf on later does not change those branches.
         self.lifter.cf_fallback = has_carry
@@ -2812,6 +2871,8 @@ class FunctionTranslator:
                                settled_state)
         out_state = {}
 
+        self.lifter.shift_zero_kept = set()
+        self.lifter.shift_zero_misses = {}
         for bb in blocks:
             # Emit label if this block is a branch target
             if bb.start in label_addrs or bb.start == start:
@@ -2843,6 +2904,13 @@ class FunctionTranslator:
                 lines.append("    return; /* trap ends recovered control flow */")
 
             lines.append(f"")
+
+        self.shift_zero_kept += len(self.lifter.shift_zero_kept)
+        for addr, (setter, missing) in sorted(self.lifter.shift_zero_misses.items()):
+            msg = (f"WARNING shift zero: {name} 0x{addr:08X}: a count of 0 keeps the flags before it, and"
+                   f" {setter or 'nothing tracked'} gives no {missing} there")
+            self.shift_zero_misses.append(msg)
+            print("  " + msg, file=sys.stderr)
 
         # The flag pass did not settle: a join may have been planned from
         # states the emitted blocks do not have. Say so.
@@ -3338,6 +3406,8 @@ class BatchTranslator:
         stats["unresolved_stubs"] = len(unresolved)
         stats["manual_functions"] = len(manual_decls)
         stats["flag_join_warnings"] = len(getattr(self.translator, "flag_join_warnings", ()))
+        stats["shift_zero_kept"] = getattr(self.translator, "shift_zero_kept", 0)
+        stats["shift_zero_misses"] = len(getattr(self.translator, "shift_zero_misses", ()))
         # Instructions the lifter has no translation for become a comment, and
         # a comment is a silent no-op. Surfacing the tally is the difference
         # between "bsf is unimplemented" being a line of build output and being
