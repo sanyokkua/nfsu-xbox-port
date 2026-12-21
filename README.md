@@ -105,7 +105,8 @@ bottom-right corner).
    `~/Library/Application Support/NFS Underground/`. You can change each place. Press **Install**.
 5. **Wait a few minutes.** The installer copies the game's files, translates the game's program to C, compiles it and builds
    the app, with a bar and the time of each step (about 2 minutes 15 seconds on an M1 Pro). "Show details" shows what it is
-   doing. You can stop at any time: it removes what it wrote.
+   doing. You can stop at any time until the last step (Finish, a few seconds): it removes what it wrote. If the game is
+   running, the installer asks you to quit it first.
 6. **Play.** NFS Underground opens when it is ready (you can untick that). You can delete the disc image and the installer
    afterwards. Opening the installer again offers **Play**, **Rebuild** (after an update; it does not need the disc again and
    keeps your saves and settings) and **Remove** (it keeps your saves unless you tick the box).
@@ -168,8 +169,9 @@ Keys can be changed in the settings menu (Controls: choose a control, press Acce
 
 The menu has three parts, and a frame shows which one you are in: the sections on the left, the section's settings, and
 the Exit Game / Close Menu buttons. It opens on the section it was on. The mouse pointer shows only while the menu is
-open, and reaches every part; over the game it is hidden at once, also with a still mouse, after full screen and after
-Cmd+Tab back.
+open, and reaches every part; over the game's picture it is hidden at once, also with a still mouse, after full screen and
+after Cmd+Tab back (in a window it stays visible over the title and menu bar). settings.ini keeps only the settings you
+changed; the others follow their defaults.
 
 | | |
 |---|---|

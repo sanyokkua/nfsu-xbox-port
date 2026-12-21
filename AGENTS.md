@@ -15,10 +15,10 @@ the porting kit (https://github.com/sanyokkua/porting-kit): `docs/games/nfs-unde
 | Boot, menus, movies, Quick Race | work on an M1 Pro, macOS 27 |
 | Game speed | the Xbox's step lock: 30 steps a second, bit-identical races (determinism runs, `docs/PORTING.md` "Game clock") |
 | 60 fps tweak | experimental, off by default, physics differ about 1-3 % |
-| Settings menu (kit overlay) | all 16 rows proven or marked in `docs/settings-audit.md`; every row live (no restart); overlay byte-identical to HP1's (main 39ef497): pointer hidden over the game at once, Resolution Scale with sizes, tiers and a first-run step from the display capped at the measured smooth step (7x) |
+| Settings menu (kit overlay) | all 16 rows proven or marked in `docs/settings-audit.md`; every row live (no restart); overlay byte-identical to HP1's (main f35becf): pointer hidden at once over the game's picture, settings.ini holds only changed rows, Resolution Scale with sizes, tiers and a first-run step from the display capped at the measured smooth step (7x) |
 | Pause from the menu | in a driven race only; not before the green light (the title takes Start there, but no pause signal is known yet), not in a drag race's last seconds |
-| Shared engine | 0.2.2 took the FlatOut port's lifter, kernel, renderer, APU, menu and tool fixes; the seeded race is identical to 0.2.1 (30 and 60 fps); NFSU keeps its LFE (`docs/PORTING.md` "Backport from FlatOut"); the new sound is not yet heard by a person |
-| Installer (kit) | HP1's (schema 2, one game `nfsu1`); Swift tests 136/136; 0.2.4 DMG: a clean headless install and an upgrade over 0.2.3 (saves and changed settings byte-identical) checked |
+| Shared engine | 0.2.4 took HP1's engine review fixes (PORTING "HP1 engine review and shared UX fixes"; the seeded race stays identical, also under CPU load); 0.2.2 took the FlatOut port's lifter, kernel, renderer, APU, menu and tool fixes; the seeded race is identical to 0.2.1 (30 and 60 fps); NFSU keeps its LFE (`docs/PORTING.md` "Backport from FlatOut"); the new sound is not yet heard by a person |
+| Installer (kit) | HP1's (schema 2, one game `nfsu1`, Finish whole, refuses while the game runs); Swift tests 143/143; 0.2.4 DMG: a clean headless install and an upgrade over 0.2.3 (saves and changed settings byte-identical) checked |
 | Own code | renderer, effects, Mac host, kernel, executor, USB written again (clean room); hooks written from facts |
 | Not done | Career played but not to the end; only a PS4 pad tested; performance measured on one M1 Pro only (`docs/PORTING.md` "Performance"); remaining unlicensed upstream (below) |
 
