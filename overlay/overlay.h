@@ -29,11 +29,20 @@ void overlay_post_game_job(void (*fn)(void *), void *arg);   /* run fn on the ga
 enum { OVERLAY_REQ_FULLSCREEN_ON = 1, OVERLAY_REQ_FULLSCREEN_OFF, OVERLAY_REQ_QUIT, OVERLAY_REQ_OPEN_FOLDER };
 void overlay_request(int what, const char *arg);    /* a main-thread request; run by overlay_main_tick. arg: the folder */
 
-/* ---- the host provides (the core has weak defaults for the first and the last) ---- */
+/* ---- the host provides (the core has weak defaults for pause, open_folder, display_pixels and cursor) ---- */
 void overlay_host_pause(int paused);                /* 1 on open, 0 on close. The default does nothing and About says so */
 void overlay_host_quit(void);                       /* Exit Game: the app's normal quit path */
 void overlay_host_fullscreen(int on);               /* main thread */
 void overlay_host_open_folder(const char *path);    /* main thread; default: runs "open" on it */
+/* The native pixels of the display the game window is on (the panel's own pixels, not the "looks like" points), for
+ * the Resolution Scale help. Any thread; keep it cheap (cache it, refresh on a display change). 1 = filled;
+ * the default returns 0 (unknown: the help marks no step as best). */
+int  overlay_host_display_pixels(int *width, int *height);
+/* The mouse pointer, main thread: 0 when it goes over the game (at the first tick, when the menu closes, and again after
+ * the window gains focus or changes size), 1 when the menu opens. The SDL adapter has already called SDL_ShowCursor;
+ * on macOS that hides the pointer only once the mouse moves, so the host hides it now ([NSCursor
+ * setHiddenUntilMouseMoves:]). Default: nothing. */
+void overlay_host_cursor(int shown);
 
 /* ---- backends: build one ---- */
 void overlay_present_metal(void *command_buffer, void *texture);   /* id<MTLCommandBuffer>, id<MTLTexture> */
@@ -57,6 +66,7 @@ void overlay_vulkan_swapchain_gone(void);            /* device idle, before the 
 #include "input/input_map.h"
 ov::InputMap *overlay_input_map(void);                 /* dead_zone, key bindings */
 void overlay_set_dead_zone(float zone);               /* 0..1 of the stick travel; takes the input lock */
+void overlay_set_stick_range(int on);                /* InputMap::stick_range: stretch by the learned travel; input lock */
 int overlay_input_read(ov::ConsoleValue *out);         /* any thread: fills one value per console control; returns the count.
                                                           Does not consume anything: the input test and tests use it. */
 void overlay_set_keys_mode(int mode);                  /* ov::KeysMode: 0 off, 1 only without a pad, 2 a pad port of its own */
