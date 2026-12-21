@@ -14,7 +14,9 @@
 // No Frame Rate row: the races always run at the Xbox's 30 fps, the step lock (src/nfsu1_steplock.c); 60 fps
 // changes the game's physics, so it is the one Tweak.
 #include <cstdlib>
+#include <string>
 
+#include "core/resolution_scale.h"
 #include "overlay.h"
 #include "overlay_options.h"
 
@@ -23,6 +25,14 @@
 #endif
 #ifndef NFSU2_PORT_COMMIT
 #define NFSU2_PORT_COMMIT "local"
+#endif
+// The highest Resolution Scale step measured smooth in a race (engine/CMakeLists.txt; docs/settings-audit.md): at the
+// game's own 30 fps (the default) and with the 60 fps tweak. 0: no cap.
+#ifndef GAME_SCALE_SMOOTH_MAX
+#define GAME_SCALE_SMOOTH_MAX 0
+#endif
+#ifndef GAME_SCALE_SMOOTH_MAX_60
+#define GAME_SCALE_SMOOTH_MAX_60 0
 #endif
 
 using namespace ov;
@@ -52,9 +62,52 @@ static void apply_display(int choice, int at_start) {
   if (!at_start) overlay_request(choice ? OVERLAY_REQ_FULLSCREEN_ON : OVERLAY_REQ_FULLSCREEN_OFF, "");   // the main thread does it
 }
 
-static const char *const k_scale[] = {"1x", "1.5x", "2x", "2.5x", "3x", "4x", "5x", "6x", "7x", "8x"};
+// ---- Resolution Scale ----
+// The base is the Xbox's own 640x480 (measured: a 1x frame is 640x480, docs/settings-audit.md); the steps are the game's
+// own (nfsu1_options_game.c), with halves at 1.5x and 2.5x. Each choice names its size and tier, the help the best step
+// for the display (the kit's resolution_scale.h; its step functions take whole steps, so the halves are done here).
+enum { BASE_W = 640, BASE_H = 480, ROW_SCALE_AT = 1 };
+static const char *const k_scale_name[] = {"1x", "1.5x", "2x", "2.5x", "3x", "4x", "5x", "6x", "7x", "8x"};
+static const int k_scale_pct[] = {100, 150, 200, 250, 300, 400, 500, 600, 700, 800};
+enum { N_SCALE = COUNT(k_scale_pct), SCALE_UNKNOWN = 2 /* 2x when the display is unknown */ };
+static const char *k_scale[N_SCALE] = {"1x", "1.5x", "2x", "2.5x", "3x", "4x", "5x", "6x", "7x", "8x"};   // sizes added
 static int get_scale(void) { return nfsu1_option_get(OPT_SCALE); }
 static void set_scale(int choice) { nfsu1_option_set(OPT_SCALE, choice); }
+static int scale_row_update(void);
+
+static int scale_lines(int i) { return BASE_H * k_scale_pct[i] / 100; }
+static std::string scale_size(int i) {
+  return std::to_string(BASE_W * k_scale_pct[i] / 100) + "\xC3\x97" + std::to_string(scale_lines(i));
+}
+// The smallest step that fills the picture's lines (the last one if none does); -1 when they are unknown.
+static int scale_best(int lines) {
+  if (lines <= 0) return -1;
+  for (int i = 0; i < N_SCALE; i++)
+    if (scale_lines(i) >= lines) return i;
+  return N_SCALE - 1;
+}
+// The step of a whole-step cap (3 = "3x"); -1 for no cap.
+static int scale_cap(int cap) {
+  for (int i = N_SCALE - 1; cap > 0 && i >= 0; i--)
+    if (k_scale_pct[i] <= cap * 100) return i;
+  return -1;
+}
+// The picture's shape for the best step: the Picture row's choice (NFSU2_SCREEN; 16:9 before the settings load), as the
+// host draws it: 4:3, 16:9, or Screen, which follows the display between 4:3 and 16:9. The height is the full 480 lines.
+static void picture_shape(int dw, int dh, int *aw, int *ah) {
+  const char *s = std::getenv("NFSU2_SCREEN");
+  std::string v = s ? s : "fit";
+  if (v == "4:3") { *aw = 4; *ah = 3; return; }
+  if (v != "screen" || dw <= 0 || dh <= 0 || (long)dw * 9 >= (long)dh * 16) { *aw = 16; *ah = 9; return; }
+  if ((long)dw * 3 <= (long)dh * 4) { *aw = 4; *ah = 3; return; }
+  *aw = dw; *ah = dh;
+}
+static int display_lines(int *dw, int *dh) {
+  int aw = 16, ah = 9;
+  if (!overlay_host_display_pixels(dw, dh)) *dw = *dh = 0;
+  picture_shape(*dw, *dh, &aw, &ah);
+  return picture_lines(*dw, *dh, aw, ah);
+}
 
 static const char *const k_screen[] = {"4:3", "16:9", "Screen"};
 static const char *const k_screen_v[] = {"4:3", "fit", "screen"};   // "fit" kept: the 16:9 of earlier versions
@@ -118,18 +171,20 @@ static void apply_keyboard(int choice, int) {        // the choice's value, as t
 }
 
 // ---- the table ----
-static const OverlayRow g_rows[] = {
+static OverlayRow g_rows[] = {
   // Graphics
   {OV_GRAPHICS, "Display", "Display mode",
    "Shows the game in a window or on the whole screen.", "Full Screen covers the whole display, also around the notch.",
    "None. F11 also switches, for this run only.",
    k_display, COUNT(k_display), 1, 0, 0, "NFSU2_FULLSCREEN", k_01, apply_display, 0, 0, 0, 0, 0},
   {OV_GRAPHICS, 0, "Resolution Scale",
-   "Draws the game with more dots than the Xbox did.", "A sharper picture in races and menus. Movies stay as they were.",
+   "Draws the game at a multiple of the Xbox's own 640×480: real extra detail, not a stretched picture.",
+   "A sharper picture in races and menus.",   /* rewritten each frame by scale_row_update */
    "Bigger scales need a faster Mac and more graphics memory (8x: about 1 GB). If the Mac cannot keep up, the whole game "
    "runs slower. On an M1 Pro: 30 fps holds up to 6x; with 60 fps, 3x is steady and 4x dips in heavy effects. "
-   "Also in the game: Options > Camera.",
-   k_scale, COUNT(k_scale), 5, 0, 0, 0, 0, 0, get_scale, set_scale, 0, 0, 0},
+   "Movies keep their own size. Also in the game: Options > Camera.",
+   k_scale, N_SCALE, SCALE_UNKNOWN /* the display's best step: overlay_game_rows */, 0, 0, 0, 0, 0, get_scale, set_scale,
+   0, 0, scale_row_update},
   {OV_GRAPHICS, 0, "Picture",
    "Chooses the shape of the picture. 4:3 is the Xbox's own; 16:9 and Screen show more at the sides.",
    "Screen takes this display's shape: no bars on a 16:10 Mac. Nothing is ever cut off.",
@@ -247,6 +302,42 @@ static const char *const g_about[] = {
   nullptr,
 };
 
+// Read every frame (a dynamic row that is always visible): each step's size and tier in its choice, and in "What you
+// will see" the chosen step's size and tier and the best step for the display the window is on, or the smooth cap.
+static int scale_row_update(void) {
+  static std::string labels[N_SCALE], see;
+  for (int i = 0; i < N_SCALE; i++) {
+    std::string tier = resolution_tier_short(scale_lines(i));
+    labels[i] = std::string(k_scale_name[i]) + "  " + scale_size(i) + (tier.empty() ? "" : "  " + tier);
+    k_scale[i] = labels[i].c_str();
+  }
+  int dw = 0, dh = 0, lines = display_lines(&dw, &dh), chosen = get_scale();
+  if (chosen < 0 || chosen >= N_SCALE) chosen = 0;
+  int best = scale_best(lines), fps60 = nfsu1_fps60_want == 1;
+  int cap = scale_cap(fps60 ? GAME_SCALE_SMOOTH_MAX_60 : GAME_SCALE_SMOOTH_MAX);
+  const char *rate = fps60 ? "smooth 60 fps races" : "smooth races";
+  std::string name = k_scale_name[chosen];
+  see = name + " = " + scale_size(chosen) + " (" + resolution_tier(scale_lines(chosen)) + ").";
+  std::string disp = "this display (" + std::to_string(dw) + "\xC3\x97" + std::to_string(dh) + " pixels)";
+  if (best < 0) {
+    see += " The display size is unknown, so no step is marked as best.";
+  } else if (cap >= 0 && best > cap) {                 // the display wants more than the Mac keeps smooth in a race
+    std::string need = disp + " would need " + k_scale_name[best] + " to fill its " + std::to_string(lines) +
+                       " lines, which drops frames in busy races.";
+    if (chosen == cap) see += std::string(" This is the best step for ") + rate + ": " + need;
+    else see += std::string(" Best for ") + rate + ": " + k_scale_name[cap] + "; " + need;
+    if (chosen > cap) see += std::string(" Steps above ") + k_scale_name[cap] + " can drop frames there.";
+  } else {
+    std::string fills = scale_lines(best) >= lines ? "the smallest step that fills its " + std::to_string(lines) + " lines."
+                                                   : "the highest step; the display has more lines.";
+    if (chosen == best) see += " This is the best step for " + disp + ": " + fills;
+    else see += " Best for " + disp + ": " + k_scale_name[best] + ", " + fills;
+    if (chosen > best) see += " Steps above it only smooth edges, at a cost.";
+  }
+  g_rows[ROW_SCALE_AT].see = see.c_str();
+  return 1;
+}
+
 namespace ov {
 bool settings_save();   // overlay/core/overlay_core.h
 }
@@ -255,7 +346,19 @@ extern "C" {
 // The host's quit: settings.ini written once more (the overlay also writes it at each change).
 void nfsu1_settings_flush(void) { ov::settings_save(); }
 
-const OverlayRow *overlay_game_rows(int *count) { *count = COUNT(g_rows); return g_rows; }
+// Resolution Scale starts at the best step for the display the game opens on, no higher than the step measured smooth in
+// a race at the game's own 30 fps (GAME_SCALE_SMOOTH_MAX), when the player has saved no scale (nfsu1x_options.txt; a
+// saved one wins in nfsu1_options_game.c). The host reads the display before it loads the settings; an unknown display
+// gets 2x. Reset all goes back to this step too.
+const OverlayRow *overlay_game_rows(int *count) {
+  int dw = 0, dh = 0, best = scale_best(display_lines(&dw, &dh)), cap = scale_cap(GAME_SCALE_SMOOTH_MAX);
+  int def = best >= 0 ? best : SCALE_UNKNOWN;
+  if (cap >= 0 && def > cap) def = cap;
+  g_rows[ROW_SCALE_AT].def = def;
+  *count = COUNT(g_rows);
+  return g_rows;
+}
+int nfsu1_scale_first_run(void) { return g_rows[ROW_SCALE_AT].def; }
 const OverlayGameInfo *overlay_game_info(void) { return &g_info; }
 const OverlayControl *overlay_game_controls(int *count) { *count = COUNT(g_controls); return g_controls; }
 const char *const *overlay_game_about(void) { return g_about; }
