@@ -8,6 +8,7 @@
 #include <cstdio>
 #include <cstring>
 #include <set>
+#include <vector>
 #include <string>
 #include <unistd.h>
 
@@ -19,8 +20,10 @@ using namespace ov;
 
 static int g_opt[8], g_reload, g_volume_set;
 extern "C" {
+static int g_scale_sets;   // nfsu1_option_set(OPT_SCALE) calls: each one saves the scale in nfsu1x_options.txt
 int nfsu1_option_get(int which) { return g_opt[which]; }
-void nfsu1_option_set(int which, int choice) { g_opt[which] = choice; }
+void nfsu1_option_set(int which, int choice) { g_opt[which] = choice; g_scale_sets += which == 1; }
+void nfsu1_settings_flush(void);   // nfsu1_options.cpp: the quit-time save
 void nv2a_mtl_post_reload(void) { g_reload++; }
 void xa2_set_master_volume(float) { g_volume_set++; }
 volatile int nv2a_mtl_fps_overlay, nv2a_mtl_fps_corner, nv2a_mtl_fps_size;
@@ -314,6 +317,38 @@ int main() {
           CHECK(core().focus_valid && core().focus_top >= core().view_top - 0.5f && core().focus_bottom <= core().view_bottom + 0.5f);
         }
     }
+  }
+  // Two starts with nothing changed store nothing (overlay_core: only the player's choices that differ from the
+  // defaults): no line in settings.ini, and the game's own Resolution Scale is never set, so nfsu1x_options.txt gets no
+  // scale and the step follows the next display (HP1 3x, the first-run scale frozen by a quit-time save).
+  {
+    extern char **environ;
+    std::vector<std::string> set_by_test;
+    for (char **e = environ; *e; e++) {
+      std::string kv = *e;
+      if (kv.rfind("NFSU2_", 0) == 0 || kv.rfind("RECOMP_", 0) == 0) set_by_test.push_back(kv.substr(0, kv.find('=')));
+    }
+    for (const auto &k : set_by_test) unsetenv(k.c_str());
+    std::string ini = settings_path();
+    std::remove(ini.c_str());
+    auto text = [&ini] {
+      std::string t;
+      if (FILE *f = std::fopen(ini.c_str(), "r")) { char b[8192]; size_t n = std::fread(b, 1, sizeof b, f); t.assign(b, n); std::fclose(f); }
+      return t;
+    };
+    for (int start = 0; start < 2; start++) {
+      int sets = g_scale_sets;
+      core_load();
+      nfsu1_settings_flush();
+      CHECK(g_scale_sets == sets);
+      std::string t = text();
+      CHECK(!t.empty() && t.find("SCALE") == std::string::npos && t.find("NFSU2_") == std::string::npos);
+    }
+    const OverlayRow *gamma = find("Gamma");
+    row_choose(gamma, 1);                                    // a choice is stored, and set back it goes again
+    CHECK(text().find("NFSU2_GAMMA=modern") != std::string::npos);
+    row_choose(gamma, 0);
+    CHECK(text().find("NFSU2_GAMMA") == std::string::npos);
   }
   return TEST_RESULT();
 }
