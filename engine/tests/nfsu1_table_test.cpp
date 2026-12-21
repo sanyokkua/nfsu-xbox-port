@@ -229,6 +229,11 @@ int main() {
     CHECK(std::string(rs->choices[4]) == "3x  1920\xC3\x97" "1440  2K");
     CHECK(std::string(rs->choices[5]) == "4x  2560\xC3\x97" "1920  2K");
     CHECK(std::string(rs->choices[9]) == "8x  5120\xC3\x97" "3840  4K");
+    g_opt[4] = 1;                                                                              // Square Pixels: 16:9 columns
+    rs->visible();
+    CHECK(std::string(rs->choices[0]) == "1x  853\xC3\x97" "480  SD" && std::string(rs->choices[2]) == "2x  1707\xC3\x97" "960  HD");
+    g_opt[4] = 0;
+    rs->visible();
     CHECK(has(rs->see, "3x = 1920\xC3\x97" "1440 (2K QHD 1440p).") && has(rs->see, "This is the best step for this display"));
     g_opt[1] = 3;                                                                              // 2.5x
     rs->visible();

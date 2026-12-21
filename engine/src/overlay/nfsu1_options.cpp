@@ -63,9 +63,10 @@ static void apply_display(int choice, int at_start) {
 }
 
 // ---- Resolution Scale ----
-// The base is the Xbox's own 640x480 (measured: a 1x frame is 640x480, docs/settings-audit.md); the steps are the game's
-// own (nfsu1_options_game.c), with halves at 1.5x and 2.5x. Each choice names its size and tier, the help the best step
-// for the display (the kit's resolution_scale.h; its step functions take whole steps, so the halves are done here).
+// The base is the Xbox's own 640x480 (measured: a 1x frame is 640x480; with Square Pixels on, the picture's shape at
+// 480 lines, 853x480 at 16:9; docs/settings-audit.md); the steps are the game's own (nfsu1_options_game.c), with halves
+// at 1.5x and 2.5x. Each choice names its size and tier, the help the best step for the display (the kit's
+// resolution_scale.h; its step functions take whole steps, so the halves are done here). Tiers go by lines only.
 enum { BASE_W = 640, BASE_H = 480, ROW_SCALE_AT = 1 };
 static const char *const k_scale_name[] = {"1x", "1.5x", "2x", "2.5x", "3x", "4x", "5x", "6x", "7x", "8x"};
 static const int k_scale_pct[] = {100, 150, 200, 250, 300, 400, 500, 600, 700, 800};
@@ -76,8 +77,9 @@ static void set_scale(int choice) { nfsu1_option_set(OPT_SCALE, choice); }
 static int scale_row_update(void);
 
 static int scale_lines(int i) { return BASE_H * k_scale_pct[i] / 100; }
+static double g_widen = 1.0;   // Square Pixels: the columns widen to the picture's shape (nv2a_post.m), as 4:3 x widen
 static std::string scale_size(int i) {
-  return std::to_string(BASE_W * k_scale_pct[i] / 100) + "\xC3\x97" + std::to_string(scale_lines(i));
+  return std::to_string((int)(BASE_W * k_scale_pct[i] / 100 * g_widen + 0.5)) + "\xC3\x97" + std::to_string(scale_lines(i));
 }
 // The smallest step that fills the picture's lines (the last one if none does); -1 when they are unknown.
 static int scale_best(int lines) {
@@ -106,6 +108,7 @@ static int display_lines(int *dw, int *dh) {
   int aw = 16, ah = 9;
   if (!overlay_host_display_pixels(dw, dh)) *dw = *dh = 0;
   picture_shape(*dw, *dh, &aw, &ah);
+  g_widen = nfsu1_option_get(OPT_SQUARE) ? (double)aw / ah * 0.75 : 1.0;
   return picture_lines(*dw, *dh, aw, ah);
 }
 
@@ -306,12 +309,12 @@ static const char *const g_about[] = {
 // will see" the chosen step's size and tier and the best step for the display the window is on, or the smooth cap.
 static int scale_row_update(void) {
   static std::string labels[N_SCALE], see;
+  int dw = 0, dh = 0, lines = display_lines(&dw, &dh), chosen = get_scale();
   for (int i = 0; i < N_SCALE; i++) {
     std::string tier = resolution_tier_short(scale_lines(i));
     labels[i] = std::string(k_scale_name[i]) + "  " + scale_size(i) + (tier.empty() ? "" : "  " + tier);
     k_scale[i] = labels[i].c_str();
   }
-  int dw = 0, dh = 0, lines = display_lines(&dw, &dh), chosen = get_scale();
   if (chosen < 0 || chosen >= N_SCALE) chosen = 0;
   int best = scale_best(lines), fps60 = nfsu1_fps60_want == 1;
   int cap = scale_cap(fps60 ? GAME_SCALE_SMOOTH_MAX_60 : GAME_SCALE_SMOOTH_MAX);
