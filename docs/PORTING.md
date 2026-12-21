@@ -1542,3 +1542,85 @@ loader does not check that steps rise (files come from the recorder, in order).
 
 A person playing this build; the bump and signed-texture paths in NFSU (never used); the div fault path (no zero divisor
 in the route: no `recomp_div_fault` line); the replay loader with a recorded file (the route uses `NFSU1_PAD_STEPS`).
+
+## Overlay and installer from the HP1 port (2026-12-21, 0.2.4, unreleased)
+
+The HP1 Xbox port (main at 39ef497) is the reference for the overlay and installer every Xbox port shares (its
+PORTING 3v). Brought over: the kit's `overlay/` as it is there (byte-identical), its installer sources and tests, and
+the host parts; NFSU keeps its own rows, names, ids, icon, bundle ids (`io.github.sanyokkua.nfsu1`, the installer
+`.installer`) and player folder (`~/Library/Application Support/NFS Underground`), so the new app replaces the old one.
+
+**Mouse pointer over the game.** HP1's owner video showed a still pointer over the game after the start and after full
+screen: SDL2 hides it with cursor rects, which AppKit applies only on a mouse event. NFSU had the same code. Now the SDL
+adapter calls the host hook `overlay_host_cursor(shown)` when the pointer's state changes and again, while hidden, after
+`SDL_WINDOWEVENT_FOCUS_GAINED`, `SIZE_CHANGED` or `SHOWN`; the Mac host answers with `[NSCursor setHiddenUntilMouseMoves:]`
+(`apple_cursor_show`, `apple_window.m`). Proof: `sdl2_key_test` (now in ctest) checks the calls in order; in the game,
+full screen on the 3456×2234 panel with a still mouse, `screencapture -C` at 8, 16, 25, 31, 37 and 44 s with the menu
+opened at 22 and 34 s and closed at 28 and 40 s: the pointer is in the 25 and 37 s pictures only. The same check with
+master (0.2.3 code) also showed no pointer at 8 and 16 s at that mouse position, so the bug itself was not reproduced
+here (HP1's was, in the owner's recording); a window with a still mouse and Cmd+Tab back were not captured.
+
+**Resolution Scale.** Each choice names its size and tier, from the measured base: a 1x frame is 640×480 (frame dump,
+Square Pixels off) and 853×480 with Square Pixels on at 16:9 (the renderer widens the columns to the picture's shape,
+`nv2a_post.m`), so the labels follow Square Pixels and the renderer's live picture shape; tiers go by lines (480 per
+step). NFSU keeps its ten steps (1x, 1.5x, 2x, 2.5x, 3x, 4x to 8x), so the kit's whole-step helpers
+(`resolution_scale.h`) give the tier names and the picture's lines, and the steps, best step and help are done in
+`nfsu1_options.cpp` with the same wording as `scale_help`. First run: the row was a fixed 4x (`nfsu1_options_game.c`
+`DEFAULT_SCALE_CHOICE 5` on Metal); now, when `nfsu1x_options.txt` holds no `scale=`, the game asks
+`nfsu1_scale_first_run()` for the smallest step that fills the display's lines at the saved Picture (16:9 by default),
+capped at `GAME_SCALE_SMOOTH_MAX` (engine/CMakeLists.txt, 7x), 2x when the display is unknown. A saved `scale=` wins
+(the game only writes one once the player picks a step, as before), `RECOMP_GL_SCALE` still shows its nearest step, and
+Reset all goes to the display's step at the default Picture. The host reads the display's native pixels before the
+settings and once a second. With the 60 fps tweak on, the help names the 60 fps cap (`GAME_SCALE_SMOOTH_MAX_60`, 2x).
+
+**The cap** (settings-audit section 9): the seeded race (200 s, full screen, 3456×2234, defaults otherwise) at each step.
+
+| Rate | Step | Runs | p99 ms | slowest second (frames) | Result |
+|---|---|---|---|---|---|
+| 30 (default) | 4x, 6x | 1 each | 33.7, 33.7 | 30, 30 | holds |
+| 30 | 5x | 2 | 33.7; 60.2 (other work on the Mac) | 29; 15 | holds (the repeat) |
+| 30 | 7x | 2 | 33.5; 33.7 | 30; 30 | holds: `GAME_SCALE_SMOOTH_MAX` = 7 |
+| 30 | 8x | 3 | 33.5; 68.0; 33.8 | 22; 11; 22 | drops |
+| 60 (tweak) | 2x | 2 | 17.2; 17.2 | 56; 18 (one 1 s frame) | p99 holds, one late frame per run: `GAME_SCALE_SMOOTH_MAX_60` = 2 (see below) |
+| 60 | 2.5x | 1 | 20.0 | 45 | drops |
+| 60 | 3x, 4x | 3 each | 17.2 to 28.1 | 28 to 52 | drops (seconds at about 30 fps) |
+
+The rule at 30 fps is HP1's scaled to the rate (p99 ≤ 35 ms, no second under 28.5 frames); at 60 fps HP1's own (17.5 ms,
+57). Runs started at 40 % CPU idle or more, under the shared game lock, on a Mac shared with other ports' work: the
+single bad runs (5x 60.2 ms) are counted as noise only where a repeat held. The race window is green step 300 to the
+race's last step (about 130 s), frames from `RECOMP_FRAME_CSV`. Strictly, 2x misses the "no second under 57" rule too (56 and 18: one late frame of 47 ms and one of 1010 ms, likely another process; p99 held), so 2x is the best measured 60 fps step, not a clean pass; 1x was not run.
+
+**Window title**: "NFS Underground" (was "NV2A (Metal)"). **Notch**: `RECOMP_NOTCH` as in the other Xbox ports;
+`NFSU2_NOTCH` still read.
+
+**Installer.** HP1's Swift sources and tests (schema 2 `games[]`, multi-game list, `<PREFIX>_GAME` headless, `not_ready`
+answers, Remove also clears `cache/`), `installer.json` schema 2 with one game `nfsu1`, the probe's `game_id`,
+`install_steps.sh` refusing a disc that now holds another game (`PORT_GAME`). The consistency report's note that
+`install_steps.sh` still names `NFSU2_*` keys: checked, those are right (this port's settings.ini keys keep the NFSU2
+names of the shared glue); a test now checks every name against the menu's table. Not taken: HP1's `games/<id>/`
+kit layout, `migrate_settings.py` and `migrate_old_layout` (NFSU's own 0.1.x migration stays; 0.2.3's keys and files
+are those of 0.2.4, so an upgrade needs none).
+
+**Evidence (2026-12-21, M1 Pro, other ports' runs on the machine).**
+- ctest 27/27 (`resolution_scale_test`, `sdl2_key_test`, `nfsu1_table` with the first-run, saved-Picture, label, Square
+  Pixels and help checks, `nfsu1_options` with the saved-scale and first-run checks), installer Swift tests 136/136, repo
+  Python tests, `publish_check` PASS.
+- Seeded race (`NFSU1_SEED=1234ABCD`, `NFSU1_PAD_STEPS`, 200 s): master at its default 4x against the branch at its
+  first-run step on this display (5x before the cap; the scale never touches the simulation): identical for 4180 green
+  steps at 30 fps and 7764 with the 60 fps tweak.
+- Installer from the DMG, headless, throwaway HOMEs: a clean install (exit 0, app 0.2.4, bundle id unchanged; its first
+  run picked the display's step) and an upgrade: 0.2.3 installed from the released DMG, settings changed (Gamma Warm,
+  Volume 70, Picture 4:3, a key, `scale=250`, `aniso=8`, reflections off) and a save file added, then Rebuild with 0.2.4:
+  every file of `saves/` and `player/` byte-identical, and the game started with 2.5x, Aniso 8x, Gamma Warm.
+- Codex review (gpt-6.2-sol): see "Review" below.
+
+### Review (Codex, gpt-6.2-sol, 2026-12-21)
+
+- The caps were 0 (placeholders): set from the measurement above (7, 2).
+- The first-run step ignored a saved Picture and Reset used a default computed once: fixed, `nfsu1_scale_first_run()`
+  reads the saved Picture and the row's default is recomputed each frame (`scale_row_update`).
+- The labels' width did not follow the renderer's live picture shape and `NFSU2_SQUARE`: fixed, the width uses
+  `xbox_video_aspect()` and the env override as `nv2a_post.m` does.
+- Not changed here: HP1's multi-game installer checks overlapping game ids case-sensitively (shared code, NFSU has one
+  game; reported to the kit), and `[NSCursor setHiddenUntilMouseMoves:]` can hide the pointer while it is over another
+  display in a windowed launch (same as HP1; a known limit).

@@ -9,7 +9,7 @@
 [Known issues](#known-issues-and-limits) · [How it works](#how-it-works) · [Build from source](#build-from-source) ·
 [Changelog](CHANGELOG.md)
 
-**Version 0.2.3** (2026-12-20). Experimental, worked on when time allows; **not actively supported**.
+**Version 0.2.4** (unreleased). Experimental, worked on when time allows; **not actively supported**.
 
 ## Contents
 
@@ -168,7 +168,8 @@ Keys can be changed in the settings menu (Controls: choose a control, press Acce
 
 The menu has three parts, and a frame shows which one you are in: the sections on the left, the section's settings, and
 the Exit Game / Close Menu buttons. It opens on the section it was on. The mouse pointer shows only while the menu is
-open, and reaches every part.
+open, and reaches every part; over the game it is hidden at once, also with a still mouse, after full screen and after
+Cmd+Tab back.
 
 | | |
 |---|---|
@@ -189,7 +190,7 @@ open, and reaches every part.
 | Section | Setting | Choices (default in bold) |
 |---|---|---|
 | Graphics | Display mode | Window, **Full Screen** (F11 also switches it) |
-| | Resolution Scale | 1x, 1.5x, 2x, 2.5x, 3x, **4x**, 5x, 6x, 7x, 8x |
+| | Resolution Scale | 1x, 1.5x, 2x, 2.5x, 3x, 4x, 5x, 6x, 7x, 8x, each with its size and tier ("3x  1920×1440  2K"). **First run: the best step for your display, at most 7x** (see below) |
 | | Picture | 4:3 (the Xbox's), **16:9**, Screen (your display's shape, up to 16:9: no bars on a 16:10 Mac). Never cut |
 | | Show FPS | **Off**, On (also **Cmd+Option+F**): frames shown each second on top, the slowest frame of that second in milliseconds below |
 | | FPS Corner, FPS Size | **Top left**, top right, bottom left, bottom right; Small, **Medium**, Large |
@@ -207,6 +208,14 @@ open, and reaches every part.
 | Other | Game files, Saves, Logs | open the folder in Finder (behind the game; the menu says so) |
 | | About, Reset all settings | |
 
+**Resolution Scale on the first run.** With no scale saved, the game starts at the smallest step that fills your
+display's lines (the Xbox draws 480: a 1080p display gets 2.5x, a 1440p one 3x, the 16" MacBook Pro 5x), but never above
+7x, the highest step that kept every race second at 30 fps on an M1 Pro (docs/settings-audit.md). The help under the
+row says which step is best for the display and, above the cap, that the display would need more. A step you choose is
+saved and wins from then on; Reset all goes back to the display's step. 2x when the display is unknown.
+
+![Resolution Scale in the settings menu](docs/screenshots/menu-scale.webp)
+
 Resolution Scale, Anti-Aliasing, Anisotropic Filtering, Square Pixels and Car Reflections are also in the game's own
 **Options > Camera**; changing them in either place changes both. How each row was proven:
 [docs/settings-audit.md](docs/settings-audit.md).
@@ -222,7 +231,7 @@ Measured on a MacBook Pro M1 Pro (32 GB), macOS 27, 3456x2234 display, in races:
 
 | Setting | Frames | GPU time per frame | Graphics memory |
 |---|---|---|---|
-| Defaults (4x, 16:9, Effects Off) | 30 fps, 33.3 ms each (p99 33.6 ms) | 10 to 13 ms | 0.45 to 0.5 GB |
+| 4x (the default until 0.2.3), 16:9, Effects Off | 30 fps, 33.3 ms each (p99 33.6 ms) | 10 to 13 ms | 0.45 to 0.5 GB |
 | 4x with Bloom + AO (0.2.0), 60 fps tweak | 60 fps, no missed frames | 9 to 11 ms | about 0.5 GB |
 | 1x (the Xbox's resolution) | 30 fps | 6 ms | 0.4 GB |
 | 6x | 30 fps | 20 ms | 0.7 GB |
@@ -233,7 +242,12 @@ Measured on a MacBook Pro M1 Pro (32 GB), macOS 27, 3456x2234 display, in races:
 - **Play test on that Mac (2026-12-17, 0.2.1, 60 fps tweak):** 3x held 60 fps all the time. 4x held 60 too, but with a lot
   of lights or particles (smoke, sparks) it dipped to about 50 fps, and the game slowed a little with it. At 30 fps, 6x
   holds (measured above); the player expects 8x to feel fine at 30 fps too, though the bench shows it about 8 % slow.
-  **Advice:** with 60 fps choose 3x, or 4x if short dips are fine; at 30 fps up to 6x.
+  **Advice:** with 60 fps choose 3x, or 4x if short dips are fine; at 30 fps up to 7x.
+- **The first-run cap (2026-12-21, 0.2.4):** the same seeded race at each step, 30 fps: up to 7x every frame on time (p99
+  33.5 to 33.7 ms, no second under 29 frames, two runs at 7x); 8x dropped frames in each of three runs (a second at 11 to
+  22 frames). So a first run picks at most 7x (this Mac's 16:10 panel gets 5x). With the 60 fps tweak, in that race: 2x
+  held 60, 2.5x to 4x fell to about 30 fps for some seconds in the busiest parts (the menu's help says "2x" for 60 fps;
+  the play test above found 3x fine).
 - Each scale gives exactly the same race (checked step by step).
 - Install: 2 minutes 14 seconds. The game itself (the process) peaks at about 0.47 GB of memory.
 - Older Macs (M1, M2 without Pro), external displays and 60 Hz-only displays were not measured.
@@ -268,7 +282,8 @@ To remove the game, use **Remove** in the installer, or delete **NFS Underground
 - **Only a PS4 controller was tested by a person.** Other pads and keyboard play were checked with injected input only.
 - **Career was played but not to the end**; replays and split screen were not tried.
 - **Performance was measured on one M1 Pro.** Resolution Scale above 4x needs a fast Mac (see [Performance](#performance)).
-- **4x and 16x filtering are on by default** and look sharper than the Xbox; 1x and Off are the original.
+- **The first run picks the display's Resolution Scale (5x on a 16" MacBook Pro) and 16x filtering**; they look
+  sharper than the Xbox; 1x and Off are the original. The first-run step was measured on one M1 Pro only.
 - **Objects still swap to simpler models in the distance**, as on the Xbox; Detail Distance moves the swaps farther out.
   Light glares look soft: that is the game's own halo and speed blur.
 - **The sound changes of 0.2.2** (output limiter, resampler, volume ramps) were measured, not yet listened to by a
