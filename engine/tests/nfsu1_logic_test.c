@@ -252,6 +252,30 @@ static void test_pause(void)
     CHECK(nfsu1_pause_read(&s, 5, 0, 1, 0, &ev) == 0 && ev == NFSU1_PEV_NONE);
 }
 
+/* A pad replay row: "<step> <race step> <36 hex digits>". Anything else is no row (the loader then drops the
+ * replay instead of shifting every later change). */
+static void test_pad_row(void)
+{
+    unsigned long long step = 7;
+    long race = 7;
+    uint8_t pad[18];
+    CHECK(nfsu1_pad_row("120 -1 000102030405060708090a0b0c0d0e0f10ff\n", &step, &race, pad));
+    CHECK(step == 120 && race == -1 && pad[0] == 0 && pad[1] == 1 && pad[16] == 0x10 && pad[17] == 0xFF);
+    CHECK(nfsu1_pad_row("5 33 000102030405060708090A0B0C0D0E0F10FF", &step, &race, pad) && step == 5 && race == 33);
+    CHECK(pad[10] == 0x0A);
+    step = 9;
+    CHECK(!nfsu1_pad_row("6 33 0001020304050607080z0a0b0c0d0e0f10ff\n", &step, &race, pad));   /* not hex */
+    CHECK(!nfsu1_pad_row("6 33 +1 0102030405060708090a0b0c0d0e0f10ff\n", &step, &race, pad));   /* a sign */
+    CHECK(!nfsu1_pad_row("6 33 000102030405060708090a0b0c0d0e0f10\n", &step, &race, pad));      /* short */
+    CHECK(!nfsu1_pad_row("6 33 000102030405060708090a0b0c0d0e0f10ff00\n", &step, &race, pad));  /* long */
+    CHECK(!nfsu1_pad_row("6 000102030405060708090a0b0c0d0e0f10ff\n", &step, &race, pad));       /* no race */
+    CHECK(!nfsu1_pad_row("x 1 000102030405060708090a0b0c0d0e0f10ff\n", &step, &race, pad));
+    CHECK(!nfsu1_pad_row("6 1 000102030405060708090a0b0c0d0e0f10ff junk\n", &step, &race, pad));
+    CHECK(!nfsu1_pad_row("99999999999999999999999 1 000102030405060708090a0b0c0d0e0f10ff\n", &step, &race, pad));
+    CHECK(!nfsu1_pad_row("", &step, &race, pad));
+    CHECK(step == 9);                                          /* nothing written on a bad row */
+}
+
 int main(void)
 {
     test_saves();
@@ -260,6 +284,7 @@ int main(void)
     test_detail();
     test_step_lock();
     test_pause();
+    test_pad_row();
     puts(s_failed ? "nfsu1_logic_test: FAILED" : "nfsu1_logic_test: ok");
     return s_failed;
 }

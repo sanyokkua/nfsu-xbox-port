@@ -7,6 +7,7 @@
 #include "nfsu1_game.h"
 
 #include <dirent.h>
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -225,4 +226,54 @@ int nfsu1_detail_size(int size, float factor)
         return size;
     s = (double)size * factor;
     return s > 2e9 ? (size > 2000000000 ? size : 2000000000) : (int)s;
+}
+
+/* ---- pad replay rows ------------------------------------------------------------------------------------------ */
+
+static int hex_digit(char c)
+{
+    return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1;
+}
+
+int nfsu1_pad_row(const char *line, unsigned long long *step, long *race, uint8_t pad[18])
+{
+    const char *p = line;
+    char *end;
+    unsigned long long st;
+    long r;
+    uint8_t b[18];
+    int i;
+
+    while (*p == ' ' || *p == '\t')
+        p++;
+    if (*p < '0' || *p > '9')
+        return 0;
+    errno = 0;
+    st = strtoull(p, &end, 10);
+    if (errno || (*end != ' ' && *end != '\t'))
+        return 0;
+    for (p = end; *p == ' ' || *p == '\t'; p++)
+        ;
+    if (*p != '-' && (*p < '0' || *p > '9'))
+        return 0;
+    errno = 0;
+    r = strtol(p, &end, 10);
+    if (errno || end == p || (*end != ' ' && *end != '\t'))
+        return 0;
+    for (p = end; *p == ' ' || *p == '\t'; p++)
+        ;
+    for (i = 0; i < 36; i++) {
+        int v = hex_digit(p[i]);
+        if (v < 0)
+            return 0;
+        b[i / 2] = (uint8_t)(i & 1 ? b[i / 2] << 4 | v : v);
+    }
+    for (p += 36; *p == ' ' || *p == '\t' || *p == '\r' || *p == '\n'; p++)
+        ;
+    if (*p)
+        return 0;
+    *step = st;
+    *race = r;
+    memcpy(pad, b, sizeof b);
+    return 1;
 }

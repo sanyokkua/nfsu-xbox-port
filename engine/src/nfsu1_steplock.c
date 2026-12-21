@@ -59,6 +59,7 @@
 
 #include <math.h>
 #include <stdio.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
@@ -690,37 +691,61 @@ static void pad_replay_load(void)
 {
     const char *f = getenv("NFSU1_PAD_REPLAY");
     FILE *in = f && *f ? fopen(f, "r") : NULL;
-    char hex[64];
-    size_t cap = 0;
+    char line[256];
+    size_t cap = 0, lineno = 0;
+    int cut = 0;
     s_play_on = 0;
     if (!in)
         return;
-    for (;;) {
+    /* A replay is worth something only while it is the recording: a bad row (skipped, it would apply the next change
+     * early), a line longer than a row, a read error or no memory turns the whole replay off and says so. A last row
+     * with no line end (a recording cut off mid-write) is left out even when it parses. */
+    while (fgets(line, sizeof line, in)) {
         PadRec e;
-        int i, ok = 1;
-        if (fscanf(in, "%llu %ld %63s", &e.step, &e.race, hex) != 3)
+        size_t len = strlen(line);
+        int whole = len && line[len - 1] == '\n';
+        lineno++;
+        if (!whole && !feof(in)) {
+            fprintf(stderr, "[steplock] pad replay %s: line %zu is too long; replay off\n", f, lineno);
+            s_play_n = 0;
             break;
-        if (strlen(hex) != 36)
-            continue;
-        for (i = 0; i < 18; i++) {
-            unsigned v;
-            ok &= sscanf(hex + 2 * i, "%2x", &v) == 1;
-            e.pad[i] = (uint8_t)v;
         }
-        if (!ok)
-            continue;
-        if (s_play_n == cap) {
-            PadRec *grown;
-            cap = cap ? cap * 2 : 1024;
-            if (!(grown = realloc(s_play, cap * sizeof *s_play)))
+        if (line[strspn(line, " \t\r\n")] == '\0')
+            continue;                               /* blank */
+        if (!whole) {
+            cut = 1;
+            break;
+        }
+        if (!nfsu1_pad_row(line, &e.step, &e.race, e.pad)) {
+            fprintf(stderr, "[steplock] pad replay %s: line %zu is not a pad row; replay off\n", f, lineno);
+            s_play_n = 0;
+            break;
+        }
+        if (s_play_n == cap) {                      /* doubling; the old table kept if the system says no */
+            size_t want = cap ? 2 * cap : 1024;
+            PadRec *grown = want <= SIZE_MAX / sizeof *s_play ? realloc(s_play, want * sizeof *s_play) : NULL;
+            if (!grown) {
+                fprintf(stderr, "[steplock] pad replay: out of memory after %zu changes; replay off\n", s_play_n);
+                s_play_n = 0;
                 break;
+            }
             s_play = grown;
+            cap = want;
         }
         s_play[s_play_n++] = e;
     }
+    if (ferror(in)) {
+        fprintf(stderr, "[steplock] pad replay %s: read error; replay off\n", f);
+        s_play_n = 0;
+    }
     fclose(in);
+    if (!s_play_n) {
+        free(s_play);
+        s_play = NULL;
+    }
     s_play_on = s_play_n > 0;
-    fprintf(stderr, "[steplock] replaying %zu pad changes from %s\n", s_play_n, f);
+    fprintf(stderr, "[steplock] replaying %zu pad changes from %s%s\n", s_play_n, f,
+            cut && s_play_n ? " (a cut-off last row left out)" : "");
 }
 
 /* The pad as it was at this point of the recording: in a race the last change at or before this race step, outside a

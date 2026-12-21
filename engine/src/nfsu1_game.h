@@ -81,6 +81,11 @@ typedef struct {
 } Nfsu1Pause;
 unsigned nfsu1_pause_read(Nfsu1Pause *s, unsigned gen, int open, int driving, int paused, int *event);
 
+/* One row of a pad recording (NFSU1_PAD_RECORD): "<game step> <race step> <36 hex digits>" (the 18 bytes of
+ * XINPUT_GAMEPAD), blanks between, an optional line end. 1 with the fields filled; 0, nothing written, for anything
+ * else (a cut or garbled row, a sign or 0x in the hex, a number out of range). */
+int nfsu1_pad_row(const char *line, unsigned long long *step, long *race, uint8_t pad[18]);
+
 enum { NFSU1_TIMER_ENTRIES = 63, NFSU1_TIMER_SIZE = 0x44 };
 typedef struct {
     void *ctx;
