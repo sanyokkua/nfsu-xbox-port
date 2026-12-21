@@ -88,8 +88,8 @@ int mac_perf_init(void)
     case 30: s_target_ms = 1001.0 / 30.0; break;
     case 61: s_target_ms = 1001.0 / 60.0; break;
     }
-    {   // a host limit below the step lock's rate still sets the flips (RECOMP_FPS_LIMIT=15: 66.7 ms)
-        double lim = hc_target_ms(NULL, getenv("RECOMP_FPS_LIMIT"));
+    {   // a host limit below the step lock's rate still sets the flips (NFSU2_FPS_LIMIT=15: 66.7 ms; the renderer's cap)
+        double lim = hc_target_ms(NULL, getenv("NFSU2_FPS_LIMIT"));
         if (lim > s_target_ms)
             s_target_ms = lim;
     }

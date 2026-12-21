@@ -62,6 +62,7 @@ int main() {
   char tmpl[] = "/tmp/nfsu1_table_test_XXXXXX";
   if (!mkdtemp(tmpl)) return 2;
   setenv("HOME", tmpl, 1);
+  unsetenv("NFSU1_PLAYER_DIR");   // the player folder under the test's HOME, never a real one (it removes settings.ini)
   unsetenv("NFSU2_FPS60");
   unsetenv("NFSU2_FPS_CAP");
   {   // an old settings.ini that asked for 60 fps, before the step lock: it must not turn the tweak on
