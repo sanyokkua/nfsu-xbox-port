@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.2.4 (unreleased)
+## 0.2.4 (2026-12-21)
 
 Shared engine fixes from the Harry Potter and the Sorcerer's Stone Xbox port. Installed 0.2.x? Open the new installer and
 choose **Rebuild**: it does not ask for the disc again, it translates the game again (the register model changed), and

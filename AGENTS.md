@@ -8,7 +8,7 @@ evidence, the licence blockers) and [docs/settings-audit.md](docs/settings-audit
 the porting kit (https://github.com/sanyokkua/porting-kit): `docs/games/nfs-underground-xbox.md`,
 `docs/platforms/xbox.md`, `docs/engines/nfs-blackbox.md`, `docs/migration.md`.
 
-## Status (0.2.4 unreleased, 2026-12-21)
+## Status (0.2.4 released, 2026-12-21)
 
 | Area | Status |
 |---|---|

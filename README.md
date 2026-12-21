@@ -9,7 +9,7 @@
 [Known issues](#known-issues-and-limits) · [How it works](#how-it-works) · [Build from source](#build-from-source) ·
 [Changelog](CHANGELOG.md)
 
-**Version 0.2.4** (unreleased). Experimental, worked on when time allows; **not actively supported**.
+**Version 0.2.4.** Experimental, worked on when time allows; **not actively supported**.
 
 ## Contents
 
