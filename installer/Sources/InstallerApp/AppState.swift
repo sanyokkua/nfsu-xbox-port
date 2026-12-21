@@ -19,22 +19,60 @@ final class AppState: ObservableObject {
     @Published var freeBytes: Int64?
     @Published var showDetails = false   // "Show details" on the installing, done and failed screens
 
-    let session: InstallerSession
+    /// With several games: the installed games, and whether the list of them is on screen.
+    @Published var installs: [(game: PortConfig.Game, existing: ExistingInstall)] = []
+    @Published var showList = false
+
+    /// The game being installed, rebuilt or removed: its session and model are swapped together (`select`).
+    private(set) var session: InstallerSession
     let config: PortConfig
+    let resources: URL
+    let home: URL
     let changelog: String
     private var quitWhenStopped = false
 
     init(config: PortConfig, resources: URL, home: URL) {
-        self.config = config
+        self.config = config; self.resources = resources; self.home = home
         session = InstallerSession(config: config, resources: resources, home: home)
         model = InstallerModel(config: config, targets: session.defaultTargets())
         changelog = (try? String(contentsOf: resources.appendingPathComponent("CHANGELOG.md"), encoding: .utf8)) ?? ""
+        startAgain()
+    }
+
+    // MARK: games
+
+    /// A fresh session and model for `game`; the model still has to be started.
+    private func select(_ game: PortConfig.Game) {
+        session = InstallerSession(config: config, game: game, resources: resources, home: home)
+        model = InstallerModel(config: config, game: game, targets: session.defaultTargets())
+    }
+
+    /// One game of the list: its Already installed screen, then Rebuild, Remove or Info on it.
+    func manage(_ game: PortConfig.Game, then action: String) {
+        select(game)
         model.start(existing: session.existingInstall())
+        showList = false
+        switch action {
+        case "rebuild": install()
+        case "remove": askRemove()
+        default: model.showInfo = true
+        }
+    }
+
+    func installAnother() {
+        select(config.games[0])
+        model.start(existing: .none)
+        showList = false
     }
 
     // MARK: choose
 
+    /// A disc can be chosen only on the Choose and What we found screens, one at a time (a drop while the probe runs is
+    /// ignored), so a late answer can never swap the game under a running install.
+    private var canChoose: Bool { !probing && !showList && (model.screen == .choose || model.screen == .found) }
+
     func choose(_ url: URL) {
+        guard canChoose else { return }
         chooseError = nil
         var isDir: ObjCBool = false
         FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir)
@@ -50,9 +88,30 @@ final class AppState: ObservableObject {
             let result = session.probe(source: url.path)
             DispatchQueue.main.async {
                 self.probing = false
-                self.model.chose(source: url.path, probe: result)
+                self.found(source: url.path, probe: result)
             }
         }
+    }
+
+    /// The probe's game picks the session: its targets, its player folder. A game that is installed already
+    /// goes to its Already installed screen.
+    private func found(source: String, probe: ProbeResult) {
+        guard !showList, model.screen == .choose || model.screen == .found else { return }
+        var probe = probe
+        if probe.canContinue {
+            if let g = config.game(for: probe) {
+                if g != model.game { select(g); model.start(existing: .none) }
+                let existing = session.existingInstall()
+                if existing != .none {
+                    model.start(existing: existing)
+                    notice = "\(g.title) is already installed."
+                    return
+                }
+            } else {
+                probe = .unreadable("The disc check named a game this installer does not know (\(probe.gameId)). This installer may be damaged.")
+            }
+        }
+        model.chose(source: source, probe: probe)
     }
 
     func openChoosePanel() {
@@ -186,8 +245,17 @@ final class AppState: ObservableObject {
         }
     }
 
+    /// The first screen: with one game, its own state; with several, the list when any is installed, else Choose.
     func startAgain() {
-        model = InstallerModel(config: config, targets: session.defaultTargets())
-        model.start(existing: session.existingInstall())
+        notice = nil
+        guard config.isMultiGame else {
+            select(config.games[0])
+            model.start(existing: session.existingInstall())
+            return
+        }
+        installs = InstallerSession.installs(config: config, resources: resources, home: home).filter { $0.existing != .none }
+        select(config.games[0])
+        model.start(existing: .none)
+        showList = !installs.isEmpty
     }
 }

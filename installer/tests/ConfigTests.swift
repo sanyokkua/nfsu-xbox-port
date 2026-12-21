@@ -16,12 +16,12 @@ struct ConfigTests {
         #expect(c.steps[2].weight == 18)
         #expect(c.accepts.extensions == ["iso", "bin", "cue"])
         #expect(c.accepts.folders)
-        #expect(c.spaceNeededMB == 4600)
-        #expect(c.targets.app.changeable)
+        #expect(c.games[0].spaceNeededMB == 4600)
+        #expect(c.games[0].targets.app.changeable)
     }
 
     @Test func expandsTitleAndTilde() throws {
-        let t = try Fixtures.config().resolvedTargets(home: home, applicationsWritable: true)
+        let t = try Fixtures.config().games[0].resolvedTargets(home: home, applicationsWritable: true)
         #expect(t.app == "/Applications/Sample Racer (PS2).app")
         #expect(t.data == "/home/tester/Library/Application Support/Sample Racer (PS2)/game")
         #expect(t.saves == "/home/tester/Library/Application Support/Sample Racer (PS2)/saves")
@@ -29,16 +29,16 @@ struct ConfigTests {
     }
 
     @Test func applicationsFallsBackToHome() throws {
-        let t = try Fixtures.config().resolvedTargets(home: home, applicationsWritable: false)
+        let t = try Fixtures.config().games[0].resolvedTargets(home: home, applicationsWritable: false)
         #expect(t.app == "/home/tester/Applications/Sample Racer (PS2).app")
     }
 
     @Test func titleWithApostropheSurvives() throws {
         var c = try Fixtures.config()
-        c.title = "Don't Stop (PS2)"
-        let t = c.resolvedTargets(home: home, applicationsWritable: true)
+        c.games[0].title = "Don't Stop (PS2)"
+        let t = c.games[0].resolvedTargets(home: home, applicationsWritable: true)
         #expect(t.app == "/Applications/Don't Stop (PS2).app")
-        #expect(c.playerFolder(home: home).lastPathComponent == "Don't Stop (PS2)")
+        #expect(c.games[0].playerFolder(home: home).lastPathComponent == "Don't Stop (PS2)")
     }
 
     @Test func unchangeableTargetKeepsItsReason() throws {
@@ -50,11 +50,11 @@ struct ConfigTests {
                     "saves":{"default":"~/s"},"logs":{"default":"~/l"}}}
         """
         let c = try PortConfig.decode(Data(json.utf8))
-        #expect(c.targets.data.changeable == false)
-        #expect(c.targets.data.why == "The game looks for it here.")
-        #expect(c.targets.app.changeable)          // default is true
+        #expect(c.games[0].targets.data.changeable == false)
+        #expect(c.games[0].targets.data.why == "The game looks for it here.")
+        #expect(c.games[0].targets.app.changeable)          // default is true
         #expect(c.accepts.extensions == ["iso"])   // dot and case dropped
-        #expect(c.spaceNeededMB == 0)
+        #expect(c.games[0].spaceNeededMB == 0)
     }
 
     @Test func rejectsNewerSchemaAndBrokenJSON() {
@@ -104,14 +104,14 @@ struct ProbeTests {
 
     @Test func legacyKeepIsReadAndResolvedInsideTheDataFolder() throws {
         var c = try Fixtures.config()
-        #expect(c.legacyInstall?.keep == ["UDATA", "TDATA"])
-        #expect(c.keepPaths(data: "/d/game") == ["/d/game/UDATA", "/d/game/TDATA"])
+        #expect(c.games[0].legacyInstall?.keep == ["UDATA", "TDATA"])
+        #expect(c.games[0].keepPaths(data: "/d/game") == ["/d/game/UDATA", "/d/game/TDATA"])
         // anything that could leave the data folder is dropped
-        c.legacyInstall?.keep = ["../saves", "/etc", "", "a/../../b", "ok/sub"]
-        #expect(c.keepPaths(data: "/d/game") == ["/d/game/ok/sub"])
-        c.legacyInstall?.keep = nil
-        #expect(c.keepPaths(data: "/d/game").isEmpty)
-        c.legacyInstall = nil
-        #expect(c.keepPaths(data: "/d/game").isEmpty)
+        c.games[0].legacyInstall?.keep = ["../saves", "/etc", "", "a/../../b", "ok/sub"]
+        #expect(c.games[0].keepPaths(data: "/d/game") == ["/d/game/ok/sub"])
+        c.games[0].legacyInstall?.keep = nil
+        #expect(c.games[0].keepPaths(data: "/d/game").isEmpty)
+        c.games[0].legacyInstall = nil
+        #expect(c.games[0].keepPaths(data: "/d/game").isEmpty)
     }
 }

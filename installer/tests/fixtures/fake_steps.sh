@@ -19,6 +19,6 @@ s_compile() { echo obj > "$PORT_WORK/game.o"; echo "CREATED $PORT_WORK/game.o"; 
 s_app() { mk "$PORT_APP"; echo exe > "$PORT_APP/run"; echo "CREATED $PORT_APP/run"; mk "$PORT_SAVES"; }
 s_finish() { :; }
 echo "stderr line" >&2
-echo "mode=${PORT_MODE:-} source=${PORT_SOURCE:-}" >&2
+echo "mode=${PORT_MODE:-} source=${PORT_SOURCE:-} game=${PORT_GAME:-}" >&2
 for s in clt disc copy translate compile app finish; do step "$s" "s_$s"; done
 exit 0

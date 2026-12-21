@@ -53,6 +53,17 @@ class SettingsTable(unittest.TestCase):
         _, lines = bash('for e in "${SETTINGS_MAP[@]}"; do echo "${e%% *}"; done', {})
         self.assertEqual(lines, OLD_KEYS)
 
+    def test_every_new_key_is_a_key_of_the_settings_menu(self):
+        # the menu's keys keep the NFSU2_ names of the shared glue (nfsu1_options.cpp), so the NFSU2_* names are right
+        _, lines = bash('for e in "${SETTINGS_MAP[@]}" "${SETTINGS_DROPPED[@]}"; do echo "${e#* }"; done', {})
+        table = read(os.path.join(os.path.dirname(SCRIPT), "..", "engine", "src", "overlay", "nfsu1_options.cpp"))
+        new = lines[:len(OLD_KEYS)]
+        self.assertTrue(all(k.startswith("NFSU2_") for k in new))
+        for k in new:
+            self.assertIn('"%s"' % k, table)
+        for k in lines[len(OLD_KEYS):]:                      # dropped keys are no row's key any more
+            self.assertNotIn('"%s"' % k, table)
+
 
 class MigrateSettings(Base):
     def run_migration(self, text, table):
@@ -242,6 +253,29 @@ class FinishOrder(Base):
         self.assertTrue(any(l.startswith("LOG Saves:") for l in out))
         self.assertLess([i for i, l in enumerate(out) if l.startswith("CREATED")][0],
                         [i for i, l in enumerate(out) if l.startswith("LOG Saves:")][0])
+
+
+class DiscStepOnInstall(Base):
+    def probe_says(self, answer):
+        kit = os.path.join(self.t, "kit")
+        write(os.path.join(kit, "bin", "probe"), "print(%r)\n" % answer)   # run as /usr/bin/python3 -IB probe
+        os.chmod(os.path.join(kit, "bin", "probe"), 0o755)
+        return dict(self.env, PORT_KIT=kit, PORT_MODE="install", PORT_SOURCE=os.path.join(self.t, "disc.iso"))
+
+    def test_the_chosen_game_passes(self):
+        rc, out = bash("step_disc", dict(self.probe_says('{"verdict": "ok", "game_id": "nfsu1"}'), PORT_GAME="nfsu1"))
+        self.assertEqual((rc, out), (0, []))
+
+    def test_another_game_on_the_disc_is_refused(self):
+        rc, out = bash("step_disc", dict(self.probe_says('{"verdict": "ok", "game_id": "other"}'), PORT_GAME="nfsu1"))
+        self.assertEqual(rc, 1)
+        self.assertTrue(out[0].startswith("ERROR ") and "another game" in out[0])
+
+    def test_no_game_named_by_the_installer_takes_the_probe_alone(self):
+        env = self.probe_says('{"verdict": "ok", "game_id": ""}')
+        env.pop("PORT_GAME", None)
+        rc, _ = bash("unset PORT_GAME; step_disc", env)
+        self.assertEqual(rc, 0)
 
 
 class DiscStepOnRebuild(Base):

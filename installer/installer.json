@@ -1,7 +1,7 @@
 {
-  "schema": 1,
+  "schema": 2,
   "title": "NFS Underground", "prefix": "NFSU1", "platform": "Xbox",
-  "version": "0.2.3", "bundle_id": "io.github.sanyokkua.nfsu1.installer",
+  "version": "0.2.4", "bundle_id": "io.github.sanyokkua.nfsu1.installer",
   "accepts": { "extensions": ["iso", "xiso", "bin", "cue"], "folders": true },
   "probe": "kit/bin/probe", "install": "kit/bin/install_steps.sh",
   "steps": [
@@ -13,12 +13,15 @@
     { "id": "app", "title": "Build the app", "weight": 4 },
     { "id": "finish", "title": "Finish", "weight": 2 }
   ],
-  "targets": {
-    "app":   { "default": "/Applications/{title}.app", "changeable": true },
-    "data":  { "default": "~/Library/Application Support/{title}/game", "changeable": true },
-    "saves": { "default": "~/Library/Application Support/{title}/saves", "changeable": true },
-    "logs":  { "default": "~/Library/Application Support/{title}/logs", "changeable": true }
-  },
-  "space_needed_mb": 2500,
-  "legacy_install": { "marker": "~/Library/Application Support/{title}/game/default.xbe", "keep": ["UDATA", "TDATA"] }
+  "games": [
+    { "id": "nfsu1", "title": "NFS Underground", "prefix": "NFSU1",
+      "bundle_id": "io.github.sanyokkua.nfsu1", "space_needed_mb": 2500,
+      "targets": {
+        "app":   { "default": "/Applications/{title}.app", "changeable": true },
+        "data":  { "default": "~/Library/Application Support/{title}/game", "changeable": true },
+        "saves": { "default": "~/Library/Application Support/{title}/saves", "changeable": true },
+        "logs":  { "default": "~/Library/Application Support/{title}/logs", "changeable": true }
+      },
+      "legacy_install": { "marker": "~/Library/Application Support/{title}/game/default.xbe", "keep": ["UDATA", "TDATA"] } }
+  ]
 }

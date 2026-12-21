@@ -83,7 +83,7 @@ class Base(unittest.TestCase):
     def assertPlain(self, r):
         self.assertTrue(r["message"])
         self.assertLessEqual(r["message"].count(". "), 1)
-        for k in ("verdict", "game", "platform", "region", "edition", "kind", "size_bytes", "hash", "message",
+        for k in ("verdict", "game_id", "game", "platform", "region", "edition", "kind", "size_bytes", "hash", "message",
                   "expected", "missing"):
             self.assertIn(k, r)
 
@@ -93,6 +93,7 @@ class ImageTests(Base):
         r = self.run_probe(self.make_image(disc_tree(fake_xbe(title_id=0x4D530001))))
         self.assertEqual((r["verdict"], r["kind"]), ("wrong_game", "image"))
         self.assertEqual(r["game"], "Need for Speed: Underground")
+        self.assertEqual(r["game_id"], "")                   # only a disc this port takes names the game
         self.assertEqual(r["platform"], "Xbox")
         self.assertPlain(r)
 
@@ -181,6 +182,7 @@ class OkMappingTests(Base):
         r = probe.probe(self.make_image(disc_tree(fake_xbe())))
         self.assertEqual(r["verdict"], "ok")
         self.assertEqual((r["region"], r["edition"]), ("USA (NTSC-U)", "title 45410047"))
+        self.assertEqual(r["game_id"], "nfsu1")              # installer.json games[].id
         self.assertEqual(r["message"], "")
         r = probe.probe(self.make_folder(fake_xbe()))
         self.assertEqual((r["verdict"], r["kind"]), ("ok", "folder"))

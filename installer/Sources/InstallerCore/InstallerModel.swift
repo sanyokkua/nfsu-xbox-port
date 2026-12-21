@@ -52,6 +52,8 @@ public struct InstallerModel {
     }
 
     public let config: PortConfig
+    /// The game this run installs, rebuilds or removes.
+    public let game: PortConfig.Game
     public private(set) var screen: Screen = .starting
     public private(set) var source: String?
     public private(set) var probe: ProbeResult?
@@ -82,8 +84,10 @@ public struct InstallerModel {
     private var pending: RunOutcome = .stopped
     private var startedAt = Date()
 
-    public init(config: PortConfig, targets: ResolvedTargets) {
+    /// `game` defaults to the config's first game (the only one in a schema 1 config).
+    public init(config: PortConfig, game: PortConfig.Game? = nil, targets: ResolvedTargets) {
         self.config = config
+        self.game = game ?? config.games[0]
         self.targets = targets
         steps = config.steps.map { StepStatus(id: $0.id, title: $0.title, weight: $0.weight) }
     }
@@ -265,6 +269,7 @@ public struct InstallerModel {
     /// Text for "Copy details".
     public func detailsText(installerVersion: String? = nil) -> String {
         var lines = ["\(config.title) installer \(installerVersion ?? config.version)"]
+        if config.isMultiGame { lines.append("Game: \(game.title)") }
         if let f = failure {
             if let t = f.stepTitle { lines.append("Step: \(t)") }
             lines.append("Problem: \(f.message)")

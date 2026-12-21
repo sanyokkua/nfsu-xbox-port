@@ -10,6 +10,8 @@ public enum Verdict: String, Codable, CaseIterable {
     case notPlatform = "not_platform"
     case incomplete
     case unreadable
+    /// A game this installer knows, whose port is not finished yet: the message says so.
+    case notReady = "not_ready"
 }
 
 /// What the port's probe printed (docs/release-and-installer.md section 2.3).
@@ -21,6 +23,8 @@ public struct ProbeResult: Codable, Equatable {
     }
 
     public var verdict: Verdict
+    /// Which of the installer's games this is (`games[].id`); empty when the probe names none (schema 1 ports).
+    public var gameId: String
     public var game: String
     public var platform: String
     public var region: String
@@ -32,17 +36,17 @@ public struct ProbeResult: Codable, Equatable {
     public var expected: [String]
     public var missing: [String]
 
-    public init(verdict: Verdict, game: String = "", platform: String = "", region: String = "", edition: String = "",
+    public init(verdict: Verdict, gameId: String = "", game: String = "", platform: String = "", region: String = "", edition: String = "",
                 kind: String = "", sizeBytes: Int64? = nil, hash: Hash? = nil, message: String = "",
                 expected: [String] = [], missing: [String] = []) {
-        self.verdict = verdict; self.game = game; self.platform = platform; self.region = region
+        self.verdict = verdict; self.gameId = gameId; self.game = game; self.platform = platform; self.region = region
         self.edition = edition; self.kind = kind; self.sizeBytes = sizeBytes; self.hash = hash
         self.message = message; self.expected = expected; self.missing = missing
     }
 
     enum CodingKeys: String, CodingKey {
         case verdict, game, platform, region, edition, kind, hash, message, expected, missing
-        case sizeBytes = "size_bytes"
+        case sizeBytes = "size_bytes", gameId = "game_id"
     }
 
     public init(from decoder: Decoder) throws {
@@ -50,6 +54,7 @@ public struct ProbeResult: Codable, Equatable {
         // an unknown verdict is treated as "cannot use it": the safe answer
         let raw = try c.decode(String.self, forKey: .verdict)
         verdict = Verdict(rawValue: raw) ?? .unreadable
+        gameId = try c.decodeIfPresent(String.self, forKey: .gameId) ?? ""
         game = try c.decodeIfPresent(String.self, forKey: .game) ?? ""
         platform = try c.decodeIfPresent(String.self, forKey: .platform) ?? ""
         region = try c.decodeIfPresent(String.self, forKey: .region) ?? ""

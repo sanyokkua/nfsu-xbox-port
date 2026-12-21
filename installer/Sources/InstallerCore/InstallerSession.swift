@@ -36,10 +36,12 @@ public struct TargetOverrides: Equatable {
     }
 }
 
-/// The file and process side of the installer: probe, run the install script, keep the manifest,
+/// The file and process side of the installer for one game: probe, run the install script, keep the manifest,
 /// roll back, remove. Blocking calls; the app runs them on a background queue.
+/// Every path it reads or deletes comes from `game`, so a session never touches another game's folders.
 public final class InstallerSession {
     public let config: PortConfig
+    public let game: PortConfig.Game
     public let resources: URL
     public let home: URL
     /// Extra variables for the probe and the install script (tests only; the player's run adds none).
@@ -50,19 +52,20 @@ public final class InstallerSession {
     private var runner: ProcessRunner?
     private var stopRequested = false
 
-    public init(config: PortConfig, resources: URL, home: URL, extraEnvironment: [String: String] = [:],
-                overrides: TargetOverrides = .none) {
-        self.config = config; self.resources = resources; self.home = home; self.extraEnvironment = extraEnvironment
+    /// `game` defaults to the config's first game (the only one in a schema 1 config).
+    public init(config: PortConfig, game: PortConfig.Game? = nil, resources: URL, home: URL,
+                extraEnvironment: [String: String] = [:], overrides: TargetOverrides = .none) {
+        self.config = config; self.game = game ?? config.games[0]; self.resources = resources; self.home = home; self.extraEnvironment = extraEnvironment
         self.overrides = overrides
     }
 
-    public var playerFolder: URL { config.playerFolder(home: home) }
+    public var playerFolder: URL { game.playerFolder(home: home) }
     public var manifestURL: URL { playerFolder.appendingPathComponent("install.json") }
     public var pathsIniURL: URL { playerFolder.appendingPathComponent("paths.ini") }
     public var kitURL: URL { resources.appendingPathComponent("kit") }
 
     public func defaultTargets() -> ResolvedTargets {
-        overrides.apply(to: config.resolvedTargets(home: home, applicationsWritable: FileManager.default.isWritableFile(atPath: "/Applications")))
+        overrides.apply(to: game.resolvedTargets(home: home, applicationsWritable: FileManager.default.isWritableFile(atPath: "/Applications")))
     }
 
     public func existingInstall() -> ExistingInstall {
@@ -74,15 +77,15 @@ public final class InstallerSession {
             m.targets = overrides.apply(to: m.targets)
             return .manifest(m)
         }
-        catch ManifestError.newerSchema { return .unusable("\(config.title) was installed by a newer installer. Open that installer to change it.") }
+        catch ManifestError.newerSchema { return .unusable("\(game.title) was installed by a newer installer. Open that installer to change it.") }
         catch { return .unusable("The record of the earlier install could not be read. Nothing was changed.") }
     }
 
     // MARK: old installer
 
     private func legacyInstalled() -> Bool {
-        guard let l = config.legacyInstall else { return false }
-        let path = config.expand(l.marker, home: home)
+        guard let l = game.legacyInstall else { return false }
+        let path = game.expand(l.marker, home: home)
         var st = stat()
         guard lstat(path, &st) == 0, (st.st_mode & S_IFMT) == S_IFREG else { return false }
         guard let want = l.sha1?.lowercased(), !want.isEmpty else { return true }
@@ -95,7 +98,7 @@ public final class InstallerSession {
 
     /// There is no record of what the old installer made, so only the app and the game data are listed.
     private func legacyManifest(_ t: ResolvedTargets) -> Manifest {
-        Manifest(title: config.title, portVersion: "earlier installer", installerVersion: "earlier installer", installedAt: "",
+        Manifest(title: game.title, portVersion: "earlier installer", installerVersion: "earlier installer", installedAt: "",
                  source: .init(path: "", hash: "", region: ""), targets: t, created: [t.app, t.data])
     }
 
@@ -122,7 +125,7 @@ public final class InstallerSession {
     public func install(_ request: InstallRequest, sink: (SessionEvent) -> Void) -> RunOutcome {
         let fm = FileManager.default
         let t = request.targets
-        if let why = t.overlap() { sink(.ended(.failed(why))); sink(.rollbackFinished); return .failed(why) }
+        if let why = t.overlap() ?? otherGamesOverlap(t) { sink(.ended(.failed(why))); sink(.rollbackFinished); return .failed(why) }
         // the folders the targets sit in belong to the player's Mac: made here, never recorded, never removed
         for p in [t.app, t.data, t.saves, t.logs] {
             try? fm.createDirectory(at: URL(fileURLWithPath: p).deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -133,7 +136,7 @@ public final class InstallerSession {
         if legacy { previous = legacyManifest(request.targets) }
         let source = request.source ?? previous?.source.path ?? ""
         var manifest = previous ?? Manifest(
-            title: config.title, portVersion: config.version, installerVersion: config.version, installedAt: Self.now(),
+            title: game.title, portVersion: config.version, installerVersion: config.version, installedAt: Self.now(),
             source: .init(path: source, hash: request.probe?.hash?.value ?? "", region: request.probe?.region ?? ""),
             targets: t, created: [])
         manifest.targets = t
@@ -155,13 +158,14 @@ public final class InstallerSession {
         let logFile = FileHandle(forWritingAtPath: logPath)
         let logLock = NSLock()
         func writeLog(_ s: String) { logLock.lock(); logFile?.write(Data((s + "\n").utf8)); logLock.unlock() }
-        writeLog("installer \(config.version), \(config.title), mode \(request.mode.rawValue)")
+        writeLog("installer \(config.version), \(game.title), mode \(request.mode.rawValue)")
         self.logPath = logPath
 
         var env = baseEnvironment()
         env["PORT_SOURCE"] = source
         env["PORT_APP"] = t.app; env["PORT_DATA"] = t.data; env["PORT_SAVES"] = t.saves; env["PORT_LOGS"] = t.logs
         env["PORT_KIT"] = kitURL.path; env["PORT_WORK"] = t.work
+        if !game.id.isEmpty { env["PORT_GAME"] = game.id }
         env["PORT_MODE"] = request.mode.rawValue; env["PORT_JOBS"] = String(DiskInfo.jobs())
 
         var lastError: String?
@@ -247,7 +251,7 @@ public final class InstallerSession {
     private func undo(_ t: ResolvedTargets, _ m: Manifest, _ before: Int, _ workAnnounced: [String], _ previous: Manifest?, _ legacy: Bool, _ sink: (SessionEvent) -> Void) {
         let again = workAnnounced.filter { !m.created.dropFirst(before).contains($0) }
         _ = Rollback.perform(created: again + Array(m.created.dropFirst(before)), targets: t, work: t.work, saves: .rollback,
-                                 keep: config.keepPaths(data: t.data))
+                                 keep: game.keepPaths(data: t.data))
         if let previous, !legacy { try? Manifest.atomicWrite(try encode(previous), to: manifestURL) }
         else {
             try? FileManager.default.removeItem(at: manifestURL)
@@ -265,7 +269,7 @@ public final class InstallerSession {
         // folder is added here (legacy or not). Logs and other files of the player stay.
         let list = m.created + (deleteSaves ? [m.targets.saves] : [])
         let r = Rollback.perform(created: list, targets: m.targets, work: m.targets.work,
-                                 saves: deleteSaves ? .delete : .keep, keep: config.keepPaths(data: m.targets.data))
+                                 saves: deleteSaves ? .delete : .keep, keep: game.keepPaths(data: m.targets.data))
         // The game's own folders in the player folder (docs/project-structure.md): the shader cache always goes,
         // settings (player/) only with the tick. Fixed names, never a target the player chose.
         let fm = FileManager.default
@@ -277,6 +281,39 @@ public final class InstallerSession {
         // the player folder itself goes only when nothing is left in it (rmdir refuses a folder that is not empty)
         _ = playerFolder.withUnsafeFileSystemRepresentation { $0.map { rmdir($0) } }
         return r.kept + r.refused
+    }
+
+    // MARK: every game
+
+    /// A plain message when a target is the same as, inside, or around another game's player folder or recorded
+    /// targets: then this game's install, rollback or Remove could reach that game's files. nil when they are apart.
+    public func otherGamesOverlap(_ t: ResolvedTargets) -> String? {
+        let mine = [("app", t.app), ("game data", t.data), ("saves", t.saves), ("logs", t.logs)]
+        for other in config.games where other != game {
+            var theirs = [other.playerFolder(home: home).path]
+            switch InstallerSession(config: config, game: other, resources: resources, home: home).existingInstall() {
+            case .manifest(let m), .legacy(let m): theirs += [m.targets.app, m.targets.data, m.targets.saves, m.targets.logs]
+            default: break
+            }
+            for (name, path) in mine {
+                let a = PathGuard.normalize(path)
+                for p in theirs {
+                    let b = PathGuard.normalize(p)
+                    if a == b || a.hasPrefix(b + "/") || b.hasPrefix(a + "/") {
+                        return "The \(name) folder \(path) overlaps the folders of \(other.title). Choose a different place."
+                    }
+                }
+            }
+        }
+        return nil
+    }
+
+    /// Each game of the config with what is installed of it, in the config's order.
+    public static func installs(config: PortConfig, resources: URL, home: URL,
+                                overrides: TargetOverrides = .none) -> [(game: PortConfig.Game, existing: ExistingInstall)] {
+        config.games.map { g in
+            (g, InstallerSession(config: config, game: g, resources: resources, home: home, overrides: overrides).existingInstall())
+        }
     }
 
     // MARK: helpers
