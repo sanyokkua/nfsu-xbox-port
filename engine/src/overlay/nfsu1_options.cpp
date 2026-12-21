@@ -49,6 +49,7 @@ extern volatile int nv2a_mtl_fps_overlay, nv2a_mtl_fps_corner, nv2a_mtl_fps_size
 extern volatile float nfsu1_detail_distance;   // nfsu1_hooks.c
 extern volatile int nfsu1_fps60_want;          // nfsu1_steplock.c
 void nfsu1_picture_set(const char *screen);    // apple/mac_main.c
+double xbox_video_aspect(void);               // kernel_xbox.c: the picture's shape, 4:3 .. 16:9
 }
 
 enum { OPT_REFLECTIONS, OPT_SCALE, OPT_FXAA, OPT_ANISO, OPT_SQUARE };
@@ -94,22 +95,28 @@ static int scale_cap(int cap) {
     if (k_scale_pct[i] <= cap * 100) return i;
   return -1;
 }
-// The picture's shape for the best step: the Picture row's choice (NFSU2_SCREEN; 16:9 before the settings load), as the
-// host draws it: 4:3, 16:9, or Screen, which follows the display between 4:3 and 16:9. The height is the full 480 lines.
-static void picture_shape(int dw, int dh, int *aw, int *ah) {
-  const char *s = std::getenv("NFSU2_SCREEN");
+// The picture's shape for the best step: the Picture row's choice (NFSU2_SCREEN; 16:9 before the settings load, and
+// for Reset all, which puts Picture back to 16:9), as the host draws it: 4:3, 16:9, or Screen, which follows the display
+// between 4:3 and 16:9. The height is the full 480 lines.
+static void picture_shape(int dw, int dh, int *aw, int *ah, bool default_picture = false) {
+  const char *s = default_picture ? nullptr : std::getenv("NFSU2_SCREEN");
   std::string v = s ? s : "fit";
   if (v == "4:3") { *aw = 4; *ah = 3; return; }
   if (v != "screen" || dw <= 0 || dh <= 0 || (long)dw * 9 >= (long)dh * 16) { *aw = 16; *ah = 9; return; }
   if ((long)dw * 3 <= (long)dh * 4) { *aw = 4; *ah = 3; return; }
   *aw = dw; *ah = dh;
 }
-static int display_lines(int *dw, int *dh) {
+static int display_lines(int *dw, int *dh, bool default_picture = false) {
   int aw = 16, ah = 9;
   if (!overlay_host_display_pixels(dw, dh)) *dw = *dh = 0;
-  picture_shape(*dw, *dh, &aw, &ah);
-  g_widen = nfsu1_option_get(OPT_SQUARE) ? (double)aw / ah * 0.75 : 1.0;
+  picture_shape(*dw, *dh, &aw, &ah, default_picture);
   return picture_lines(*dw, *dh, aw, ah);
+}
+// The step the row starts with when nothing is saved: the display's best, capped at the step measured smooth at 30 fps.
+static int scale_default(bool default_picture) {
+  int dw = 0, dh = 0, best = scale_best(display_lines(&dw, &dh, default_picture)), cap = scale_cap(GAME_SCALE_SMOOTH_MAX);
+  int def = best >= 0 ? best : SCALE_UNKNOWN;
+  return cap >= 0 && def > cap ? cap : def;
 }
 
 static const char *const k_screen[] = {"4:3", "16:9", "Screen"};
@@ -310,6 +317,10 @@ static const char *const g_about[] = {
 static int scale_row_update(void) {
   static std::string labels[N_SCALE], see;
   int dw = 0, dh = 0, lines = display_lines(&dw, &dh), chosen = get_scale();
+  // the renderer's columns (nv2a_post.m): widened to the picture's live shape when Square Pixels is on and allowed
+  const char *sq = std::getenv("NFSU2_SQUARE");
+  g_widen = nfsu1_option_get(OPT_SQUARE) && !(sq && sq[0] == '0') ? xbox_video_aspect() * 0.75 : 1.0;
+  g_rows[ROW_SCALE_AT].def = scale_default(true);   // Reset all: this display's step, at the default Picture
   for (int i = 0; i < N_SCALE; i++) {
     std::string tier = resolution_tier_short(scale_lines(i));
     labels[i] = std::string(k_scale_name[i]) + "  " + scale_size(i) + (tier.empty() ? "" : "  " + tier);
@@ -354,14 +365,13 @@ void nfsu1_settings_flush(void) { ov::settings_save(); }
 // saved one wins in nfsu1_options_game.c). The host reads the display before it loads the settings; an unknown display
 // gets 2x. Reset all goes back to this step too.
 const OverlayRow *overlay_game_rows(int *count) {
-  int dw = 0, dh = 0, best = scale_best(display_lines(&dw, &dh)), cap = scale_cap(GAME_SCALE_SMOOTH_MAX);
-  int def = best >= 0 ? best : SCALE_UNKNOWN;
-  if (cap >= 0 && def > cap) def = cap;
-  g_rows[ROW_SCALE_AT].def = def;
+  g_rows[ROW_SCALE_AT].def = scale_default(true);
   *count = COUNT(g_rows);
   return g_rows;
 }
-int nfsu1_scale_first_run(void) { return g_rows[ROW_SCALE_AT].def; }
+// Asked by the game when it loads its options (its own thread, after the settings menu has read settings.ini): the
+// saved Picture counts here.
+int nfsu1_scale_first_run(void) { return scale_default(false); }
 const OverlayGameInfo *overlay_game_info(void) { return &g_info; }
 const OverlayControl *overlay_game_controls(int *count) { *count = COUNT(g_controls); return g_controls; }
 const char *const *overlay_game_about(void) { return g_about; }

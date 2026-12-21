@@ -28,6 +28,8 @@ volatile float nfsu1_detail_distance = -1.0f;
 volatile int nfsu1_fps60_want = -1;
 static std::string g_picture;
 void nfsu1_picture_set(const char *screen) { g_picture = screen; }
+static double g_aspect = 16.0 / 9.0;
+double xbox_video_aspect(void) { return g_aspect; }
 }
 
 // The display the game opens on (the host's native pixels); 0 = unknown, as before the host has read it.
@@ -217,7 +219,8 @@ int main() {
     g_disp_w = 1680; g_disp_h = 1050;
     CHECK(find("Resolution Scale")->def == capped(2));                                         // 16:9: 945 lines: 2x
     setenv("NFSU2_SCREEN", "4:3", 1);
-    CHECK(find("Resolution Scale")->def == capped(3));                                         // 4:3: 1050 lines: 2.5x
+    CHECK(find("Resolution Scale")->def == capped(2));         // the row's default (Reset all) is at the default Picture
+    CHECK(nfsu1_scale_first_run() == capped(3));               // the game's first run reads the saved one: 1050 lines: 2.5x
     unsetenv("NFSU2_SCREEN");
     // each choice names its size and tier; the help names the chosen step's and the best one for the display
     g_disp_w = 2560; g_disp_h = 1440;
@@ -232,6 +235,14 @@ int main() {
     g_opt[4] = 1;                                                                              // Square Pixels: 16:9 columns
     rs->visible();
     CHECK(std::string(rs->choices[0]) == "1x  853\xC3\x97" "480  SD" && std::string(rs->choices[2]) == "2x  1707\xC3\x97" "960  HD");
+    g_aspect = 4.0 / 3.0;                                                                      // the renderer's shape
+    rs->visible();
+    CHECK(std::string(rs->choices[0]) == "1x  640\xC3\x97" "480  SD");
+    g_aspect = 16.0 / 9.0;
+    setenv("NFSU2_SQUARE", "0", 1);                                                            // not allowed: 4:3 columns
+    rs->visible();
+    CHECK(std::string(rs->choices[0]) == "1x  640\xC3\x97" "480  SD");
+    unsetenv("NFSU2_SQUARE");
     g_opt[4] = 0;
     rs->visible();
     CHECK(has(rs->see, "3x = 1920\xC3\x97" "1440 (2K QHD 1440p).") && has(rs->see, "This is the best step for this display"));

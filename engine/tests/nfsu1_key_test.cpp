@@ -18,6 +18,7 @@ using namespace ov;
 
 extern "C" {
 int nfsu1_option_get(int) { return 0; }
+double xbox_video_aspect(void) { return 16.0 / 9.0; }
 void nfsu1_option_set(int, int) {}
 void nv2a_mtl_post_reload(void) {}
 void xa2_set_master_volume(float) {}
