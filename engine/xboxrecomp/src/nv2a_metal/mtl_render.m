@@ -1619,8 +1619,20 @@ static void note_border(int t, uint32_t axes, uint32_t colour)
 
 /* The signed channels (SET_TEXTURE_FILTER bits 28..31: A, R, G, B) a texture is uploaded with (RGBA16Float). Not for
  * DXT (kept compressed with the title's mips) or images over 2048 x 1024 (the staging limit): those read unsigned. */
+static void note_sign_ignored(const char *why, uint32_t color, uint32_t w, uint32_t h, uint32_t filter)
+{
+    static int said;
+    if (said < 8) {                          /* the first few: none in HP1's replays (owner5, owner6; PORTING 3w) */
+        said++;
+        SAY("signed channels 0x%X of a %ux%u format 0x%02X texture read unsigned: %s\n", filter >> 28, w, h, color,
+            why);
+    }
+}
+
 static unsigned tex_sign(uint32_t color, uint32_t w, uint32_t h, uint32_t filter)
 {
+    if (filter >> 28 && (mu_tex_dxt_block(color) || (size_t)w * h > 2048u * 1024u))
+        note_sign_ignored(mu_tex_dxt_block(color) ? "DXT" : "over 2048x1024", color, w, h, filter);
     if (mu_tex_dxt_block(color) || (size_t)w * h > 2048u * 1024u)
         return 0;
     return filter >> 28;
@@ -1697,6 +1709,8 @@ static void prepare_stage(const Nv2aRawBatch *b, const XlCombState *cs, int t, i
             } else {
                 tex = rt->tex;
             }
+            if (filter >> 28)                        /* after the no-reader return: only stages that sample */
+                note_sign_ignored("a render target", color, w, h, filter);
         } else {
             uint32_t pal = st[8];
             TexKey key;
@@ -1720,6 +1734,8 @@ static void prepare_stage(const Nv2aRawBatch *b, const XlCombState *cs, int t, i
             tex = cube_from_targets(b->tex_va[t], w, h, face_bytes);
             if (tex) {
                 from_target = 1;
+                if (filter >> 28)
+                    note_sign_ignored("cube faces from render targets", color, w, h, filter);
             } else if (w == h) {                     /* Metal cubes are square */
                 uint32_t pal = st[8];
                 TexKey key = { b->tex_va[t], color, w, h, face_bytes, 1, tex_sign(color, w, h, filter) };
