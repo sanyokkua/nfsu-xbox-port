@@ -70,7 +70,6 @@ extern void sub_001ED1F7_gen(void);   /* XInputGetState(handle, state), stdcall 
 extern volatile uint32_t g_icall_trace[16];
 extern volatile uint32_t g_icall_trace_idx;
 extern volatile uint64_t g_icall_count;
-extern RECOMP_TLS uint32_t g_seh_ebp;
 
 int  xbox_gil_suspend(void);
 void xbox_gil_resume(int depth);
