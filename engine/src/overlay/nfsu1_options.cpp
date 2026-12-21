@@ -190,9 +190,9 @@ static OverlayRow g_rows[] = {
   {OV_GRAPHICS, 0, "Resolution Scale",
    "Draws the game at a multiple of the Xbox's own 640×480: real extra detail, not a stretched picture.",
    "A sharper picture in races and menus.",   /* rewritten each frame by scale_row_update */
-   "Bigger scales need a faster Mac and more graphics memory (8x: about 1 GB). If the Mac cannot keep up, the whole game "
-   "runs slower. On an M1 Pro: 30 fps holds up to 6x; with 60 fps, 3x is steady and 4x dips in heavy effects. "
-   "Movies keep their own size. Also in the game: Options > Camera.",
+   "Bigger steps need a faster Mac (8x: about 1 GB of graphics memory); if it cannot keep up, the whole game runs "
+   "slower. On an M1 Pro, in a race: 30 fps holds up to 7x; with 60 fps, 2x holds and 3x dips in busy parts. "
+   "Movies keep their size. Also in Options > Camera.",
    k_scale, N_SCALE, SCALE_UNKNOWN /* the display's best step: overlay_game_rows */, 0, 0, 0, 0, 0, get_scale, set_scale,
    0, 0, scale_row_update},
   {OV_GRAPHICS, 0, "Picture",

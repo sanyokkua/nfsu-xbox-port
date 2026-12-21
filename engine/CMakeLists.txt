@@ -102,8 +102,8 @@ if(APPLE)
     target_compile_definitions(${PROJECT_NAME} PRIVATE OVERLAY_PREFIX="NFSU1")
     # The Resolution Scale cap: the highest step measured smooth in a race on an M1 Pro (docs/settings-audit.md,
     # "Resolution Scale cap"), at the game's own 30 fps (the first-run step) and with the 60 fps tweak (the help).
-    set(GAME_SCALE_SMOOTH_MAX 0)
-    set(GAME_SCALE_SMOOTH_MAX_60 0)
+    set(GAME_SCALE_SMOOTH_MAX 7)
+    set(GAME_SCALE_SMOOTH_MAX_60 2)
     set(NFSU1_SCALE_CAPS "GAME_SCALE_SMOOTH_MAX=${GAME_SCALE_SMOOTH_MAX};GAME_SCALE_SMOOTH_MAX_60=${GAME_SCALE_SMOOTH_MAX_60}")
     set_source_files_properties(src/overlay/nfsu1_options.cpp PROPERTIES COMPILE_DEFINITIONS
                                 "NFSU2_PORT_VERSION=\"${PORT_VERSION}\";NFSU2_PORT_COMMIT=\"${PORT_COMMIT}\";${NFSU1_SCALE_CAPS}")
