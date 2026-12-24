@@ -1,7 +1,8 @@
 {
   "schema": 2,
   "title": "NFS Underground", "prefix": "NFSU1", "platform": "Xbox",
-  "version": "0.2.4", "bundle_id": "io.github.sanyokkua.nfsu1.installer",
+  "source": "https://github.com/sanyokkua/nfsu-xbox-port",
+  "version": "0.2.5", "bundle_id": "io.github.sanyokkua.nfsu1.installer",
   "accepts": { "extensions": ["iso", "xiso", "bin", "cue"], "folders": true },
   "probe": "kit/bin/probe", "install": "kit/bin/install_steps.sh",
   "steps": [
@@ -14,7 +15,7 @@
     { "id": "finish", "title": "Finish", "weight": 2 }
   ],
   "games": [
-    { "id": "nfsu1", "title": "NFS Underground", "prefix": "NFSU1",
+    { "id": "nfsu", "title": "NFS Underground", "prefix": "NFSU1",
       "bundle_id": "io.github.sanyokkua.nfsu1", "space_needed_mb": 2500,
       "targets": {
         "app":   { "default": "/Applications/{title}.app", "changeable": true },

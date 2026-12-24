@@ -19,11 +19,11 @@ long hc_number_in(const char *value, long lo, long hi);
 // "WxH" (or "W*H"), each 1..16384. 1 and *w, *h set when well formed; 0 and both untouched otherwise.
 int hc_window_size(const char *value, int *w, int *h);
 
-// The flip interval the game aims at, in ms: 60 fps, or 30 with NFSU2_FPS_CAP=30; a host limit (NFSU2_FPS_LIMIT,
+// The flip interval the game aims at, in ms: 60 fps, or 30 with RECOMP_FPS_CAP=30; a host limit (RECOMP_FPS_LIMIT,
 // 1..1000) below that rate wins.
 double hc_target_ms(const char *fps_cap, const char *fps_limit);
 
-// The picture's shape (width / height) for the Picture row (NFSU2_SCREEN): "4:3" the Xbox's own, "screen" the
+// The picture's shape (width / height) for the Picture row (RECOMP_SCREEN): "4:3" the Xbox's own, "screen" the
 // display's (disp_w x disp_h), limited to 4:3 .. 16:9; anything else (unset, "fit", the old "crop") 16:9.
 double hc_picture_aspect(const char *screen, int disp_w, int disp_h);
 

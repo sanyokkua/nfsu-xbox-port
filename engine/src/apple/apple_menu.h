@@ -7,7 +7,7 @@
 
 #include <SDL.h>
 
-/* NFS Underground > Settings... (Cmd+,) in the menu bar SDL made. */
+/* <Game> > Settings... (Cmd+,) in the menu bar SDL made. */
 void apple_menu_install(SDL_Window *win);
 
 /* mac_main.c: full screen on/off (its borderless full-panel window). */

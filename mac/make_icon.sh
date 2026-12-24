@@ -14,7 +14,7 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 [ $# -eq 2 ] || { echo "usage: $0 <default.xbe> <out.icns>" >&2; exit 2; }
 XBE="$1" OUT="$2"
 
-TMP="$(mktemp -d "${TMPDIR:-/tmp}/nfsu1-icon.XXXXXX")"
+TMP="$(mktemp -d "${TMPDIR:-/tmp}/game-icon.XXXXXX")"
 trap 'rm -rf "$TMP"' EXIT
 
 /usr/bin/python3 -IB "$HERE/icon/xbe_title_image.py" "$XBE" "$TMP/title.png" >/dev/null

@@ -92,7 +92,7 @@ int main(void)
     const char *tmp = getenv("KPATH_TMP");   /* another volume, e.g. a case-sensitive one */
     char root[256], game[256], save[256], want[512];
 
-    snprintf(root, sizeof root, "%s/nfsu-kpath-XXXXXX", tmp && tmp[0] ? tmp : "/tmp");
+    snprintf(root, sizeof root, "%s/recomp-kpath-XXXXXX", tmp && tmp[0] ? tmp : "/tmp");
     if (!mkdtemp(root))
         return 2;
     snprintf(game, sizeof game, "%s/game", root);
@@ -122,8 +122,8 @@ int main(void)
     /* a normal Partition1 path, D:, and the U:/T: folders are unchanged */
     snprintf(want, sizeof want, "%s/default.xbe", game);
     expect("\\Device\\Harddisk0\\Partition1\\default.xbe", want);
-    snprintf(want, sizeof want, "%s/NFSUNDER/zdir.bin", game);
-    expect("D:\\NFSUNDER\\zdir.bin", want);
+    snprintf(want, sizeof want, "%s/DATADIR/zdir.bin", game);
+    expect("D:\\DATADIR\\zdir.bin", want);
     snprintf(want, sizeof want, "%s/UserData/a", save);
     expect("U:\\a", want);
     snprintf(want, sizeof want, "%s/TitleData/a", save);
@@ -162,23 +162,23 @@ int main(void)
         struct stat st;
         int insensitive;
 
-        snprintf(dir, sizeof dir, "%s/NFSUNDER", game);
+        snprintf(dir, sizeof dir, "%s/DATADIR", game);
         mkdir(game, 0755);
         mkdir(dir, 0755);
-        snprintf(dir, sizeof dir, "%s/NFSUNDER/ZDIR.BIN", game);
+        snprintf(dir, sizeof dir, "%s/DATADIR/ZDIR.BIN", game);
         touch(dir);
-        snprintf(dir, sizeof dir, "%s/nfsunder/zdir.bin", game);
+        snprintf(dir, sizeof dir, "%s/datadir/zdir.bin", game);
         insensitive = stat(dir, &st) == 0;
         printf("kernel_path: volume is case-%ssensitive\n", insensitive ? "in" : "");
 
-        xbox_translate_path("D:\\nfsunder\\zdir.bin", out, sizeof out);
+        xbox_translate_path("D:\\datadir\\zdir.bin", out, sizeof out);
         check(stat(out, &st) == 0, "lower-case path opens");
-        snprintf(want, sizeof want, "%s/%s", game, insensitive ? "nfsunder/zdir.bin" : "NFSUNDER/ZDIR.BIN");
-        expect("D:\\nfsunder\\zdir.bin", want);
-        snprintf(want, sizeof want, "%s/%s", game, insensitive ? "nfsunder/new/zdir.bin" : "NFSUNDER/new/zdir.bin");
-        expect("D:\\nfsunder\\new\\zdir.bin", want);
-        snprintf(want, sizeof want, "%s/%s", game, insensitive ? "nfsunder/zdir.binx" : "NFSUNDER/zdir.binx");
-        expect("D:\\nfsunder\\zdir.binx", want);
+        snprintf(want, sizeof want, "%s/%s", game, insensitive ? "datadir/zdir.bin" : "DATADIR/ZDIR.BIN");
+        expect("D:\\datadir\\zdir.bin", want);
+        snprintf(want, sizeof want, "%s/%s", game, insensitive ? "datadir/new/zdir.bin" : "DATADIR/new/zdir.bin");
+        expect("D:\\datadir\\new\\zdir.bin", want);
+        snprintf(want, sizeof want, "%s/%s", game, insensitive ? "datadir/zdir.binx" : "DATADIR/zdir.binx");
+        expect("D:\\datadir\\zdir.binx", want);
     }
 
     snprintf(want, sizeof want, "rm -rf '%s'", root);

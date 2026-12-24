@@ -18,8 +18,11 @@
 #include "guest_span.h"
 #include "contig_arena.h"
 #include "vblank_hold.h"
+#include "pvideo.h"
 #include "jmp_slots.h"
+#include "kthread_id.h"
 #include "ke_tick.h"
+#include "xbe_title.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -468,7 +471,7 @@ static uint32_t g_dsp_ack[XBOX_MAX_DSP_ACK];
 static volatile LONG g_dsp_ack_count = 0;
 
 /* The same completion for a word the title's own hook names (DirectSound's
- * command word, nfsu1_hooks.c). Shares the table with RECOMP_DSP_ACK. */
+ * command word, the game's hooks). Shares the table with RECOMP_DSP_ACK. */
 int xbox_ApuDspAckWord(uint32_t va)
 {
     LONG i, n = g_dsp_ack_count;
@@ -511,7 +514,7 @@ int xbox_MmioRegister(uint32_t lo, uint32_t hi, xbox_mmio_read_fn rd,
     s_mmio[n].wr = wr;
     s_mmio[n].opaque = opaque;
     InterlockedExchange(&s_mmio_count, n + 1);     /* published once filled */
-    fprintf(stderr, "  MMIO: 0x%08X..0x%08X routed to a device model\n", lo, hi);
+    fprintf(stderr, "  MMIO window 0x%08X..0x%08X registered\n", lo, hi);
     return 0;
 }
 
@@ -1106,9 +1109,42 @@ void xbox_Nv2aHoldInterrupts(int on)
  * pending); the vblank hold keeps PMC bit 24 and PCRTC bit 0. Never the whole
  * of PMC_INTR: D3D's vblank DPC acknowledges PCRTC and spins until bit 24
  * drops. */
+/* Set by the renderer; called by the register thread on every pass, on the
+ * thread that runs the pushbuffer executor and so the renderer. */
+void (*nv2a_idle_hook)(volatile uint32_t *regs);
+
+/* RECOMP_PVIDEO_TRACE=1: the overlay registers each time they change (first 40 changes). */
+static void pvideo_trace(const volatile uint32_t *regs)
+{
+    static int on = -1, said;
+    static uint32_t last[8];
+    static const uint32_t offs[8] = { PVIDEO_BUFFER, PVIDEO_OFFSET, PVIDEO_SIZE_IN, PVIDEO_DS_DX,
+                                      PVIDEO_POINT_OUT, PVIDEO_SIZE_OUT, PVIDEO_FORMAT, PVIDEO_COLOR_KEY };
+    uint32_t now[8];
+    int i, changed = 0;
+
+    if (on < 0) { const char *e = getenv("RECOMP_PVIDEO_TRACE"); on = e && *e == '1'; }
+    if (!on || said >= 40)
+        return;
+    for (i = 0; i < 8; i++) {
+        now[i] = PVIDEO_REG(regs, offs[i]);
+        changed |= now[i] != last[i];
+    }
+    if (!changed)
+        return;
+    memcpy(last, now, sizeof last);
+    said++;
+    fprintf(stderr, "  [PVIDEO] buffer %X offset %08X (base %08X) in %08X dsdx %08X dtdy %08X out %08X+%08X "
+            "format %08X key %08X\n", now[0], now[1], PVIDEO_REG(regs, PVIDEO_BASE), now[2], now[3],
+            PVIDEO_REG(regs, PVIDEO_DT_DY), now[4], now[5], now[6], now[7]);
+}
+
 static void nv2a_ack_pass(volatile uint32_t *regs)
 {
     int held, vblank;
+
+    pvideo_ack(regs);       /* an overlay stop clears BUFFER, as the hardware does */
+    pvideo_trace(regs);
 
     ack_guard_enter();
     held = s_intr_hold > 0;
@@ -1169,6 +1205,17 @@ static void nv2a_regs_nap(volatile uint32_t *regs, uint32_t *last_put)
     LeaveCriticalSection(&s_regs_cs);
 }
 
+/* 1 when the executor has run everything the title submitted (DMA GET at PUT): a fast-forward's way to know the
+ * last shown frame is drawn before it turns the draws off (nv2a_pb_skip_draws). */
+int xbox_nv2a_pb_idle(void)
+{
+    volatile uint32_t *regs = (volatile uint32_t *)g_nv2a_memory;
+    if (!regs)
+        return 1;
+    return *(volatile uint32_t *)((char *)regs + NV2A_USER_DMA_PUT) ==
+           *(volatile uint32_t *)((char *)regs + NV2A_USER_DMA_GET);
+}
+
 /* Called every 16 turns of a marked guest poll loop. Clears the write-combine
  * flush request first (only the title sets it, so nothing is lost), with a
  * full fence before the store so the title's pushbuffer writes are visible
@@ -1213,15 +1260,13 @@ static DWORD WINAPI nv2a_tick_thread(LPVOID param)
 }
 
 /* Share of wall time the ack thread spends in the pushbuffer executor, over
- * 1 s windows (diagnostic; docs/pipeline/06-debugging.md). */
+ * 1 s windows (diagnostic). */
 static volatile LONG s_pb_load_pct;
 
 int nv2a_exec_busy_percent(void)
 {
     return (int)InterlockedCompareExchange(&s_pb_load_pct, 0, 0);
 }
-
-extern void nv2a_pb_freeze_tick(void);
 
 static DWORD WINAPI nv2a_ack_thread(LPVOID param)
 {
@@ -1252,6 +1297,11 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
         counter_mirrors_tick();
         frame_counters_tick();
         framebuffer_probe_tick();
+        {                        /* the renderer: a movie on the video overlay with no flips */
+            void (*idle)(volatile uint32_t *) = __atomic_load_n(&nv2a_idle_hook, __ATOMIC_ACQUIRE);
+            if (idle)
+                idle(regs);
+        }
 
         /* Which framebuffer the display would be scanning out.
          *
@@ -1298,11 +1348,9 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
                     static uint32_t get_written = 0xFFFFFFFFu;  /* GET as we last left it */
                     uint32_t get_now = *(volatile uint32_t *)
                                        ((char *)regs + NV2A_USER_DMA_GET);
-                    /* GET is ours to advance; if it is not what we last
-                     * wrote, the title reset the ring. The first time, it is
-                     * where D3D started the ring: walking from there rather
-                     * than from the first PUT keeps the one-time device state
-                     * (depth function, and so on) sent before it. */
+                    /* The title moved GET itself: a new ring, or its first
+                     * one. Take up the walk there, so the device setup sent
+                     * ahead of the first PUT seen here is executed too. */
                     if (get_written == 0xFFFFFFFFu || get_now != get_written)
                         nv2a_pb_resync(get_now);
                     if (put != last_put) {
@@ -1353,7 +1401,6 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
                 }
             }
         }
-        nv2a_pb_freeze_tick();          /* the freeze tool's redraw; nothing unless held */
         if (s_nv2a_trace && !xbox_log_quiet()) {
             static uint32_t last_start = 0xFFFFFFFFu;
             uint32_t start = *(volatile uint32_t *)((char *)regs + 0x600800);
@@ -1443,18 +1490,26 @@ ptrdiff_t g_xbox_mem_offset = 0;
 uint32_t g_xbox_image_lo = 0;
 uint32_t g_xbox_image_hi = 0;
 uint32_t g_xbox_code_lo = 0;
+uint32_t g_xbe_header_bytes = 0;
 uint32_t g_xbox_code_hi = 0;
+
+/* Set once a title lifted without SSE_FZ=1 loads an MXCSR with FZ set
+ * (recomp_ldmxcsr_nofz): the note is printed once per process. */
+int g_recomp_mxcsr_fz_warned;
 
 /* The guest registers (recomp_cpu.h), one block per thread. Each thread starts
  * with these values: the first thread's TIB is the one the loader built (a
  * spawned thread gets its own from xbox_AllocThreadTib()); the x87 reset
  * default masks every exception and rounds to nearest, which is what the CRT
- * expects before _control87; everything else is zero (EFLAGS.DF 0: the string
- * instructions walk forwards, the ABI's resting state). */
+ * expects before _control87, and MXCSR starts at its reset value; everything
+ * else is zero (EFLAGS.DF 0: the string instructions walk forwards, the ABI's
+ * resting state). */
 RECOMP_TLS RecompCpu g_recomp_cpu = {
     .r_fs_base = XBOX_TIB_MAIN,
     .r_fp_control_word = 0x037Fu,
     .r_fp_cc = 0x4000,
+    .r_mxcsr = 0x1F80u,   /* SSE reset value: exceptions masked, round to nearest, FZ/DAZ off */
+    .r_sse_fz = 0u,       /* FZ off (recomp_ldmxcsr keeps it in step with r_mxcsr) */
 };
 
 /* The shape of the TLS block the loader built, so a new thread can be
@@ -2240,16 +2295,10 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
      * section info from this region.
      */
     {
-        /* XBE header size is at file offset 0x0108 (SizeOfImageHeader) */
-        DWORD header_size = 0;
-        if (xbe_size >= 0x10C) {
-            header_size = *(const DWORD *)(xbe + 0x0108);
-        }
-        if (header_size == 0 || header_size > 0x10000)
-            header_size = 0x1000;  /* fallback: 4KB */
-        if (header_size > xbe_size)
-            header_size = (DWORD)xbe_size;
+        /* SizeOfHeaders (file offset 0x0108); 4 KB when missing or out of range (xbe_title.h) */
+        DWORD header_size = xbe_header_bytes((const uint8_t *)xbe, xbe_size);
         memcpy(XBOX_VA(XBOX_BASE_ADDRESS), xbe, header_size);
+        g_xbe_header_bytes = header_size;
         fprintf(stderr, "  XBE header: %u bytes at %p (Xbox VA 0x%08X)\n",
                 header_size, XBOX_VA(XBOX_BASE_ADDRESS), XBOX_BASE_ADDRESS);
     }
@@ -2496,6 +2545,8 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
         MEM32_INIT(XBOX_FS_BASE + 0x28, FAKE_TLS_VA);
         /* TLS[0x28] = pointer to RW data area */
         MEM32_INIT(FAKE_TLS_VA + 0x28, FAKE_RWDATA_VA);
+        /* the main thread's id, read by GetCurrentThreadId (kthread_id.h) */
+        MEM32_INIT(FAKE_TLS_VA + KTHREAD_ID_OFFSET, KTHREAD_ID_MAIN);
 
         /*
          * XBE TLS directory.
@@ -3230,7 +3281,7 @@ uint32_t xbox_AllocThreadTib(void)
         return 0;                    /* image has no TLS; nothing to copy */
 
     total = g_tls_total;
-    tib = xbox_HeapAlloc(tib_size + total + g_tls_thread_size, 16);
+    tib = xbox_HeapAlloc(tib_size + total + g_tls_thread_size + KTHREAD_COPY_SIZE, 16);
     if (!tib)
         return 0;
     block       = tib + tib_size;
@@ -3245,6 +3296,21 @@ uint32_t xbox_AllocThreadTib(void)
     *(uint32_t *)TIB_VA(tib + 0x00) = 0xFFFFFFFFu;   /* own SEH chain    */
     *(uint32_t *)TIB_VA(block)      = thread_data;   /* slot 0           */
     *(uint32_t *)TIB_VA(tib + 0x04) = block + total; /* fs:[4], see above*/
+
+    /* Its own KTHREAD (fs:[0x28]), a copy of the main thread's with its own id (kthread_id.h). */
+    {
+        static uint32_t threads_made;
+        uint32_t kthread = thread_data + g_tls_thread_size;
+        uint32_t main_kthread = *(uint32_t *)TIB_VA(XBOX_TIB_MAIN + 0x28);
+
+        if (main_kthread)
+            memcpy(TIB_VA(kthread), TIB_VA(main_kthread), KTHREAD_COPY_SIZE);
+        else
+            memset(TIB_VA(kthread), 0, KTHREAD_COPY_SIZE);
+        *(uint32_t *)TIB_VA(kthread + KTHREAD_ID_OFFSET) =
+            kthread_id_for(__atomic_add_fetch(&threads_made, 1, __ATOMIC_RELAXED));
+        *(uint32_t *)TIB_VA(tib + 0x28) = kthread;
+    }
 
     return tib;
     #undef TIB_VA
@@ -3383,9 +3449,9 @@ uint32_t xbox_ContiguousFree(uint32_t va)
     if (size) {
         s_contig_frees++;
         if (s_contig_frees <= 4 || (s_contig_frees & 255) == 0)
-            fprintf(stderr, "  [CONTIG] free #%u va=0x%08X (top %u KB, %d blocks)\n",
-                    s_contig_frees, va,
-                    (unsigned)((s_contig.next - XBOX_CONTIG_BASE) / 1024), s_contig.n);
+            fprintf(stderr, "  [CONTIG] freed 0x%08X (free #%u); %d blocks tracked, arena top +%u KB\n",
+                    va, s_contig_frees, s_contig.n,
+                    (unsigned)((s_contig.next - XBOX_CONTIG_BASE) / 1024));
     }
     ReleaseSRWLockExclusive(&s_contig_lock);
     return size;
@@ -3457,9 +3523,8 @@ static uint32_t heap_alloc_locked(uint32_t size, uint32_t alignment)
         a = g_heap_blocks[i].addr;
         start = (a + alignment - 1) & ~(alignment - 1);
         end = a + g_heap_blocks[i].size;
-        if (start + size > end || start + size < start) {
-            continue;   /* not enough room once aligned */
-        }
+        if (start > end || end - start < size)
+            continue;   /* too little of the block is left behind the aligned start */
         front = start - a;
         back = end - (start + size);
         if (front && !heap_insert_free(i, a, front))

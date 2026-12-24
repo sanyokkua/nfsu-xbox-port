@@ -58,6 +58,10 @@ static void cancel_restore(int old)
 
 volatile int g_gil_contended;
 
+/* AArch64: the single lock taken by every lock-prefixed operation whose operand
+ * is not 4-byte aligned (recomp_types.h, recomp_rmw32_locked). */
+volatile unsigned char g_recomp_unaligned_rmw_lock;
+
 static INIT_ONCE          s_gl_once = INIT_ONCE_STATIC_INIT;
 static CRITICAL_SECTION   s_gl_cs;
 static CONDITION_VARIABLE s_gl_cv;
@@ -243,6 +247,11 @@ void xbox_gil_isr_end(void)
 void xbox_gil_mark_main(void)
 {
     t_gl_main = 1;
+}
+
+int xbox_gil_is_main(void)
+{
+    return t_gl_main != 0;
 }
 
 int xbox_gil_held_here(void)

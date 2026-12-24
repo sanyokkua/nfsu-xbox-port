@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 /* paths.ini of the player folder: lines "key=value", ';' starts a comment line. */
-#ifndef NFSU_PATHS_INI_H
-#define NFSU_PATHS_INI_H
+#ifndef PATHS_INI_H
+#define PATHS_INI_H
 
 #include <stddef.h>
 

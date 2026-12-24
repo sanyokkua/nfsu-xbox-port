@@ -10,6 +10,56 @@ the old bash installer and the old overlay they describe have since been replace
 13,009 after the 79 seeds of 0.1.2/0.1.3, 13,016 in 0.2.1; 0.2.2 dropped 72 false starts and seeded 3, "Backport from
 FlatOut").
 
+## The porting kit's shared code (2026-12-24, 0.2.5)
+
+`engine/`, `overlay/`, `installer/`, `mac/`, `tools/`, `tests/` and `games/common/` are now a byte-identical copy of the
+porting kit's `shared/` (`kit.lock` names the kit commit, `tools/kit_check.py` checks it; 90 files the kit does not have were
+removed: unused parts of the vendored toolkit, two bench tools that needed route files no longer kept). The game's own code is in
+`games/nfsu/`. It was moved there first with the old engine, which changed nothing: the generated C was equal, and so were the
+seeded race's step logs (4,653 race steps at 30 fps, 3,602 with the 60 fps tweak).
+
+**Names.** The binary is `nfsu_recomp` (was `nfsu2_recomp`). The engine's variables `NFSU2_X` are `RECOMP_X`; the game's own are
+`NFSU1_X`: `NFSU2_FPS60` and `NFSU2_DETAIL_DISTANCE` (settings rows), `RECOMP_HORPLUS`, `RECOMP_HUD_WIDE`, `RECOMP_FE_YAW` and
+`RECOMP_TIMER_WATCH` (test switches of the hooks). Dropped: `NFSU2_FPS_CAP` (worked only with the step lock off), `NFSU2_SQUARE`
+(a second switch over the Square Pixels row), `NFSU1_FREEZE` and `NFSU1_DEBUG_CTL` (developer tools on renderer hooks the shared
+engine does not have). `games/nfsu/installer/` renames the keys of an existing `settings.ini` (0.1.x and 0.2.x), keeps the old
+file as `settings-before-0.2.5.ini`, and can run twice.
+
+Changes for this game:
+- **Lifter:** 12,945 functions as before; the text of 1,414 differs from 0.2.4's lift.
+- **Enter** is A only (it was A and Start).
+- **Picture:** the shape now travels with its frame. `sub_001CF6C0` is D3D's public Swap; its hook reports the frame's end and
+  then calls the lifted code. Checked by eye with Picture changed in a menu (16:9 to 4:3) and in a race (4:3 to Screen), with
+  the step lock on and off.
+
+Seeded Quick Race (`NFSU1_SEED=1234ABCD`, `NFSU1_PAD_STEPS`), step logs of 0.2.4 and this tree, same Mac: identical over
+4,124 race steps at 30 fps and over 4,162 with the 60 fps tweak (both builds at 1x: at 5x the old build drops frames in the
+menus, so its wall-timed presses reach another race).
+
+Sound, two things this game needed in the shared code:
+- A music buffer has three voices, and each must get its turn to report that it stopped, else the game waits forever on its way
+  into a race. The shared engine now serves them in turn.
+- **LFE:** `game.c` calls `mcpx_apu_set_lfe_gain(0.70710678f)` before the boot. Checked in the first 55 s of movies with every other
+  bus muted (a test build): the output is the LFE bus less 3.0 dB in each 5 s window (-29.0 to -62.5 dBFS), and silent without the
+  call. In the real build each bus has 0.2.4's level to within 0.7 dB where it is
+  above -45 dBFS (quieter windows differ more: two runs do not start their windows on the same sample).
+
+Pictures: this tree's picture at race step 300 differs from 0.2.4's at step 301 by one pixel by one level out of 255 (1707x960,
+the shared picture tool takes a frame at another moment than 0.2.4's); title, menus and four race pictures were compared by eye.
+
+**Final kit (6abe594) and the 0.2.5 DMG.** The runtime's own threads now get their memory block from the thread that makes them,
+so the game's heap starts in the same order each time. The seeded race at 60 fps is still 0.2.4's, over 4,162 race steps; at 30 fps
+over 1,340 and 1,345 steps (Picture 16:9 and 4:3). Race pictures at steps 300 and 900 against 0.2.4's 301 and 901, 2x: equal at
+16:9; at 4:3 step 300 differs by at most 2 levels in blue, step 900 is equal. Installer cases from the DMG, headless, throwaway
+HOMEs: install; Stop after the translation (only the log stays); Rebuild (every file the same but the two records with the
+date); Remove with the saves kept and with them deleted (other files in the same folders stay); Rebuild and Remove refused while
+the game runs; a wrong disc refused; a copied install refused for Rebuild, Remove and install (the original's 442 files unchanged);
+update from the released 0.2.4 with seven changed settings, a changed key, the Options > Camera file and a driver profile made in
+0.2.4: all there, and the profile loads. Not checked: the installer's window, a person's ear.
+
+A `settings.ini` written by 0.2.4's own menu (Window, 4:3, Show FPS, its corner, volume 80 %) came through the upgrade
+with each value, and the new build read it and left it unchanged; the save files stayed where they were.
+
 ## Migration to kit principles (0.2.0)
 
 **Cause.** The porting kit settled three principles after the first ports (porting kit, `docs/principles.md` and
@@ -1444,7 +1494,7 @@ running; FlatOut's later review notes on shared code that apply here too and wer
 the division rounds up, an fprem between fcomi and its branch, the gamma generation counter read without a lock,
 direction repeat kept across a zone jump in the menu).
 
-## Backport from Harry Potter and the Sorcerer's Stone (2026-12-21, 0.2.4, unreleased)
+## Backport from Harry Potter and the Sorcerer's Stone (2026-12-21, 0.2.4)
 
 The HP1 Xbox port ([hp1-xbox-port](https://github.com/sanyokkua/hp1-xbox-port), main at a801108) took this engine family
 and fixed shared code during its play tests: a lifter and runtime audit, its stutters and its lake. Each change was
@@ -1543,7 +1593,7 @@ loader does not check that steps rise (files come from the recorder, in order).
 A person playing this build; the bump and signed-texture paths in NFSU (never used); the div fault path (no zero divisor
 in the route: no `recomp_div_fault` line); the replay loader with a recorded file (the route uses `NFSU1_PAD_STEPS`).
 
-## Overlay and installer from the HP1 port (2026-12-21, 0.2.4, unreleased)
+## Overlay and installer from the HP1 port (2026-12-21, 0.2.4)
 
 The HP1 Xbox port (main at 39ef497) is the reference for the overlay and installer every Xbox port shares (its
 PORTING 3v). Brought over: the kit's `overlay/` as it is there (byte-identical), its installer sources and tests, and
@@ -1629,7 +1679,7 @@ are those of 0.2.4, so an upgrade needs none).
   the 60 fps and 5x runs (reworded to the table). Not changed: with Picture "Screen" the advice uses the window's display
   while the renderer's shape uses the main display (a known issue in the README).
 
-## HP1 engine review and shared UX fixes (2026-12-21, 0.2.4, unreleased)
+## HP1 engine review and shared UX fixes (2026-12-21, 0.2.4)
 
 The HP1 Xbox port fixed the open findings of several engine reviews (its PORTING 3w, range 39ef497..13068b2) and the
 shared overlay and installer problems found by the FlatOut sync (its 3x, 13068b2..f35becf). Taken here, branch

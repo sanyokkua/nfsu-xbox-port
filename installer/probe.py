@@ -16,20 +16,14 @@ Both are "../mac" from this file, and `-I` does not put the script's folder on s
 import hashlib
 import json
 import os
+import re
 import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "mac"))
 import xbe_check  # noqa: E402
 import xdvdfs  # noqa: E402
 
-GAME_ID = "nfsu1"  # installer.json games[].id
-GAME = "Need for Speed: Underground"
-PLATFORM = "Xbox"
-REGION = "USA (NTSC-U)"
-EDITION = "title 45410047"
 MAIN_EXE = "default.xbe"
-# Key paths of a complete copy of the USA disc: default.xbe and the top-level folders (taken from the real disc).
-EXPECTED = [MAIN_EXE, "CARS", "FRONTEND", "GLOBAL", "LANGUAGES", "MEMCARD", "MOVIES", "SOUND", "TRACKS"]
 MAX_XBE = 64 * 1024 * 1024  # the real default.xbe is about 3 MB
 
 NOT_IMAGE = ("This is not a disc image. Drop an Xbox disc image (.iso, .xiso, .bin/.cue) "
@@ -38,53 +32,68 @@ ARCHIVES = (".zip", ".7z", ".rar")
 
 
 def result(verdict, **more):
-    base = {"verdict": verdict, "game_id": GAME_ID if verdict == "ok" else "", "game": GAME, "platform": PLATFORM, "region": "", "edition": "", "kind": "",
+    base = {"verdict": verdict, "game_id": "", "game": "", "platform": "Xbox", "region": "", "edition": "", "kind": "",
             "size_bytes": 0, "hash": None, "message": "", "expected": [], "missing": []}
     base.update(more)
     return base
 
 
-def judge_xbe(data, **base):
-    """The verdict for the bytes of default.xbe (base: kind, size_bytes, expected, missing)."""
+def incomplete(name, **base):
+    missing = base["missing"]
+    verb = "is" if len(missing) == 1 else "are"
+    return result("incomplete", message=f"This looks like {name}, but {', '.join(missing)} {verb} missing.", **base)
+
+
+def judge_xbe(data, games, top=None, **base):
+    """Identify the executable and check the required files for folder sources."""
     base["hash"] = {"file": MAIN_EXE, "algo": "sha1", "value": hashlib.sha1(data).hexdigest()}
-    try:
-        code, _msg = xbe_check.check(data)
-    except Exception:
-        return result("unreadable", message="default.xbe could not be checked. The files may be damaged.", **base)
-    if code == 0:
-        return result("ok", region=REGION, edition=EDITION, **base)
+    code, message, game = xbe_check.identify(data, games)
+    if game is not None:
+        region = re.search(r"\(([^()]*)\)", game["disc"])
+        base.update(game_id=game["id"], game=game["title"], region=region[1] if region else "",
+                    edition=f"title {int(game['xbe']['title_id'], 16):08X}")
+        if top is not None:
+            base["expected"] = game["copy"]
+            base["missing"] = [name for name in game["copy"] if name.lower() not in top]
     if code == 5:
-        return result("wrong_edition", message="This is Need for Speed: Underground, but not the USA edition. "
-                      "This port supports only the USA disc (%s)." % EDITION, **base)
+        return result("wrong_edition", message=message, **base)
     if code == 4:
-        return result("wrong_game", message="This is an Xbox game, but not Need for Speed: Underground (USA).", **base)
-    return result("not_platform", message="default.xbe is not an Xbox program, so this is not an Xbox game disc. "
-                  "Expected the USA disc of Need for Speed: Underground.", **base)
+        titles = ", ".join(game["title"] for game in games)
+        return result("wrong_game", message=f"This is an Xbox game, but not one this installer supports ({titles}).",
+                      **base)
+    if code == 2:
+        return result("not_platform", message="default.xbe is not an Xbox program.", **base)
+    if base.get("missing"):
+        return incomplete(game["title"], **base)
+    if not game["ready"]:
+        return result("not_ready", message=game["not_ready_message"], **base)
+    return result("ok", **base)
 
 
-def probe_image(path):
+def probe_image(path, games):
     kind = "image"
     size = os.path.getsize(path)
     try:
         with xdvdfs.open_disc(path) as disc:
-            files = {e.path.lower(): e for e in disc.walk() if not e.is_dir}
+            entries = disc.walk()
+            files = {e.path.lower(): e for e in entries if not e.is_dir}
+            top = {e.path.split("/")[0].lower() for e in entries}
             entry = files.get(MAIN_EXE)
             if entry is None:
                 return result("not_platform", kind=kind, size_bytes=size, message="This is an Xbox disc, but it has no "
-                              "default.xbe. Expected the USA disc of Need for Speed: Underground.")
+                              "default.xbe.")
             if entry.size > MAX_XBE:
                 return result("not_platform", kind=kind, size_bytes=size,
-                              message="default.xbe is too large to be an Xbox program. "
-                                      "Expected the USA disc of Need for Speed: Underground.")
+                              message="default.xbe is too large to be an Xbox program.")
             data = disc.read_file(MAIN_EXE)
     except xdvdfs.DiscError as e:
         if e.not_xdvdfs:
             return result("not_platform", kind=kind, size_bytes=size, message=NOT_IMAGE)
         return result("unreadable", kind=kind, size_bytes=size, message="%s. Check that the whole image was copied." % str(e).rstrip("."))
-    return judge_xbe(data, kind=kind, size_bytes=size)
+    return judge_xbe(data, games, top=top, kind=kind, size_bytes=size)
 
 
-def probe_folder(path):
+def probe_folder(path, games):
     kind = "folder"
     size = 0
     for root, dirs, files in os.walk(path):
@@ -95,32 +104,29 @@ def probe_folder(path):
         for n in files:
             size += os.path.getsize(os.path.join(root, n))
     top = {n.lower(): n for n in os.listdir(path)}
-    missing = [k for k in EXPECTED if k.lower() not in top]
-    base = dict(kind=kind, size_bytes=size, expected=EXPECTED, missing=missing)
-    if len(missing) == len(EXPECTED):
-        return result("not_platform", message="This folder does not hold Need for Speed: Underground. "
-                      "Expected default.xbe and the folders %s." % ", ".join(EXPECTED[1:]), **base)
-    if missing:
-        return result("incomplete", message="This looks like Need for Speed: Underground, but %s %s missing."
-                      % (", ".join(missing), "is" if len(missing) == 1 else "are"), **base)
+    base = dict(kind=kind, size_bytes=size)
+    if MAIN_EXE not in top:
+        for game in games:
+            if any(name.lower() in top for name in game["copy"]):
+                return incomplete(game["title"], expected=game["copy"], missing=[MAIN_EXE], **base)
+        return result("not_platform", message="This folder does not hold a supported Xbox game's files.", **base)
     xbe = os.path.join(path, top[MAIN_EXE])
     if not os.path.isfile(xbe) or os.path.getsize(xbe) > MAX_XBE:
-        return result("not_platform", message="default.xbe is not a usable Xbox program. "
-                      "Expected the USA disc of Need for Speed: Underground.", **base)
+        return result("not_platform", message="default.xbe is not a usable Xbox program.", **base)
     with open(xbe, "rb") as f:
         data = f.read()
-    return judge_xbe(data, **base)
+    return judge_xbe(data, games, top=top, **base)
 
 
 def probe(path):
     try:
         if os.path.isdir(path):
-            return probe_folder(path)
+            return probe_folder(path, xbe_check.load_games())
         if not os.path.exists(path):
             return result("unreadable", message="This could not be found. Check the path and try again.")
         if path.lower().endswith(ARCHIVES):
             return result("not_platform", kind="image", message=NOT_IMAGE)
-        return probe_image(path)
+        return probe_image(path, xbe_check.load_games())
     except Exception:
         return result("unreadable", message="This could not be read. Check that you may open it and that it is not damaged.")
 

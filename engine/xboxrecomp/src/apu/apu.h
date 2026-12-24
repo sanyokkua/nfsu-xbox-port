@@ -17,8 +17,9 @@ typedef struct MCPXAPUState MCPXAPUState;
  * ram_ptr: pointer to the base of Xbox physical RAM (64MB).
  * Returns the APU state, or NULL on failure. */
 MCPXAPUState *mcpx_apu_init_standalone(uint8_t *ram_ptr);
-/* The stereo downmix's LFE (bin 3) gain, 0 by default as the Xbox's stereo output drops it. Call before or after
- * init; a game whose mixer routes sounds to the LFE alone sets 0.707 (-3 dB to both sides) so they are not lost. */
+
+/* The LFE bus's gain in the stereo fold, 0 by default (a stereo mix leaves it out). For a game that sends whole voices
+ * to that bus alone; call it once, before the APU starts. */
 void mcpx_apu_set_lfe_gain(float gain);
 
 /* Shut down and free the APU state. */
@@ -55,10 +56,21 @@ typedef struct APUMixerVoice {
     float            volume;       /* 0.0 to 1.0 */
 } APUMixerVoice;
 
-/* APU frames processed in the last second (1500 = real time) and the frame
- * thread's busy share of it. */
+/* The frame thread's last closed measuring window (at least one second): APU frames per second (1500 = real time)
+ * and the fraction of the window it spent working. rate_sample returns both from the same window; either pointer
+ * may be NULL. */
+void  mcpx_apu_rate_sample(int *frames_per_s, float *busy);
 int   mcpx_apu_frames_per_second(void);
 float mcpx_apu_utilization(void);
+
+/* A title's fast-forward: the APU's clock follows the title instead of the wall clock. start: from now; advance:
+ * the title's time moved on (one frame of its own per pass); behind_us: how much of it the APU has still to produce
+ * (the title waits for it, 0 off); stop: back to the wall clock. */
+void    mcpx_apu_ff_start(void);
+void    mcpx_apu_ff_advance(int64_t us);
+int64_t mcpx_apu_ff_behind_us(void);
+int     mcpx_apu_ff_ready(void);   /* the blocks are on the title's clock, the first one out */
+void    mcpx_apu_ff_stop(void);
 
 /* Allocate a mixer voice slot. Returns slot index or -1 if full. */
 int apu_mixer_alloc_voice(void);

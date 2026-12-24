@@ -145,6 +145,15 @@ typedef struct {
  * RECOMP_GL_DIRECT=0 turns that off at run time. */
 #define NV2A_BACKEND_RAW_DIRECT 0x1u
 
+/* A 2D image copy (NV09F image blit between NV062 surfaces: D3D's CopyRects). Positions and sizes in pixels of
+ * the surfaces' memory (real pixels: a 2x anti-aliased 640 surface is 1280 wide). */
+typedef struct {
+    uint32_t src_va, dst_va;    /* guest addresses of pixel (0, 0) */
+    uint32_t src_pitch, dst_pitch;
+    uint32_t format, bpp;       /* NV062 colour format, bytes per pixel */
+    uint32_t sx, sy, dx, dy, w, h;
+} Nv2aCopyRect;
+
 typedef struct {
     /* flags: CLEAR_SURFACE bits (Z 0x1, stencil 0x2, colour 0xF0).
      * zstencil: SET_ZSTENCIL_CLEAR_VALUE (depth in the top 24 bits for Z24S8). */
@@ -155,12 +164,23 @@ typedef struct {
     /* Optional. When set, every batch goes here instead of draw(). */
     void (*draw_raw)(const Nv2aRawBatch *b);
     uint32_t flags;             /* NV2A_BACKEND_* */
+    /* Optional. A 2D copy whose source the back end holds (a surface it rendered: its pixels are not in guest
+     * memory): 1 when it made the copy, 0 to let the executor copy the guest bytes. */
+    int (*copy_rect)(const Nv2aCopyRect *c);
 } Nv2aBackend;
 
 /* Non-zero when the title was told the TV is 16:9 (kernel_xbox.c). */
 int xbox_video_widescreen(void);
+/* The picture's shape, width / height. The setting (the Picture row), as it is now: */
 double xbox_video_aspect(void);
 void xbox_video_set_aspect(double want);
+/* and the shape of one frame (frame_shape.h). The game draws the current frame for this one: */
+double xbox_video_frame_aspect(void);
+/* The game ends a frame, at its Swap; next_fence: the number D3D gives its next fence (by_fence 0: not known). */
+void xbox_video_frame_end(int by_fence, uint32_t next_fence);
+/* Renderer: the flip of the Swap that wrote swap_fence, then the shape its frame was drawn for. */
+void xbox_video_flip(uint32_t swap_fence);
+double xbox_video_shown_aspect(void);
 
 /* One byte per 64-byte block of the register file (128 bytes). The executor
  * sets a byte when a register in its block changes value; the back end reads
@@ -186,14 +206,9 @@ int nv2a_backend_decode_texture(const Nv2aTexture *tex, uint32_t *argb_out);
  * the semaphore context DMA object through RAMIN. */
 void nv2a_pb_set_semaphore_target(uint32_t guest_va);
 
-/* Freeze tool (tests only; nothing happens until nv2a_pb_freeze_record(1)).
- * record: keep the methods of the last complete frame (up to its FLIP_STALL).
- * hold: while on (the title is stopped), the executor's thread runs that frame
- * again every 1/60 s, without the semaphore, trap and flip-counter side effects,
- * so the picture keeps redrawing with the renderer's debug settings. Any thread. */
-void nv2a_pb_freeze_record(int on);
-void nv2a_pb_freeze_hold(int on);
-void nv2a_pb_freeze_tick(void);                 /* the executor's thread, each pass */
-void nv2a_pb_freeze_note_run(uint32_t subch, uint32_t method, int noninc, const uint32_t *words, uint32_t count);
+/* The last fence number released before the Swap of the flip being run (its FLIP_INCREMENT_WRITE): XDK D3D's Swap
+ * writes one just before it. Taken there and not at FLIP_STALL, which D3D may hold back until the next frame sets its
+ * render target. Executor thread, so also in the back end's flip(). */
+uint32_t nv2a_pb_swap_fence(void);
 
 #endif /* NV2A_BACKEND_H */

@@ -99,6 +99,8 @@ extern uint32_t g_xbox_image_hi;
 
 extern uint32_t g_xbox_code_lo;
 extern uint32_t g_xbox_code_hi;
+/* Bytes of XBE headers the loader copied to XBOX_BASE_ADDRESS (0 before the load). */
+extern uint32_t g_xbe_header_bytes;
 void xbox_SetTotalRam(size_t bytes);
 
 /* NOTE: Section addresses (.text, .rdata, .data, etc.) are NOT hardcoded.
@@ -179,6 +181,11 @@ int xbox_Nv2aFrameCounter(uint32_t device_ptr_va, uint32_t counter_off);
  * stands down, so the count follows what was actually drawn. */
 void xbox_Nv2aFrameCounterFlip(void);
 
+/* 1 when the pushbuffer executor has run all the title submitted (DMA GET == PUT). */
+int xbox_nv2a_pb_idle(void);
+/* nv2a_pb_exec.c: 1 = batches not drawn, surfaces not cleared (a title's fast-forward; set it once idle). */
+extern volatile int nv2a_pb_skip_draws;
+
 /* Tell the runtime where the display framebuffer is (from AvSetDisplayMode). */
 void xbox_SetDisplayFramebuffer(uint32_t fb_va, uint32_t pitch);
 /* Read it back: 0 until the title sets a mode. Pitch is optional. */
@@ -200,6 +207,8 @@ uint32_t xbox_ContiguousAllocatedBytes(void);
 void     xbox_set_irq_line(uint32_t vector, int level);
 HANDLE   xbox_irq_wake_event(void);
 uint32_t xbox_irq_pending_mask(void);
+/* kernel_bridge.c: passes of the kernel timer thread's loop finished so far (lines serviced, DPCs drained). */
+long     xbox_timer_passes(void);
 void     xbox_contig_publish_range(uint32_t lo, uint32_t hi);
 int      xbox_ContiguousIsPhysical(uint32_t phys);
 uint32_t xbox_phys_to_guest(uint32_t phys);
@@ -219,6 +228,8 @@ void xbox_Nv2aVblankTaken(void);
 /* Counted hold: while above 0 the acknowledge pass leaves PGRAPH_INTR and
  * PMC_INTR_0 bit 12 alone (a software-method trap is pending). */
 void xbox_Nv2aHoldInterrupts(int on);
+/* D3D's GPU DPC is queued or running (kernel_bridge.c). */
+int xbox_Nv2aDpcBusy(void);
 /* After an ISR that ran off the timer thread: wake the timer thread if a DPC is queued (kernel_bridge.c). */
 void xbox_DpcQueueKick(void);
 /* Wake the GPU register threads now (a guest poll loop is spinning on them),

@@ -14,7 +14,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-static const uint8_t kHeaderMagic[8] = { 'N', 'F', 'S', 'U', '1', 'M', 'T', 'L' };
+static const uint8_t kHeaderMagic[8] = { 'R', 'E', 'C', 'O', 'M', 'P', 'M', 'L' };
 #define HEADER_BYTES 16u
 #define MAX_FILE (64u << 20)
 

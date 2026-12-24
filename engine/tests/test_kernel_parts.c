@@ -1,24 +1,34 @@
 // SPDX-License-Identifier: MIT
 /* Unit tests for the pure parts of the guest kernel: the timer table and its
- * signal ordering (ktimer_table.h), the vblank hold (vblank_hold.h), the
+ * signal ordering (ktimer_table.h), the vblank hold (vblank_hold.h), the video
+ * overlay registers (pvideo.h), the
  * contiguous arena (contig_arena.c), the device bus (xbox_devbus.c) and the
- * launch policy (launch_policy.h).
+ * launch policy (launch_policy.h), the handle objects of ObReferenceObjectByHandle (ob_handle_obj.h), the PGRAPH
+ * clear-value latch (nv2a_clear_latch.h).
  * Plain C; exit code 0 = pass. */
 #include "kernel.h"
 #include "xbox_memory_layout.h"
 #include "xbox_phys_tag.h"
 #include "ktimer_table.h"
 #include "vblank_hold.h"
+#include "pvideo.h"
 #include "jmp_slots.h"
 #include "contig_arena.h"
 #include "guest_vmem.h"
-#include "ke_tick.h"
-#include "guest_span.h"
-#include "launch_policy.h"
 #include "video_gamma.h"
-#include "nv2a_texel.h"
+#include "ke_tick.h"
+#include "dpc_busy.h"
+#include "guest_span.h"
 #include <pthread.h>
 #include <sched.h>
+#include "launch_policy.h"
+#include "xbe_title.h"
+#include "ob_handle_obj.h"
+#include "ke_shadow_map.h"
+#include "thunk_marker.h"
+#include "kthread_id.h"
+#include "nv2a_clear_latch.h"
+#include "nv2a_texel.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -308,6 +318,55 @@ static void test_ext_vma_switch(void)
     unsetenv("RECOMP_EXT_VMA");
 }
 
+/* ---- video overlay: stop ---- */
+
+static void test_pvideo_stop(void)
+{
+    static uint32_t regs[0x9000 / 4];
+
+    /* Showing: D3D writes STOP 0, then BUFFER 1. Nothing to acknowledge. */
+    regs[PVIDEO_STOP / 4] = 0;
+    regs[PVIDEO_BUFFER / 4] = 1;
+    pvideo_ack(regs);
+    CHECK(regs[PVIDEO_BUFFER / 4] == 1);
+    CHECK(pvideo_showing(regs));
+
+    /* EnableOverlay: STOP 1, then it spins until BUFFER reads 0. */
+    regs[PVIDEO_STOP / 4] = 1;
+    pvideo_ack(regs);
+    CHECK(regs[PVIDEO_BUFFER / 4] == 0);
+    CHECK(!pvideo_showing(regs));
+    CHECK(regs[PVIDEO_STOP / 4] == 1);            /* STOP stays as written */
+
+    regs[PVIDEO_STOP / 4] = 0;                    /* the next UpdateOverlay */
+    regs[PVIDEO_BUFFER / 4] = 1;
+    pvideo_ack(regs);
+    CHECK(pvideo_showing(regs));
+}
+
+/* ---- video overlay: YUV 4:2:2 to BGRA ---- */
+
+static int near(int a, int b) { return a - b <= 2 && b - a <= 2; }
+
+static void test_pvideo_convert(void)
+{
+    /* Two pixels each: black, white, red, in both byte orders. */
+    const uint8_t yuy2[12] = { 16, 128, 16, 128,   235, 128, 235, 128,   81, 90, 81, 240 };
+    const uint8_t uyvy[12] = { 128, 16, 128, 16,   128, 235, 128, 235,   90, 81, 240, 81 };
+    uint8_t out[6 * 4];
+
+    pvideo_row_to_bgra(yuy2, out, 6, PVIDEO_YUY2);
+    CHECK(out[0] == 0 && out[1] == 0 && out[2] == 0 && out[3] == 255);           /* black */
+    CHECK(out[8] == 255 && out[9] == 255 && out[10] == 255);                     /* white */
+    CHECK(near(out[16], 0) && near(out[17], 0) && near(out[18], 255));           /* red: B, G, R */
+    CHECK(near(out[20], 0) && near(out[21], 0) && near(out[22], 255));
+    memset(out, 0x55, sizeof out);
+    pvideo_row_to_bgra(uyvy, out, 6, PVIDEO_UYVY);
+    CHECK(out[4] == 0 && out[5] == 0 && out[6] == 0 && out[7] == 255);
+    CHECK(out[12] == 255 && out[13] == 255 && out[14] == 255);
+    CHECK(near(out[18], 255) && near(out[16], 0));
+}
+
 /* ---- setjmp buffers: dead frames' buffers are dropped ---- */
 
 static void test_jmp_prune(void)
@@ -327,25 +386,6 @@ static void test_jmp_prune(void)
     n = jmp_slots_prune(bufs, 4, 0x00F7F200u);
     CHECK(n == 4);
     CHECK(jmp_slots_prune(bufs, 0, 0x00F7F200u) == 0);
-}
-
-/* ---- launch policy: HalReturnToFirmware ---- */
-
-static void test_launch_policy(void)
-{
-    /* The title quits or fails: the process exits, as before. */
-    CHECK(launch_policy(2, 1, 1, 0) == LAUNCH_EXIT);          /* dashboard, main menu */
-    CHECK(launch_policy(2, 1, 1, 1) == LAUNCH_EXIT);          /* dashboard, error */
-    CHECK(launch_policy(2, 0, 0, 0) == LAUNCH_EXIT);          /* no launch page: plain reboot/quit */
-    CHECK(launch_policy(1, 1, 1, 7) == LAUNCH_EXIT);          /* routine 1 (reboot), not a hand-off */
-    CHECK(launch_policy(2, 1, 0, 7) == LAUNCH_EXIT);          /* launch another title (type 0), not the dashboard */
-    CHECK(launch_policy(2, 1, 3, 7) == LAUNCH_EXIT);
-    /* A dashboard page the port cannot show: refused, back to the title. Reason 7: a title's
-     * "create a new Xbox Live account" (its YES to "return to the Xbox Dashboard?"). */
-    CHECK(launch_policy(2, 1, 1, 7) == LAUNCH_REFUSE);
-    CHECK(launch_policy(2, 1, 1, 2) == LAUNCH_REFUSE);         /* memory */
-    CHECK(launch_policy(2, 1, 1, 3) == LAUNCH_REFUSE);         /* settings */
-    CHECK(launch_policy(2, 1, 1, 0x10000) == LAUNCH_REFUSE);   /* an Xbox Live reason above 0xFFFF */
 }
 
 /* ---- the title's scan-out gamma ramp ---- */
@@ -368,6 +408,225 @@ static void test_video_gamma(void)
     CHECK(video_gamma_get(out) == g0 + 1 && memcmp(in, out, 768) == 0);
     video_gamma_set(NULL);                      /* back to identity */
     CHECK(video_gamma_get(out) == g0 + 2 && video_gamma_is_identity(out));
+}
+
+/* ---- launch policy: HalReturnToFirmware ---- */
+
+static void test_launch_policy(void)
+{
+    /* The title quits or fails: the process exits, as before. */
+    CHECK(launch_policy(2, 1, 1, 0) == LAUNCH_EXIT);          /* dashboard, main menu */
+    CHECK(launch_policy(2, 1, 1, 1) == LAUNCH_EXIT);          /* dashboard, error */
+    CHECK(launch_policy(2, 0, 0, 0) == LAUNCH_EXIT);          /* no launch page: plain reboot/quit */
+    CHECK(launch_policy(1, 1, 1, 7) == LAUNCH_EXIT);          /* routine 1 (reboot), not a hand-off */
+    CHECK(launch_policy(2, 1, 0, 7) == LAUNCH_EXIT);          /* launch another title (type 0), not the dashboard */
+    CHECK(launch_policy(2, 1, 3, 7) == LAUNCH_EXIT);
+    /* A dashboard page the port cannot show: refused, back to the title. Reason 7: a title's
+     * "create a new Xbox Live account" (its YES to "return to the Xbox Dashboard?"). */
+    CHECK(launch_policy(2, 1, 1, 7) == LAUNCH_REFUSE);
+    CHECK(launch_policy(2, 1, 1, 2) == LAUNCH_REFUSE);         /* memory */
+    CHECK(launch_policy(2, 1, 1, 3) == LAUNCH_REFUSE);         /* settings */
+    CHECK(launch_policy(2, 1, 1, 0x10000) == LAUNCH_REFUSE);   /* an Xbox Live reason above 0xFFFF */
+}
+
+/* ---- the launch data page's title id, from the running XBE's certificate ---- */
+
+static void put32(uint8_t *p, uint32_t v) { memcpy(p, &v, 4); }
+
+static void test_xbe_title(void)
+{
+    static uint8_t hdr[0x2000];
+    const uint32_t base = 0x10000, fallback = 0xFEEDF00Du;
+    memset(hdr, 0, sizeof hdr);
+    memcpy(hdr, "XBEH", 4);
+    put32(hdr + 0x104, base);
+    put32(hdr + 0x108, 0x1000);              /* size of the headers */
+    put32(hdr + 0x118, base + 0x190);        /* certificate */
+    put32(hdr + 0x190 + 0x08, 0x12345678u);
+    CHECK(xbe_title_id(hdr, sizeof hdr, base, fallback) == 0x12345678u);
+    /* the certificate's title id must lie inside the headers */
+    put32(hdr + 0x118, base + 0x1000 - 0x0B);
+    CHECK(xbe_title_id(hdr, sizeof hdr, base, fallback) == fallback);
+    put32(hdr + 0x118, base + 0x1000 - 0x0C);
+    CHECK(xbe_title_id(hdr, sizeof hdr, base, fallback) == 0);   /* readable (zeros) */
+    put32(hdr + 0x118, base - 4);                                 /* before the image */
+    CHECK(xbe_title_id(hdr, sizeof hdr, base, fallback) == fallback);
+    put32(hdr + 0x118, 0);
+    CHECK(xbe_title_id(hdr, sizeof hdr, base, fallback) == fallback);
+    put32(hdr + 0x118, base + 0x190);
+    CHECK(xbe_title_id(hdr, 0x400, base, fallback) == 0x12345678u);
+    CHECK(xbe_title_id(hdr, 0x197, base, fallback) == fallback);  /* fewer bytes readable than the headers say */
+    CHECK(xbe_title_id(hdr, 0x100, base, fallback) == fallback);
+    CHECK(xbe_title_id(NULL, sizeof hdr, base, fallback) == fallback);
+    hdr[3] = 'X';                                                 /* no XBEH magic */
+    CHECK(xbe_title_id(hdr, sizeof hdr, base, fallback) == fallback);
+}
+
+/* The header bytes the loader copies to the base address: SizeOfHeaders (+0x108), 4 KB when it is 0 or above
+ * 64 KB, never more than the file. */
+static void test_xbe_header_bytes(void)
+{
+    static uint8_t x[0x3000];
+    memset(x, 0, sizeof x);
+    put32(x + 0x108, 0x2000);
+    CHECK(xbe_header_bytes(x, sizeof x) == 0x2000);
+    CHECK(xbe_header_bytes(x, 0x1800) == 0x1800);     /* a short file */
+    put32(x + 0x108, 0);
+    CHECK(xbe_header_bytes(x, sizeof x) == 0x1000);
+    put32(x + 0x108, 0x10001);
+    CHECK(xbe_header_bytes(x, sizeof x) == 0x1000);
+    put32(x + 0x108, 0x10000);
+    CHECK(xbe_header_bytes(x, sizeof x) == sizeof x);  /* 64 KB asked, the file is shorter */
+    CHECK(xbe_header_bytes(x, 0x10B) == 0x10B);        /* no size field: 4 KB, capped by the file */
+    CHECK(xbe_header_bytes(NULL, 0) == 0);
+}
+
+/* ---- the guest objects behind non-thread handles ---- */
+
+static void test_kthread_id(void)
+{
+    CHECK(KTHREAD_ID_OFFSET + 4 <= KTHREAD_COPY_SIZE);  /* the copy holds the id */
+    CHECK(kthread_id_for(1) == 0x104u);                 /* the first thread after main (0x100) */
+    CHECK(kthread_id_for(2) == 0x108u);
+    CHECK(kthread_id_for(1) != KTHREAD_ID_MAIN);
+}
+
+static void test_thunk_marker(void)
+{
+    CHECK(thunk_marker_is_import(0x80000001u));          /* AvGetSavedDataAddress */
+    CHECK(thunk_marker_is_import(0x800000F6u));          /* ObReferenceObjectByHandle */
+    CHECK(!thunk_marker_is_import(0x00000000u));         /* the separator */
+    CHECK(!thunk_marker_is_import(0x80000000u));         /* no ordinal 0 */
+    CHECK(!thunk_marker_is_import(0x800001FFu + 1));     /* 512 and up: code or data */
+    CHECK(!thunk_marker_is_import(0xC95BCC8Bu));         /* a code word with the top bit set */
+    CHECK(!thunk_marker_is_import(0x0000005Fu));         /* no marker bit */
+}
+
+static void test_ob_handle_obj(void)
+{
+    static ObHandleObj t[1024];
+    int h1, what = -1, a = 1, b = 2, c = 3, made = 0;
+    uint32_t i;
+
+    memset(t, 0, sizeof t);
+    h1 = ob_handle_obj_slot(t, 1024, 0x1Du, 0x4800001Du, &a, &what);  /* first reference: a new object */
+    CHECK(h1 == 0x1D && what == OB_OBJ_NEW && t[h1].token == 0x4800001Du && t[h1].obj == 0);
+    t[h1].obj = 0x00123450u;                                          /* the caller made it */
+    CHECK(ob_handle_obj_slot(t, 1024, 0x1Du, 0x4800001Du, &a, &what) == h1 && what == OB_OBJ_SAME);
+    CHECK(t[h1].obj == 0x00123450u);                                  /* the same handle, the same object */
+    CHECK(ob_handle_obj_slot(t, 1024, 0x1Du, 0x4800001Du, &b, &what) == h1 && what == OB_OBJ_REPOINT);
+    CHECK(t[h1].host == &b && t[h1].obj == 0x00123450u);              /* value reused: object kept, host follows */
+    CHECK(ob_handle_obj_slot(t, 1024, 1024u, 0x48000400u, &c, &what) == -1);   /* past the handle table */
+    CHECK(ob_handle_obj_slot(t, 1024, 0u, 0x48000000u, &c, &what) == -1);      /* no handle */
+    t[h1].token = 0;                                                  /* a slot whose object could not be made */
+    CHECK(ob_handle_obj_slot(t, 1024, 0x1Du, 0x4800001Du, &c, &what) == h1 && what == OB_OBJ_NEW);
+
+    /* HP1 makes a new event for every rumble and never closes it (the XDK's XInputSetState references it). The table
+     * had 256 slots: the 257th rumble got no object, XInput dropped the event, the title's wait returned at once and
+     * the transfer completed into its dead stack frame. Every handle the bridge can hand out gets one now. */
+    memset(t, 0, sizeof t);
+    for (i = 1; i < 1024; i++) {
+        int k = ob_handle_obj_slot(t, 1024, i, 0x48000000u | i, &a, &what);
+        if (k >= 0 && what == OB_OBJ_NEW) {
+            t[k].obj = 0x1000u + i;
+            made++;
+        }
+    }
+    CHECK(made == 1023);
+}
+
+/* The Ke shadow map: 5000 leaked events (one per rumble) all keep their shadow (the old table held 4096), a removed
+ * one is gone while the others stay found, and its slot is reused. */
+static void test_ke_shadow_map(void)
+{
+    static KeShadowSlot slots[8192];
+    KeShadowMap m = { slots, 8192, 0 };
+    int i, k, fresh, kept = 0, found = 0;
+
+    memset(slots, 0, sizeof slots);
+    for (i = 0; i < 5000; i++) {
+        k = ksm_put(&m, 0x00400000u + (uint32_t)i * 16, &fresh);
+        if (k >= 0 && fresh) {
+            slots[k].host = (void *)(uintptr_t)(i + 1);
+            kept++;
+        }
+    }
+    CHECK(kept == 5000);
+    for (i = 0; i < 5000; i++) {
+        k = ksm_find(&m, 0x00400000u + (uint32_t)i * 16);
+        found += k >= 0 && slots[k].host == (void *)(uintptr_t)(i + 1);
+    }
+    CHECK(found == 5000);
+    k = ksm_put(&m, 0x00400010u, &fresh);                         /* present: its own slot */
+    CHECK(k >= 0 && !fresh);
+    ksm_remove(&m, ksm_find(&m, 0x00400010u));
+    CHECK(ksm_find(&m, 0x00400010u) == -1);
+    CHECK(ksm_find(&m, 0x00400020u) >= 0);                        /* the probe goes on past a removed slot */
+    k = ksm_put(&m, 0x00400010u, &fresh);
+    CHECK(k >= 0 && fresh && m.filled == 5000);                   /* the removed slot is reused */
+    CHECK(ksm_find(&m, 0x12345670u) == -1);
+
+    /* Colliding keys: three with the same home in a small table. Removing the first keeps the later ones found
+     * (the probe passes the GONE slot), re-adding takes the GONE slot, and removing the whole run gives the slots
+     * back (filled goes to 0). */
+    {
+        static KeShadowSlot small[16];
+        KeShadowMap s16 = { small, 16, 0 };
+        uint32_t keys[3], va;
+        int n = 0;
+
+        memset(small, 0, sizeof small);
+        for (va = 0x1000u; n < 3; va += 16)
+            if (ksm_home(&s16, va) == ksm_home(&s16, 0x1000u))
+                keys[n++] = va;
+        for (i = 0; i < 3; i++)
+            CHECK(ksm_put(&s16, keys[i], &fresh) >= 0 && fresh);
+        CHECK(s16.filled == 3);
+        ksm_remove(&s16, ksm_find(&s16, keys[0]));
+        CHECK(ksm_find(&s16, keys[0]) == -1 && ksm_find(&s16, keys[1]) >= 0 && ksm_find(&s16, keys[2]) >= 0);
+        CHECK(s16.filled == 3);                                       /* a GONE slot inside the run */
+        k = ksm_put(&s16, keys[0], &fresh);
+        CHECK(k >= 0 && fresh && s16.filled == 3);                    /* took the GONE slot back */
+        for (i = 2; i >= 0; i--)
+            ksm_remove(&s16, ksm_find(&s16, keys[i]));
+        CHECK(s16.filled == 0);
+        for (i = 0; i < 40; i++) {                                    /* add and remove many: never fills up */
+            k = ksm_put(&s16, 0x2000u + (uint32_t)i * 16, &fresh);
+            CHECK(k >= 0);
+            if (k >= 0)
+                ksm_remove(&s16, k);
+        }
+        CHECK(s16.filled == 0);
+    }
+}
+
+/* ---- PGRAPH clear-value latch ---- */
+
+static void test_clear_latch(void)
+{
+    Nv2aClearLatch l = { { 0, 0 }, 0 };
+    volatile uint32_t z = 0x11u, c = 0x22u;
+
+    CHECK(!nv2a_clear_latch_note(&l, 0x1D94u, 5));       /* CLEAR_SURFACE: not one of the pair */
+    CHECK(l.set == 0);
+    CHECK(nv2a_clear_latch_note(&l, 0x1D8Cu, 0x00012340u));   /* callback */
+    CHECK(nv2a_clear_latch_note(&l, 0x1D90u, 0x00056780u));   /* its argument */
+    CHECK(l.set == 3);
+    CHECK(z == 0x11u && c == 0x22u);                    /* nothing reaches PGRAPH before the trap */
+    CHECK(nv2a_clear_latch_changes(&l, z, c) == 3);
+    /* a later Z clear value replaces the waiting one: the last value before the trap wins */
+    CHECK(nv2a_clear_latch_note(&l, 0x1D8Cu, 0x00099990u));
+    nv2a_clear_latch_flush(&l, &z, &c);
+    CHECK(z == 0x00099990u && c == 0x00056780u);
+    CHECK(l.set == 0);
+    CHECK(nv2a_clear_latch_changes(&l, z, c) == 0);
+    /* only the colour set: Z stays; an equal value is no change */
+    nv2a_clear_latch_note(&l, 0x1D90u, 0x00056780u);
+    CHECK(nv2a_clear_latch_changes(&l, z, c) == 0);
+    nv2a_clear_latch_note(&l, 0x1D90u, 0x1u);
+    CHECK(nv2a_clear_latch_changes(&l, z, c) == 2);
+    nv2a_clear_latch_flush(&l, &z, &c);
+    CHECK(z == 0x00099990u && c == 0x1u);
 }
 
 /* KeTickCount has two writers (the executor's ack pass and the 1 ms tick thread), each storing a GetTickCount()
@@ -451,6 +710,61 @@ static void test_ke_tick_threads(void)
     CHECK(back == 0);
     CHECK(s_tk_slot == (uint32_t)s_tk_clock);  /* the newest sample is the last word */
     CHECK(s_tk.last == 0xFFFF0000ull + 400000ull);
+}
+
+/* The GPU DPC never reads idle while it is queued or running (audit review 2026-12-20). A drain thread queues it,
+ * runs it, and inside the run queues it again, as D3D's DPC can; the reader polls without a lock and must see it busy
+ * whenever the sequence word is odd and unchanged across its read. Here the model of the bridge: Inserted set and an
+ * entry counted under the queue lock, cleared at dequeue with the entry still counted, given back after the run. */
+static volatile uint8_t s_ins;
+static volatile int32_t s_busy;
+static volatile unsigned s_seq;      /* odd: queued or running */
+static volatile int s_stop_drain;
+
+static void *dpc_drain(void *arg)
+{
+    (void)arg;
+    while (!__atomic_load_n(&s_stop_drain, __ATOMIC_ACQUIRE)) {
+        dpc_busy_take(&s_busy);                                 /* queued */
+        __atomic_store_n(&s_ins, 1, __ATOMIC_RELEASE);
+        __atomic_add_fetch(&s_seq, 1, __ATOMIC_SEQ_CST);        /* odd from here */
+        __atomic_store_n(&s_ins, 0, __ATOMIC_RELEASE);          /* dequeued; runs */
+        dpc_busy_take(&s_busy);                                 /* the routine queues itself again */
+        __atomic_store_n(&s_ins, 1, __ATOMIC_RELEASE);
+        dpc_busy_give(&s_busy);                                 /* first run ends */
+        __atomic_store_n(&s_ins, 0, __ATOMIC_RELEASE);          /* second dequeued; runs */
+        __atomic_add_fetch(&s_seq, 1, __ATOMIC_SEQ_CST);        /* even: idle may be read from here */
+        dpc_busy_give(&s_busy);
+    }
+    return NULL;
+}
+
+static void test_dpc_busy(void)
+{
+    int32_t busy = 0;
+    pthread_t t;
+    long i, wrong = 0;
+    CHECK(!dpc_busy_read(&busy));
+    dpc_busy_take(&busy);
+    CHECK(dpc_busy_read(&busy));
+    dpc_busy_take(&busy);
+    dpc_busy_give(&busy);
+    CHECK(dpc_busy_read(&busy));
+    dpc_busy_give(&busy);
+    CHECK(!dpc_busy_read(&busy));
+
+    pthread_create(&t, NULL, dpc_drain, NULL);
+    for (i = 0; i < 2000000; i++) {
+        unsigned before = __atomic_load_n(&s_seq, __ATOMIC_SEQ_CST);
+        int is_busy = dpc_busy_read(&s_busy);
+        unsigned after = __atomic_load_n(&s_seq, __ATOMIC_SEQ_CST);
+        if (before == after && (before & 1) && !is_busy)
+            wrong++;
+    }
+    __atomic_store_n(&s_stop_drain, 1, __ATOMIC_RELEASE);
+    pthread_join(t, NULL);
+    CHECK(wrong == 0);
+    CHECK(s_busy == 0);
 }
 
 /* A span counts as memory only in a window that is mapped (audit review 2026-12-20). */
@@ -545,17 +859,27 @@ int main(void)
 {
     test_nv2a_texel();
     test_timer_table();
+    test_ob_handle_obj();
+    test_ke_shadow_map();
+    test_thunk_marker();
+    test_kthread_id();
     test_timer_signal_order();
     test_vblank_hold();
+    test_pvideo_stop();
+    test_pvideo_convert();
     test_jmp_prune();
     test_arena();
     test_devbus();
     test_lowram_tag();
     test_ext_vma_switch();
-    test_launch_policy();
     test_video_gamma();
+    test_launch_policy();
+    test_xbe_title();
+    test_xbe_header_bytes();
+    test_clear_latch();
     test_ke_tick_publish();
     test_ke_tick_threads();
+    test_dpc_busy();
     test_guest_span();
     test_guest_layout_windows();
     if (failures) {

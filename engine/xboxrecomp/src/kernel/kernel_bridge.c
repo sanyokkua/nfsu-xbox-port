@@ -34,10 +34,17 @@
 #include "kernel_file_activity.h"
 #include "xbox_memory_layout.h"
 #include "guest_vmem.h"
+#include "dpc_busy.h"
+#include "ke_tick.h"
 #include "recomp_icall_feedback.h"
 #include "vblank_sched.h"
 #include "launch_policy.h"
-#include "ke_tick.h"
+#include "xbe_title.h"
+#include "ob_handle_obj.h"
+#include "ke_shadow_map.h"
+#include "thunk_marker.h"
+#include "kthread_id.h"
+#include <pthread.h>
 #include <stdio.h>
 /* stdlib.h is load-bearing, not tidiness. Without it C89 implicit declaration
  * makes malloc return `int`, so bridge_spawn_thread truncated its heap pointer
@@ -256,7 +263,11 @@ static void kernel_data_init(void)
                 if (n > 0x0BFF)
                     n = 0x0BFF;
                 BRIDGE_MEM32(page + 0) = 3;          /* LaunchDataType */
-                BRIDGE_MEM32(page + 4) = 0x45410091; /* title id */
+                /* title id: the running XBE's (its certificate in the headers the loader copied to the base
+                 * address, g_xbe_header_bytes of them); the old fixed value when that cannot be read. */
+                BRIDGE_MEM32(page + 4) = xbe_title_id(
+                    (const uint8_t *)((uintptr_t)XBOX_BASE_ADDRESS + g_xbox_mem_offset), g_xbe_header_bytes,
+                    XBOX_BASE_ADDRESS, 0x45410091);
                 for (i = 0; i < n; i++)
                     BRIDGE_MEM8(page + 0x400 + (uint32_t)i) =
                         (uint8_t)cmdline[i];
@@ -264,8 +275,8 @@ static void kernel_data_init(void)
 
                 BRIDGE_MEM32(XBOX_KERNEL_DATA_BASE + KDATA_LAUNCH_DATA_PAGE) =
                     page;
-                fprintf(stderr, "  Launch data: type 3 at 0x%08X, "
-                                "command line %s\n", page, cmdline);
+                fprintf(stderr, "  Launch data: type 3 at 0x%08X, title id %08X, "
+                                "command line %s\n", page, BRIDGE_MEM32(page + 4), cmdline);
             } else {
                 BRIDGE_MEM32(XBOX_KERNEL_DATA_BASE + KDATA_LAUNCH_DATA_PAGE) = 0;
             }
@@ -534,6 +545,25 @@ static void bridge_thread_object_end(uint32_t status)
     xbox_thread_object_ended(tid);
 }
 
+/* The end of a spawned thread, whichever way it ends, in two steps. First its stack goes back, while it still holds
+ * the guest lock: the guest thread that runs next may allocate at once, and must find the block free however slowly
+ * this one finishes. Nothing after it uses the stack. */
+static RECOMP_TLS uint32_t g_thread_exit_status = 0;
+
+static void bridge_thread_end_guest(uint32_t status)
+{
+    g_thread_exit_status = status;
+    xbox_FreeThreadStack(g_thread_stack_top);
+    g_thread_stack_top = 0;
+}
+
+/* Then, without the lock, the thread reads as ended. */
+static void bridge_thread_end(void)
+{
+    bridge_thread_object_end(g_thread_exit_status);
+    xbox_guest_thread_forget();
+}
+
 struct bridge_thread_start {
     recomp_func_t fn;
     uint32_t ctx1, ctx2, stack_top;
@@ -583,9 +613,8 @@ static DWORD WINAPI bridge_thread_main(LPVOID param)
     g_esp = s->stack_top;
     g_thread_stack_top = s->stack_top;
     {
-        uint32_t tib = s->tib ? s->tib : xbox_AllocThreadTib();
-        if (tib)
-            g_fs_base = tib;
+        if (s->tib)              /* made by the creator only: here the heap order would be the host scheduler's */
+            g_fs_base = s->tib;
         else
             fprintf(stderr, "  [KERNEL] worker thread has no TIB of its own;"
                             " it shares the main thread's\n");
@@ -594,16 +623,16 @@ static DWORD WINAPI bridge_thread_main(LPVOID param)
     xbox_guest_thread_self(g_fs_base);
     xbox_guest_pin(0);
 
+    xbox_gil_enter();                   /* kept past the routine's end */
     bridge_run_thread_inline(fn, ctx1, ctx2);
-
-    fprintf(stderr, "  [KERNEL] worker thread returned (eax=0x%08X)\n", g_eax);
-    fflush(stderr);
-    bridge_thread_object_end(g_eax);
     /* The routine returned instead of calling PsTerminateSystemThread; the
      * stack is still ours to give back. */
-    xbox_guest_thread_forget();
-    xbox_FreeThreadStack(g_thread_stack_top);
-    g_thread_stack_top = 0;
+    bridge_thread_end_guest(g_eax);
+    xbox_gil_leave();
+
+    fprintf(stderr, "  [KERNEL] worker thread returned (eax=0x%08X)\n", g_thread_exit_status);
+    fflush(stderr);
+    bridge_thread_end();
     return 0;
 }
 
@@ -611,16 +640,27 @@ static DWORD WINAPI bridge_thread_main(LPVOID param)
  * its TIB) before it runs: the creator may set its priority first. Unless the
  * title asked for CreateSuspended, it starts at the creator's next released
  * kernel call (deferred start, guest_sched.c); with it, the title resumes it. */
+/* The thread id in a TIB's KTHREAD (kthread_id.h), what GetCurrentThreadId will return on that thread. */
+static uint32_t bridge_tib_thread_id(uint32_t tib)
+{
+    uint32_t kthread = tib ? BRIDGE_MEM32(tib + 0x28) : 0;
+    return kthread ? BRIDGE_MEM32(kthread + KTHREAD_ID_OFFSET) : 0;
+}
+
 static HANDLE bridge_spawn_thread(recomp_func_t fn, uint32_t ctx1,
                                   uint32_t ctx2, uint32_t stack_top,
-                                  int create_suspended)
+                                  int create_suspended, uint32_t *thread_id)
 {
     struct bridge_thread_start *s = malloc(sizeof(*s));
     HANDLE th;
 
-    if (!s) return NULL;
+    if (!s) {
+        xbox_FreeThreadStack(stack_top);
+        return NULL;
+    }
     s->fn = fn; s->ctx1 = ctx1; s->ctx2 = ctx2; s->stack_top = stack_top;
     s->tib = xbox_AllocThreadTib();
+    *thread_id = bridge_tib_thread_id(s->tib);
 
     th = CreateThread(NULL, 0, bridge_thread_main, s, CREATE_SUSPENDED, NULL);
     if (th) {
@@ -629,7 +669,11 @@ static HANDLE bridge_spawn_thread(recomp_func_t fn, uint32_t ctx1,
         if (!create_suspended && !xbox_deferred_start_add(th))
             ResumeThread(th);            /* the pending list is full */
     }
-    if (!th) free(s);
+    if (!th) {
+        xbox_HeapFree(s->tib);
+        xbox_FreeThreadStack(stack_top);
+        free(s);
+    }
     /* Record the game thread so a host-tick-driven title's watchdog can sample
      * it via xbox_thread_debug_handle. Harmless for default-model titles: they
      * spawn workers too, but never read it back. See kernel_thread.c. */
@@ -658,6 +702,10 @@ static void bridge_PsCreateSystemThreadEx(void)
     uint32_t start_context1  = STACK_ARG(5);
     uint32_t start_context2  = STACK_ARG(6);
     uint32_t start_routine   = STACK_ARG(9);
+    /* ThreadId: the id GetCurrentThreadId returns on the new thread (titles key per-thread state by it). A routine
+     * run on this thread (the first call, RECOMP_WORKERS=inline) has this thread's id. */
+    uint32_t thread_id_ptr   = STACK_ARG(4);
+    uint32_t thread_id       = bridge_tib_thread_id(g_fs_base);
     /* In SPAWN mode there is no privileged "first call": every thread is real,
      * so the entry can return. In INLINE mode the first call runs the game. */
     int is_first_call = (g_thread_mode == XBOX_THREAD_MODE_INLINE)
@@ -672,6 +720,8 @@ static void bridge_PsCreateSystemThreadEx(void)
     if (xbox_handle_ptr) {
         BRIDGE_MEM32(xbox_handle_ptr) = 0xBEEF0001;  /* fake handle */
     }
+    if (thread_id_ptr)
+        BRIDGE_MEM32(thread_id_ptr) = thread_id;
 
     /* Call the start routine synchronously through the recomp dispatch.
      * Xbox thread start routines receive two parameters:
@@ -740,7 +790,9 @@ static void bridge_PsCreateSystemThreadEx(void)
                 } else {
                     HANDLE th = bridge_spawn_thread(fn, start_context1,
                                                     start_context2, stack_top,
-                                                    (STACK_ARG(7) & 0xFF) != 0);
+                                                    (STACK_ARG(7) & 0xFF) != 0, &thread_id);
+                    if (thread_id_ptr && th)
+                        BRIDGE_MEM32(thread_id_ptr) = thread_id;
                     fprintf(stderr, "  [KERNEL] PsCreateSystemThreadEx: spawned "
                             "worker 0x%08X (ctx=0x%08X, stack top 0x%08X)\n",
                             start_routine, start_context1, stack_top);
@@ -1434,17 +1486,30 @@ static void bridge_HalReturnToFirmware(void)
          * request for one of the dashboard's own pages (an Xbox Live account,
          * network set-up, memory, settings) returns to the title with a
          * failure, as a launch that could not be done; XLaunchNewImage passes
-         * it on and the title stays where it was. Quitting still exits. */
-        if (launch_policy(routine, page != 0, page ? BRIDGE_MEM32(page) : 0,
+         * it on and the title stays where it was. Quitting still exits.
+         * RECOMP_DASHBOARD_LAUNCH=exit keeps the old way (every request
+         * exits), for a title that shuts itself down before it asks and
+         * cannot go on after a refusal (NFSU2's account sign-up). */
+        const char *dl = getenv("RECOMP_DASHBOARD_LAUNCH");
+        if (dl && !strcmp(dl, "exit")) {
+            if (launch_policy(routine, page != 0, page ? BRIDGE_MEM32(page) : 0,
+                              page ? BRIDGE_MEM32(page + 1024) : 0) == LAUNCH_REFUSE)
+                fprintf(stderr, "  [KERNEL] HalReturnToFirmware: dashboard page %u"
+                                " asked; RECOMP_DASHBOARD_LAUNCH=exit, the title exits\n",
+                        BRIDGE_MEM32(page + 1024));
+        } else if (launch_policy(routine, page != 0, page ? BRIDGE_MEM32(page) : 0,
                           page ? BRIDGE_MEM32(page + 1024) : 0) == LAUNCH_REFUSE) {
             fprintf(stderr, "  [KERNEL] HalReturnToFirmware: dashboard page %u"
                             " refused (no dashboard, offline); back to the title\n",
                     BRIDGE_MEM32(page + 1024));
             fflush(stderr);
-            /* Blank the page: the title's XGetLaunchInfo hands back a page
-             * whose title id is its own, and this request never happened. The
-             * launcher reuses the page next time, so it stays allocated. */
+            /* Blank the page and mark it as holding no launch data: the
+             * title's XGetLaunchInfo then answers as at boot, and this request
+             * never happened. A zeroed type alone reads as LDT_TITLE (0) with
+             * 3 KB of zero data (NFSU2's reader takes 0xFFFFFFFF as "none").
+             * The launcher reuses the page next time, so it stays allocated. */
             memset((uint8_t *)g_xbox_mem_offset + page, 0, 0x1000);
+            BRIDGE_MEM32(page) = 0xFFFFFFFFu;
             g_eax = 0xC0000001u; /* STATUS_UNSUCCESSFUL */
             return;
         }
@@ -2244,7 +2309,8 @@ static void bridge_AvSetDisplayMode(void)
  */
 static void bridge_PsTerminateSystemThread(void)
 {
-    uint32_t exit_status = STACK_ARG(0);
+    /* A worker's stack is gone already (bridge_thread_end_guest, from kernel_thunk_dispatch). */
+    uint32_t exit_status = g_is_spawned_thread ? g_thread_exit_status : STACK_ARG(0);
 
     fprintf(stderr, "  [KERNEL] PsTerminateSystemThread: status=0x%08X%s\n",
             exit_status, g_is_spawned_thread ? " (worker)" : " (main)");
@@ -2264,13 +2330,9 @@ static void bridge_PsTerminateSystemThread(void)
      * back to main() is how the process shuts down cleanly.
      */
     if (g_is_spawned_thread) {
-        /* The normal exit for a worker, and therefore the one that has to
-         * return the stack -- ExitThread never comes back to bridge_thread_main
-         * to do it. */
-        bridge_thread_object_end(exit_status);
-        xbox_guest_thread_forget();
-        xbox_FreeThreadStack(g_thread_stack_top);
-        g_thread_stack_top = 0;
+        /* The normal exit for a worker -- ExitThread never comes back to
+         * bridge_thread_main. */
+        bridge_thread_end();
         ExitThread(exit_status);
     }
 }
@@ -2323,6 +2385,7 @@ static void bridge_HalReadSMCTrayState(void)
  * vblank ISR), so the tick can ask whether it is still queued and the DPC
  * runner can say when it starts (the vblank register hold, K8). */
 static volatile uint32_t s_vblank_dpc;
+static volatile int32_t s_gpu_dpc_busy;   /* queue entries and runs of the GPU DPC (dpc_busy.h) */
 static XBOX_THREAD_LOCAL int t_vbl_isr_active;
 
 static RECOMP_TLS int t_dpc_active;   /* depth of DPCs this thread is running */
@@ -2356,13 +2419,18 @@ static int kernel_run_dpc(uint32_t dpc_va, uint32_t arg1, uint32_t arg2)
     g_esp -= 4; BRIDGE_MEM32(g_esp) = context;
     g_esp -= 4; BRIDGE_MEM32(g_esp) = dpc_va;
     g_esp -= 4; BRIDGE_MEM32(g_esp) = 0;
-    if (dpc_va == s_vblank_dpc)
+    int nv2a = dpc_va == s_vblank_dpc;
+    if (nv2a) {
+        dpc_busy_take(&s_gpu_dpc_busy);
         xbox_Nv2aVblankDpcStarted();
+    }
     xbox_gil_isr_begin();
     t_dpc_active++;
     { int _irql = xbox_IrqlEnterInterrupt(2); fn(); xbox_IrqlLeaveInterrupt(_irql); }
     t_dpc_active--;
     xbox_gil_isr_end();
+    if (nv2a)
+        dpc_busy_give(&s_gpu_dpc_busy);
     return 1;
 }
 
@@ -2461,7 +2529,7 @@ static void bridge_KeRemoveQueueDpc(void);   /* defined with the queue */
  * DPC ordering beyond "after the ISR".
  */
 #define XBOX_MAX_PENDING_DPC 64
-typedef struct { uint32_t dpc, arg1, arg2; } PendingDpc;
+typedef struct { uint32_t dpc, arg1, arg2, gpu; } PendingDpc;   /* gpu: holds a s_gpu_dpc_busy count */
 static PendingDpc g_dpc_queue[XBOX_MAX_PENDING_DPC];
 static volatile LONG g_dpc_head, g_dpc_tail;
 
@@ -2521,10 +2589,21 @@ static void bridge_KeInsertQueueDpc(void)
     g_dpc_queue[tail].dpc  = dpc;
     g_dpc_queue[tail].arg1 = arg1;
     g_dpc_queue[tail].arg2 = arg2;
+    g_dpc_queue[tail].gpu  = dpc == s_vblank_dpc;
+    if (g_dpc_queue[tail].gpu)
+        dpc_busy_take(&s_gpu_dpc_busy);         /* busy from queued, before Inserted is seen set */
     BRIDGE_MEM8(dpc + 2) = 1;
     g_dpc_tail = next;
     LeaveCriticalSection(&g_dpc_lock);
     g_eax = 1;
+}
+
+/* D3D's GPU DPC (the one its ISR queues for vblank and PGRAPH work) is queued
+ * or running. The PB executor waits for it before it changes the PGRAPH clear
+ * pair the DPC may still read (nv2a_clear_latch.h). */
+int xbox_Nv2aDpcBusy(void)
+{
+    return dpc_busy_read(&s_gpu_dpc_busy);   /* no lock: the executor polls this in a loop (dpc_busy.h) */
 }
 
 /* An ISR that runs off the timer thread (the USB controller's, ohci.c) calls this when it has returned: a DPC it
@@ -2554,8 +2633,12 @@ static void bridge_KeRemoveQueueDpc(void)
     dpc_lock();
     if (BRIDGE_MEM8(dpc + 2)) {
         for (i = g_dpc_head; i != g_dpc_tail; i = (i + 1) % XBOX_MAX_PENDING_DPC)
-            if (g_dpc_queue[i].dpc == dpc)
+            if (g_dpc_queue[i].dpc == dpc) {
                 g_dpc_queue[i].dpc = 0;         /* drained as a no-op */
+                if (g_dpc_queue[i].gpu)
+                    dpc_busy_give(&s_gpu_dpc_busy);
+                g_dpc_queue[i].gpu = 0;
+            }
         BRIDGE_MEM8(dpc + 2) = 0;
         g_eax = 1;
     }
@@ -2648,7 +2731,7 @@ static long long vbl_step_us(void)
 {
     long long p = __atomic_load_n(&s_vbl_step, __ATOMIC_RELAXED);
     if (!p) {
-        p = vblank_pick_period_us(getenv("NFSU2_PRESENT"), getenv("RECOMP_VBLANK_HZ"),
+        p = vblank_pick_period_us(getenv("RECOMP_PRESENT"), getenv("RECOMP_VBLANK_HZ"),
                                   getenv("RECOMP_VBLANK_US"));
         __atomic_store_n(&s_vbl_step, p, __ATOMIC_RELAXED);
     }
@@ -2657,6 +2740,23 @@ static long long vbl_step_us(void)
 
 /* Vblanks delivered, and the rate since the last report (mtl_render.m). */
 static volatile LONG s_vblank_count;
+
+uint32_t xbox_vblank_count(void)
+{
+    return (uint32_t)InterlockedCompareExchange(&s_vblank_count, 0, 0);
+}
+
+#define PORT_TV_FIELD 0x80C0
+uint8_t xbox_port_in8(uint16_t port, uint8_t al)
+{
+    static int told;
+
+    if (port == PORT_TV_FIELD)
+        return vblank_field_pin(xbox_vblank_count());
+    if (!__atomic_exchange_n(&told, 1, __ATOMIC_RELAXED))
+        fprintf(stderr, "  [KERNEL] in al, dx: port 0x%04X is not known, al stays as it was (told once)\n", port);
+    return al;
+}
 
 void xbox_vblank_report(double dt, char *buf, size_t n)
 {
@@ -2807,7 +2907,7 @@ static void kernel_service_irq_lines(void)
         r = kernel_raise_interrupt(v);
         if (said < 5) {
             said++;
-            fprintf(stderr, "  [KERNEL] irq %u -> ISR %s\n", v,
+            fprintf(stderr, "  [KERNEL] interrupt line %u: ISR %s\n", v,
                     r < 0 ? "not connected" : r ? "claimed it" : "declined it");
         }
     }
@@ -2825,8 +2925,10 @@ static void kernel_drain_dpcs(void)
             LeaveCriticalSection(&g_dpc_lock);
             break;
         }
+        int gpu;
         d = g_dpc_queue[g_dpc_head];
         g_dpc_head = (g_dpc_head + 1) % XBOX_MAX_PENDING_DPC;
+        gpu = d.dpc && d.gpu;                  /* its count is given back after the run, not here */
         /* Cleared before the routine runs, as the kernel does: the routine
          * may queue itself again. */
         if (d.dpc)
@@ -2834,6 +2936,8 @@ static void kernel_drain_dpcs(void)
         LeaveCriticalSection(&g_dpc_lock);
         if (d.dpc)
             kernel_run_dpc(d.dpc, d.arg1, d.arg2);
+        if (gpu)
+            dpc_busy_give(&s_gpu_dpc_busy);
     }
 }
 
@@ -3063,13 +3167,47 @@ static CRITICAL_SECTION g_timer_lock;
 static volatile LONG g_timer_started;      /* 1 once the lock exists and the thread is started */
 static INIT_ONCE g_timer_once = INIT_ONCE_STATIC_INIT;
 static DWORD WINAPI kernel_timer_thread(LPVOID unused);
+static int      g_timer_slot = -1;         /* the timer thread's worker stack and TIB, taken by its creator */
+static uint32_t g_timer_tib;
+
+/* The timer thread takes nothing from the guest by itself: when it first runs is up to the host, and the game's next
+ * heap address would depend on it. Without a stack, a TIB or a thread, timer DPCs do not run. */
+static void timer_thread_create(void)
+{
+    HANDLE th;
+
+    g_timer_slot = xbox_worker_stack_alloc();
+    if (g_timer_slot < 0) {
+        fprintf(stderr, "  [KERNEL] timer DPCs disabled: every worker slot is in use\n");
+        fflush(stderr);
+        return;
+    }
+    g_timer_tib = xbox_AllocThreadTib();
+    if (!g_timer_tib) {
+        fprintf(stderr, "  [KERNEL] timer thread has no TIB; "
+                        "timer DPCs will not run\n");
+        fflush(stderr);
+        xbox_worker_stack_free(g_timer_slot);
+        return;
+    }
+    th = CreateThread(NULL, 0, kernel_timer_thread, NULL, 0, NULL);
+    if (!th) {
+        fprintf(stderr, "  [KERNEL] timer thread not created (error %u); "
+                        "timer DPCs will not run\n", GetLastError());
+        fflush(stderr);
+        xbox_HeapFree(g_timer_tib);
+        xbox_worker_stack_free(g_timer_slot);
+        return;
+    }
+    CloseHandle(th);
+}
 
 static BOOL CALLBACK timer_start_once(PINIT_ONCE once, PVOID param, PVOID *ctx)
 {
     (void)once; (void)param; (void)ctx;
     InitializeCriticalSection(&g_timer_lock);
     InterlockedExchange(&g_timer_started, 1);
-    CloseHandle(CreateThread(NULL, 0, kernel_timer_thread, NULL, 0, NULL));
+    timer_thread_create();
     return TRUE;
 }
 
@@ -3086,7 +3224,7 @@ static int timer_running(void)
 
 /* RECOMP_TIMER_DROP_TEST=<s>: s seconds after the first expiry pass, drop one
  * firing of a one-shot timer with no DPC, to test the title's timer watchdog
- * (nfsu1_logic.c). Under g_timer_lock. */
+ * (the game's logic file). Under g_timer_lock. */
 static long long g_timer_drop_at = -1;     /* -1 not read yet, 0 off or done */
 
 static int timer_drop_one(long long now, const XboxTimer *t)
@@ -3102,35 +3240,28 @@ static int timer_drop_one(long long now, const XboxTimer *t)
     return 1;
 }
 
+/* Passes of the timer thread's loop finished (each raised interrupt line offered to its ISR, DPCs drained, due timers
+ * run). A proof tool reads the count after waking the thread and waits for two more: the second began after the wake,
+ * so a line raised before it was offered. A line whose ISR declines it, or that has none yet, stays raised (xbox_memory_layout.h). */
+static volatile LONG g_timer_passes;
+
+long xbox_timer_passes(void)
+{
+    return (long)InterlockedOr(&g_timer_passes, 0);
+}
+
 static DWORD WINAPI kernel_timer_thread(LPVOID unused)
 {
-    int slot = xbox_worker_stack_alloc();
-
     (void)unused;
     xbox_guest_pin(1);
-    if (slot < 0) {
-        fprintf(stderr, "  [KERNEL] timer thread has no worker stack; "
-                        "timer DPCs will not run\n");
-        fflush(stderr);
-        return 0;
-    }
-    g_esp = XBOX_WORKER_STACK_TOP(slot);
-    fprintf(stderr, "  [KERNEL] timer thread on worker stack slice %d (top 0x%08X)\n",
-            slot, (unsigned)XBOX_WORKER_STACK_TOP(slot));
-    {
-        /* Its own TIB, for the same reason bridge_thread_main gives one to
-         * every worker: a DPC routine with an SEH prologue reads fs:[0],
-         * and a thread whose g_fs_base is zero faults inside the runtime
-         * before the routine runs. */
-        uint32_t tib = xbox_AllocThreadTib();
-        if (!tib) {
-            fprintf(stderr, "  [KERNEL] timer thread has no TIB; "
-                            "timer DPCs will not run\n");
-            fflush(stderr);
-            return 0;
-        }
-        g_fs_base = tib;
-    }
+    g_esp = XBOX_WORKER_STACK_TOP(g_timer_slot);
+    /* Its own TIB, for the same reason bridge_thread_main gives one to
+     * every worker: a DPC routine with an SEH prologue reads fs:[0],
+     * and a thread whose g_fs_base is zero faults inside the runtime
+     * before the routine runs. */
+    g_fs_base = g_timer_tib;
+    fprintf(stderr, "  [KERNEL] timer DPC thread ready: esp=0x%08X from worker slot %d\n",
+            (unsigned)g_esp, g_timer_slot);
 
     for (;;) {
         long long now;
@@ -3174,6 +3305,7 @@ static DWORD WINAPI kernel_timer_thread(LPVOID unused)
                 kernel_run_dpc(dpc, 0, 0);
         }
         xbox_KfLowerIrql(old_irql);
+        InterlockedIncrement(&g_timer_passes);
     }
 }
 
@@ -3188,8 +3320,8 @@ static void kernel_set_timer(uint32_t timer_va, long long due_100ns,
     EnterCriticalSection(&g_timer_lock);
     if (ktimer_find(g_timers, XBOX_MAX_TIMERS, timer_va)
             || ktimer_find(g_timers, XBOX_MAX_TIMERS, 0)) {
-        /* A freshly set timer starts unsignaled, like the real KeSetTimer --
-         * reset before the entry is visible to the timer thread. */
+        /* Unsignal the timer object while the timer thread cannot see the entry yet: a signal from the new
+         * period must not be the one that is cleared. */
         HANDLE ev = ke_shadow_lookup(timer_va);
         if (ev)
             ResetEvent(ev);
@@ -3199,8 +3331,8 @@ static void kernel_set_timer(uint32_t timer_va, long long due_100ns,
     } else {
         static int dropped;
         if (dropped++ < 16)
-            fprintf(stderr, "[timer] all %d timer slots armed: timer %08X (due %lld ms) dropped\n",
-                    XBOX_MAX_TIMERS, timer_va, delay_ms);
+            fprintf(stderr, "[timer] arm rejected timer=%08X delay_ms=%lld capacity=%d\n",
+                    timer_va, delay_ms, XBOX_MAX_TIMERS);
     }
     LeaveCriticalSection(&g_timer_lock);
     g_eax = (uint32_t)was_set;
@@ -3234,7 +3366,7 @@ int xbox_kernel_cancel_timer(uint32_t timer_va)
     return was_set;
 }
 
-/* For the title's timer watchdog (nfsu1_host.c), once a second.
+/* For the title's timer watchdog (the game's host file), once a second.
  * -1: no shadow event. Else 1 if armed (*due_in_ms = due - now) or 0, and
  * *signaled = the event is set (peeked; an auto-reset event is set again). */
 /* Is the timer's event set? A zero wait consumes an auto-reset (synchronization)
@@ -3439,6 +3571,18 @@ static void handle_lock(void)
             ;
 }
 static void handle_unlock(void) { __atomic_store_n(&s_handle_lock, 0, __ATOMIC_RELEASE); }
+/* Live tokens and their peak (under the lock). Each new peak at a multiple of 1024 is logged, so a leak shows as a
+ * rising line in a long session's log long before the table fills. */
+static int s_handle_live, s_handle_peak;
+static void handle_count(int d)
+{
+    s_handle_live += d;
+    if (s_handle_live > s_handle_peak) {
+        s_handle_peak = s_handle_live;
+        if (s_handle_peak % 1024 == 0)
+            fprintf(stderr, "  [BRIDGE] live handles reached %d of %d\n", s_handle_peak, BRIDGE_HANDLE_MAX - 1);
+    }
+}
 
 static uint32_t bridge_handle_token(HANDLE h)
 {
@@ -3458,6 +3602,7 @@ static uint32_t bridge_handle_token(HANDLE h)
                 i = next;
                 s_handle_table[i] = h;
                 next = next + 1 < BRIDGE_HANDLE_MAX ? next + 1 : 1;
+                handle_count(1);
                 handle_unlock();
                 return BRIDGE_HANDLE_TAG | (uint32_t)i;
             }
@@ -3524,6 +3669,7 @@ static HANDLE bridge_take_handle(uint32_t token)
             handle_lock();
             h = s_handle_table[i];
             s_handle_table[i] = NULL;
+            if (h) handle_count(-1);
             handle_unlock();
             return h;
         }
@@ -3918,6 +4064,28 @@ static void bridge_XeUnloadSection(void) { bridge_XeSection(0); }
 #define XBOX_EXCEPTION_EXIT_UNWIND 0x04u
 #define XBOX_SEH_MAX_FRAMES 64
 
+/* A handler with no lifted code cannot run: its __finally blocks are lost. Said once per address, so that an unwind in a
+ * loop does not bury the log. Guest threads can unwind at the same time: a host lock around the table, never the log. */
+static void note_unwind_skip(uint32_t handler, uint32_t frame)
+{
+    static uint32_t seen[32];
+    static unsigned distinct;
+    static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+    unsigned i;
+    int first;
+    pthread_mutex_lock(&lock);
+    for (i = 0; i < distinct && seen[i] != handler; i++)
+        ;
+    first = i == distinct && distinct < sizeof seen / sizeof seen[0];
+    if (first)
+        seen[distinct++] = handler;
+    pthread_mutex_unlock(&lock);
+    if (!first)
+        return;
+    fprintf(stderr, "  [KERNEL] RtlUnwind: handler 0x%08X (frame 0x%08X) has no lifted code: skipped\n", handler, frame);
+    fflush(stderr);
+}
+
 static void bridge_RtlUnwind(void)
 {
     uint32_t target_frame = STACK_ARG(0);
@@ -3977,6 +4145,8 @@ static void bridge_RtlUnwind(void)
                  * every argument the unwound-into frame reads after that comes
                  * from one slot over. */
                 g_esp += 16;
+            } else {
+                note_unwind_skip(handler, reg);
             }
         }
 
@@ -4604,6 +4774,53 @@ static void bridge_IoCreateSymbolicLink(void)
                                                 target_va ? &target : NULL);
 }
 
+/* The guest object for a handle that is not a thread (ob_handle_obj.h): a dispatcher header shadowed to the handle's
+ * host object, so KeSetEvent, KeWaitForSingleObject and the rest reach what the handle names. The header is the one
+ * KeInitializeEvent writes (Size 16, never a guest-resident object's): the Ke calls take the shadow. Made once per
+ * handle value; 0 for a handle the bridge did not hand out, or when the heap is full. */
+#define OB_HANDLE_OBJS BRIDGE_HANDLE_MAX     /* one per handle slot: a title may leak an event per call */
+static ObHandleObj s_ob_objs[OB_HANDLE_OBJS];
+static pthread_mutex_t s_ob_objs_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static uint32_t bridge_handle_object(uint32_t token, HANDLE h)
+{
+    HANDLE dup = NULL;
+    uint32_t obj = 0;
+    int what = OB_OBJ_SAME, i;
+
+    pthread_mutex_lock(&s_ob_objs_lock);
+    i = (token & 0xFF000000u) == BRIDGE_HANDLE_TAG
+        ? ob_handle_obj_slot(s_ob_objs, OB_HANDLE_OBJS, token & BRIDGE_HANDLE_MASK, token, h, &what) : -1;
+    if (i >= 0 && what == OB_OBJ_NEW) {
+        uint32_t o = xbox_HeapAlloc(16, 16);
+        if (o) {
+            BRIDGE_MEM8(o + 0) = KOBJ_SYNCHRONIZATION_EVENT;
+            BRIDGE_MEM8(o + 1) = 0;
+            BRIDGE_MEM8(o + 2) = 16;
+            BRIDGE_MEM8(o + 3) = 1;
+            BRIDGE_MEM32(o + 4) = 0;
+            BRIDGE_MEM32(o + 8) = 0;
+            BRIDGE_MEM32(o + 12) = 0;
+        }
+        s_ob_objs[i].obj = o;
+        if (!o)
+            s_ob_objs[i].token = 0;
+    }
+    if (i >= 0)
+        obj = s_ob_objs[i].obj;
+    /* the shadow owns its own handle to the host object: the guest's NtClose of the token must not end it */
+    if (obj && what != OB_OBJ_SAME &&
+        DuplicateHandle(GetCurrentProcess(), h, GetCurrentProcess(), &dup, 0, FALSE, DUPLICATE_SAME_ACCESS))
+        ke_shadow_insert(obj, dup);
+    pthread_mutex_unlock(&s_ob_objs_lock);
+    if (i < 0) {
+        static int warned;
+        if (!warned++)
+            fprintf(stderr, "  [KERNEL] ObReferenceObjectByHandle: no guest object for handle 0x%08X (not a bridge handle, or the heap is full)\n", token);
+    }
+    return obj;
+}
+
 /* ── ObReferenceObjectByHandle (ordinal 246) ─────────────── */
 static void bridge_ObReferenceObjectByHandle(void)
 {
@@ -4616,9 +4833,9 @@ static void bridge_ObReferenceObjectByHandle(void)
     DWORD tid = 0;
 
     (void)obj_type;
-    /* Only threads are asked for: the creator takes the object to set the new
-     * thread's priority, and GetExitCodeThread to read its signal state and exit
-     * status. It is the thread object, not the TIB (see bridge_make_thread_object);
+    /* A thread's object: the creator takes it to set the new thread's priority,
+     * and GetExitCodeThread to read its signal state and exit status. Any other
+     * handle (an event) gets a shadowed guest object (bridge_handle_object). It is the thread object, not the TIB (see bridge_make_thread_object);
      * the priority calls accept either. A thread registers at creation, so the
      * wait for one that has not is short. */
     if (handle == 0xFFFFFFFEu) {                 /* NtCurrentThread() */
@@ -4628,6 +4845,12 @@ static void bridge_ObReferenceObjectByHandle(void)
         HANDLE h = bridge_resolve_handle(handle);
         int i;
         tid = h ? GetThreadId(h) : 0;
+        if (h && !tid) {                         /* an event, a semaphore, ...: see ob_handle_obj.h */
+            obj = bridge_handle_object(handle, h);
+            if (object_ptr) BRIDGE_MEM32(object_ptr) = obj;
+            g_eax = obj ? 0 : 0xC000009Au;       /* STATUS_INSUFFICIENT_RESOURCES */
+            return;
+        }
         obj = xbox_thread_object_of_tid(tid);   /* also once the thread has ended */
         for (i = 0; !obj && tid && i < 200; i++) {
             if ((kthread = xbox_guest_thread_of_tid(tid)) != 0)
@@ -6813,27 +7036,31 @@ static void bridge_RtlCaptureStackBackTrace(void)
 
 
 /* --- Ke Object Shadow Table --- */
-#define KE_SHADOW_SIZE 4096
-typedef struct { uint32_t guest_va; HANDLE host_handle; uint32_t in_use; } KE_SHADOW_SLOT;
-static KE_SHADOW_SLOT g_ke_shadow[KE_SHADOW_SIZE];
+/* Guest object VA -> host HANDLE (ke_shadow_map.h). Twice the handle table: every handle a title can hold may have a
+ * referenced object, and the guest-resident objects come on top. */
+#define KE_SHADOW_SIZE (2u * BRIDGE_HANDLE_MAX)
+static KeShadowSlot g_ke_shadow_slots[KE_SHADOW_SIZE];
+static KeShadowMap g_ke_shadow = { g_ke_shadow_slots, KE_SHADOW_SIZE, 0 };
 static CRITICAL_SECTION g_ke_shadow_cs;
-static int g_ke_shadow_init;
+static INIT_ONCE g_ke_shadow_once = INIT_ONCE_STATIC_INIT;
+
+static BOOL CALLBACK ke_shadow_init_once(PINIT_ONCE once, PVOID param, PVOID *ctx)
+{
+    (void)once; (void)param; (void)ctx;
+    InitializeCriticalSection(&g_ke_shadow_cs);
+    return TRUE;
+}
 
 static void ke_shadow_init(void)
 {
-    if (g_ke_shadow_init)
-        return;
-    InitializeCriticalSection(&g_ke_shadow_cs);
-    /* Wipe any stale pointers from a prior lifecycle (defensive). */
-    memset(g_ke_shadow, 0, sizeof(g_ke_shadow));
-    g_ke_shadow_init = 1;
+    InitOnceExecuteOnce(&g_ke_shadow_once, ke_shadow_init_once, NULL, NULL);
 }
 
 /* Insert a mapping guest_va -> host HANDLE. Replaces any prior mapping for
  * the same guest_va (closing the old handle and inserting the new one). */
 static void ke_shadow_insert(uint32_t guest_va, HANDLE host)
 {
-    uint32_t i;
+    int i, fresh;
 
     if (!guest_va || !host)
         return;
@@ -6841,27 +7068,14 @@ static void ke_shadow_insert(uint32_t guest_va, HANDLE host)
     ke_shadow_init();
 
     EnterCriticalSection(&g_ke_shadow_cs);
-
-    /* Reuse an existing slot for this VA, if present. */
-    for (i = 0; i < KE_SHADOW_SIZE; i++) {
-        if (g_ke_shadow[i].in_use && g_ke_shadow[i].guest_va == guest_va) {
-            if (g_ke_shadow[i].host_handle && g_ke_shadow[i].host_handle != host)
-                CloseHandle(g_ke_shadow[i].host_handle);
-            g_ke_shadow[i].host_handle = host;
-            LeaveCriticalSection(&g_ke_shadow_cs);
-            return;
-        }
-    }
-
-    /* Otherwise find a free slot. */
-    for (i = 0; i < KE_SHADOW_SIZE; i++) {
-        if (!g_ke_shadow[i].in_use) {
-            g_ke_shadow[i].in_use      = 1;
-            g_ke_shadow[i].guest_va    = guest_va;
-            g_ke_shadow[i].host_handle = host;
-            LeaveCriticalSection(&g_ke_shadow_cs);
-            return;
-        }
+    i = ksm_put(&g_ke_shadow, guest_va, &fresh);
+    if (i >= 0) {
+        HANDLE old = g_ke_shadow.slot[i].host;
+        if (!fresh && old && old != host)
+            CloseHandle(old);
+        g_ke_shadow.slot[i].host = host;
+        LeaveCriticalSection(&g_ke_shadow_cs);
+        return;
     }
 
     /* Table full -- log and drop the new object. The caller's subsequent
@@ -6875,8 +7089,8 @@ static void ke_shadow_insert(uint32_t guest_va, HANDLE host)
 /* Look up the host HANDLE for a guest object VA. Returns NULL if not found. */
 static HANDLE ke_shadow_lookup(uint32_t guest_va)
 {
-    uint32_t i;
     HANDLE h = NULL;
+    int i;
 
     if (!guest_va)
         return NULL;
@@ -6884,12 +7098,9 @@ static HANDLE ke_shadow_lookup(uint32_t guest_va)
     ke_shadow_init();
 
     EnterCriticalSection(&g_ke_shadow_cs);
-    for (i = 0; i < KE_SHADOW_SIZE; i++) {
-        if (g_ke_shadow[i].in_use && g_ke_shadow[i].guest_va == guest_va) {
-            h = g_ke_shadow[i].host_handle;
-            break;
-        }
-    }
+    i = ksm_find(&g_ke_shadow, guest_va);
+    if (i >= 0)
+        h = g_ke_shadow.slot[i].host;
     LeaveCriticalSection(&g_ke_shadow_cs);
     return h;
 }
@@ -6897,7 +7108,7 @@ static HANDLE ke_shadow_lookup(uint32_t guest_va)
 /* Remove (and close) the mapping for a guest object VA. */
 static void ke_shadow_remove(uint32_t guest_va)
 {
-    uint32_t i;
+    int i;
 
     if (!guest_va)
         return;
@@ -6905,15 +7116,11 @@ static void ke_shadow_remove(uint32_t guest_va)
     ke_shadow_init();
 
     EnterCriticalSection(&g_ke_shadow_cs);
-    for (i = 0; i < KE_SHADOW_SIZE; i++) {
-        if (g_ke_shadow[i].in_use && g_ke_shadow[i].guest_va == guest_va) {
-            if (g_ke_shadow[i].host_handle)
-                CloseHandle(g_ke_shadow[i].host_handle);
-            g_ke_shadow[i].in_use      = 0;
-            g_ke_shadow[i].guest_va    = 0;
-            g_ke_shadow[i].host_handle = NULL;
-            break;
-        }
+    i = ksm_find(&g_ke_shadow, guest_va);
+    if (i >= 0) {
+        if (g_ke_shadow.slot[i].host)
+            CloseHandle(g_ke_shadow.slot[i].host);
+        ksm_remove(&g_ke_shadow, i);
     }
     LeaveCriticalSection(&g_ke_shadow_cs);
 }
@@ -8043,7 +8250,7 @@ static void bridge_KiUnlockDispatcherDatabase(void)
 }
 
 /* --- KeGetCurrentIrql (ordinal 103, 0 args = 0 bytes)
- * Stack-based with 0 args (not the Kf* fastcall form). */
+ * No arguments, so it pops only its return address; it is not one of the fastcall Kf* exports. */
 static void bridge_KeGetCurrentIrql(void)
 {
     g_eax = xbox_CurrentIrql();
@@ -8132,21 +8339,40 @@ static void bridge_MmDbgWriteCheck(void)
  * ═══════════════════════════════════════════════════════════════════════════
  */
 
-/* --- NtCancelTimer (ordinal 185, 2 args = 8 bytes)
- * NTSTATUS NtCancelTimer(HANDLE TimerHandle);
- * Resolves the handle token (the pair created by NtCreateTimer) and cancels
- * the waitable timer. (No xbox_NtCancelTimer() exists in kernel.h; done
- * inline with the Win32 API.) */
+/* --- Nt timers (NtCreateTimer 194, NtSetTimerEx 229, NtCancelTimer 185)
+ * A timer handle is a win32_compat waitable timer behind a handle token, like
+ * NtCreateEvent's; the Nt waits take it as any other handle. The NT semantics
+ * (type, due time, period, signal state) live in win32_compat.c
+ * (w32_waitable_timer_*); these bridges unpack the guest arguments. Timer
+ * APCs are not delivered: no guest APC is queued on alertable waits here
+ * (NtQueueApcThread, KeInsertQueueApc are stubs). */
+extern BOOL w32_waitable_timer_set_ex(HANDLE h, LONGLONG due100ns, LONGLONG (*system_time)(void), LONG period,
+                                      int *prevSignaled);
+
+static LONGLONG guest_system_time(void)
+{
+    LARGE_INTEGER now;
+    xbox_KeQuerySystemTime(&now);
+    return now.QuadPart;
+}
+extern BOOL w32_waitable_timer_cancel(HANDLE h, int *prevSignaled);
+
+/* NTSTATUS NtCancelTimer(HANDLE TimerHandle, PBOOLEAN CurrentState OPTIONAL);
+ * Disarms the timer; its signal state stays and goes to CurrentState. */
 static void bridge_NtCancelTimer(void)
 {
-    HANDLE h = bridge_resolve_handle(STACK_ARG(0));
-    (void)STACK_ARG(1);
+    HANDLE   h        = bridge_resolve_handle(STACK_ARG(0));
+    uint32_t state_va = STACK_ARG(1);
+    int      state    = 0;
 
-    if (h)
-        CancelWaitableTimer(h);
-    g_eax = 0;  /* STATUS_SUCCESS */
+    if (!w32_waitable_timer_cancel(h, &state)) {
+        g_eax = STATUS_INVALID_HANDLE;
+        return;
+    }
+    if (state_va)
+        BRIDGE_MEM8(state_va) = (uint8_t)state;
+    g_eax = STATUS_SUCCESS;
 }
-
 /* --- NtCreateIoCompletion (ordinal 191, 4 args = 16 bytes) --- */
 static void bridge_NtCreateIoCompletion(void)
 {
@@ -8160,16 +8386,21 @@ static void bridge_NtCreateIoCompletion(void)
 /* --- NtCreateTimer (ordinal 194, 3 args = 12 bytes)
  * NTSTATUS NtCreateTimer(PHANDLE TimerHandle, POBJECT_ATTRIBUTES
  *                        ObjectAttributes, TIMER_TYPE TimerType);
- * Creates a manual-reset waitable timer and hands its token out through the
- * handle table, matching the NtCreateEvent/NtCreateMutant pattern. */
+ * NotificationTimer (0) is manual-reset: it stays signalled until set again.
+ * SynchronizationTimer (1) is auto-reset: the wait it satisfies resets it.
+ * XAPI's CreateWaitableTimer passes 1 for bManualReset == FALSE. Named timers
+ * (ObjectAttributes) are not looked up: each call makes a new timer. */
 static void bridge_NtCreateTimer(void)
 {
+    uint32_t type = STACK_ARG(2);
     HANDLE h;
 
     (void)STACK_ARG(1);
-    (void)STACK_ARG(2);
-
-    h = CreateWaitableTimerW(NULL, TRUE, NULL);
+    if (type > 1) {
+        g_eax = STATUS_INVALID_PARAMETER;
+        return;
+    }
+    h = CreateWaitableTimerW(NULL, type == 0, NULL);
     if (!h) {
         fprintf(stderr, "  [KERNEL] NtCreateTimer: CreateWaitableTimerW failed (error %u)\n",
                 GetLastError());
@@ -8178,7 +8409,7 @@ static void bridge_NtCreateTimer(void)
     }
     if (STACK_ARG(0))
         bridge_write_handle(STACK_ARG(0), h);
-    g_eax = 0;  /* STATUS_SUCCESS */
+    g_eax = STATUS_SUCCESS;
 }
 
 /* --- NtOpenDirectoryObject (ordinal 201, 3 args = 12 bytes) --- */
@@ -8328,18 +8559,48 @@ static void bridge_NtSetIoCompletion(void)
     g_eax = 0;
 }
 
-/* --- NtSetTimerEx (ordinal 229, 8 args = 32 bytes) --- */
+/* --- NtSetTimerEx (ordinal 229, 8 args = 32 bytes)
+ * NTSTATUS NtSetTimerEx(HANDLE TimerHandle, PLARGE_INTEGER DueTime,
+ *                       PTIMER_APC_ROUTINE TimerApcRoutine, KPROCESSOR_MODE ApcMode,
+ *                       PVOID TimerContext, BOOLEAN WakeTimer, LONG Period,
+ *                       PBOOLEAN PreviousState OPTIONAL);
+ * DueTime in 100 ns units, negative relative, positive absolute (KeQuerySystemTime);
+ * Period in ms, 0 for one-shot. Replaces any pending due time and resets the
+ * signal; PreviousState gets the signal state before the call. WakeTimer has
+ * nothing to wake on this host. */
 static void bridge_NtSetTimerEx(void)
 {
-    (void)STACK_ARG(0);
-    (void)STACK_ARG(1);
-    (void)STACK_ARG(2);
-    (void)STACK_ARG(3);
-    (void)STACK_ARG(4);
-    (void)STACK_ARG(5);
-    (void)STACK_ARG(6);
-    (void)STACK_ARG(7);
-    g_eax = 0;
+    HANDLE   h       = bridge_resolve_handle(STACK_ARG(0));
+    uint32_t due_va  = STACK_ARG(1);
+    uint32_t apc     = STACK_ARG(2);
+    int32_t  period  = (int32_t)STACK_ARG(6);
+    uint32_t prev_va = STACK_ARG(7);
+    int64_t  due;
+    int prev = 0;
+
+    (void)STACK_ARG(3); (void)STACK_ARG(4); (void)STACK_ARG(5);
+    if (!due_va || period < 0) {
+        g_eax = STATUS_INVALID_PARAMETER;
+        return;
+    }
+    due = (int64_t)((uint64_t)BRIDGE_MEM32(due_va) | ((uint64_t)BRIDGE_MEM32(due_va + 4) << 32));
+    /* An absolute due time counts against the guest's own system time
+     * (KeQuerySystemTime runs on the performance counter from a wall-clock
+     * anchor and drifts from the host wall clock), read under the timer's
+     * lock together with the monotonic clock. */
+    if (!w32_waitable_timer_set_ex(h, due, guest_system_time, period, &prev)) {
+        g_eax = STATUS_INVALID_HANDLE;
+        return;
+    }
+    if (apc) {
+        static int logged;
+        if (!logged++)
+            fprintf(stderr, "  [KERNEL] NtSetTimerEx: timer APC routine 0x%08X is not delivered "
+                    "(no guest APCs); the timer still signals\n", apc);
+    }
+    if (prev_va)
+        BRIDGE_MEM8(prev_va) = (uint8_t)prev;
+    g_eax = STATUS_SUCCESS;
 }
 
 /* --- NtSignalAndWaitForSingleObjectEx (ordinal 230, 5 args = 20 bytes) --- */
@@ -8452,6 +8713,8 @@ static void bridge_PsCreateSystemThread(void)
     uint32_t start_context1  = STACK_ARG(4);
     uint32_t start_context2  = STACK_ARG(5);
     uint32_t start_routine   = STACK_ARG(6);
+    uint32_t thread_id_ptr   = STACK_ARG(3);     /* as in PsCreateSystemThreadEx */
+    uint32_t thread_id       = bridge_tib_thread_id(g_fs_base);
     int is_first_call = (g_thread_mode == XBOX_THREAD_MODE_INLINE)
                         && (g_thread_call_count == 0);
 
@@ -8460,6 +8723,8 @@ static void bridge_PsCreateSystemThread(void)
     /* Fake handle until the worker path can write a real one. */
     if (xbox_handle_ptr)
         BRIDGE_MEM32(xbox_handle_ptr) = 0xBEEF0002;
+    if (thread_id_ptr)
+        BRIDGE_MEM32(thread_id_ptr) = thread_id;
 
     if (start_routine) {
         recomp_func_t fn = recomp_lookup(start_routine);
@@ -8486,7 +8751,9 @@ static void bridge_PsCreateSystemThread(void)
                     bridge_run_thread_inline(fn, start_context1, start_context2);
                 } else {
                     HANDLE th = bridge_spawn_thread(fn, start_context1,
-                                                    start_context2, stack_top, 0);
+                                                    start_context2, stack_top, 0, &thread_id);
+                    if (thread_id_ptr && th)
+                        BRIDGE_MEM32(thread_id_ptr) = thread_id;
                     if (xbox_handle_ptr && th)
                         bridge_write_handle(xbox_handle_ptr, th);
                 }
@@ -10130,8 +10397,12 @@ static void kernel_thunk_dispatch(void)
         /* Every other call may block or take time: give the guest lock up
          * for it, start the threads this thread created (they run once their
          * creator blocks or yields, as on the Xbox), and count the thread as
-         * inside the kernel meanwhile (no NtSuspendThread stops it here). */
-        int depth = xbox_gil_suspend();
+         * inside the kernel meanwhile (no NtSuspendThread stops it here).
+         * A worker that ends gives its stack back before that. */
+        int depth;
+        if (ordinal == 258 && g_is_spawned_thread)      /* PsTerminateSystemThread */
+            bridge_thread_end_guest(STACK_ARG(0));
+        depth = xbox_gil_suspend();
         xbox_deferred_start_mine();
         xbox_kernel_depth_add(1);
         bridge();
@@ -10372,8 +10643,8 @@ void xbox_kernel_bridge_init(void)
             uint32_t current = BRIDGE_MEM32(va);
             int slot;
 
-            if (!(current & 0x80000000)) {
-                continue;            /* NULL separator or ordinary data */
+            if (!thunk_marker_is_import(current)) {
+                continue;            /* NULL separator, or code/data with the top bit set (thunk_marker.h) */
             }
             slot = g_thunk_table_count + i;   /* park these above the main run */
             if (slot >= XBOX_KERNEL_THUNK_TABLE_SIZE) {

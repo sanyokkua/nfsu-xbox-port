@@ -15,6 +15,7 @@ import bisect
 import json
 import glob
 import os
+import re
 import struct
 import sys
 
@@ -23,16 +24,18 @@ import sys
 from .config import va_to_file_offset, is_code_address
 from . import config as _config
 from .disasm import Disassembler
-from .lifter import ANY_WIDTH_SETTERS, EFLAGS_STATE
+from .lifter import MIXED_WIDTH_SETTERS, EFLAGS_STATE
 from .lifter import _edge_flag_stmt, flag_bit_exprs
+from .lifter import call_flag_import, _call_flag_export, _operand_width
+from .lifter import INEXACT_FLAG_WRITERS, unsure_flag_writer, SSE_COMPARES
 from .lifter import (Lifter, lift_basic_block, detect_seh_helpers,
                      _RESULT_SNAPSHOT_SETTERS, _as_addr_set,
-                     detect_setjmp_helpers, _func_ident, _operand_width)
+                     detect_setjmp_helpers, _func_ident, _operand_width,
+                     table_slots)
 
 
-_ANY_WIDTH_BASE = {marker: kind for kind, marker in ANY_WIDTH_SETTERS.items()}
 # Join states that answer only some conditions (see _merge_flag_states).
-_JOIN_MARKERS = frozenset(ANY_WIDTH_SETTERS.values()) | {"__zf_from_dest"}
+_JOIN_MARKERS = frozenset(MIXED_WIDTH_SETTERS.values()) | {"__zf_from_dest"}
 
 
 def _merge_flag_states(states, markers=True):
@@ -53,39 +56,35 @@ def _merge_flag_states(states, markers=True):
     first = states[0]
     if all(state == first for state in states[1:]):
         return first
-    if not markers:
-        from .lifter import SSE_COMPARES
-        if not (first[0] in SSE_COMPARES
-                and all(kind in SSE_COMPARES for kind, _ in states[1:])):
-            return _materialized_state(states)
-    # comiss/ucomiss (ss and sd) all snapshot into the same _fca/_fcb, so a
-    # consumer after a join reads whichever compare ran. The operands only
-    # feed the comment. Refusing this merge turned the jb after two comiss
-    # predecessors into `if (_flags)` -- never taken.
-    from .lifter import SSE_COMPARES
-    if first[0] in SSE_COMPARES:
-        if all(kind in SSE_COMPARES for kind, _ in states[1:]):
-            return first
+    # Predecessor states can share one flag expression when that expression
+    # reads the same variables on every path. Each SSE compare (comiss,
+    # comisd, ucomiss, ucomisd) leaves its inputs in _fca/_fcb, so states
+    # that are all SSE compares share the expression built from the first
+    # one; the others differ only in the operands named in comments. No
+    # expression covers an SSE compare together with any other setter, so
+    # such a join falls back to the materialized flags.
+    from_sse_compare = [kind in SSE_COMPARES for kind, _ in states]
+    if all(from_sse_compare):
+        return first
+    if not markers or from_sse_compare[0]:
         return _materialized_state(states)
-    kind = _ANY_WIDTH_BASE.get(first[0], first[0])
-    if kind in ("cmp", "test") and len(first[1]) == 2:
-        widths = set()
-        for setter, ops in states:
-            if _ANY_WIDTH_BASE.get(setter, setter) != kind or len(ops) != 2:
+    if first[0] in ("cmp", "test") and len(first[1]) == 2:
+        width = _operand_width(first[1][0]) or _operand_width(first[1][1])
+        mixed = False
+        for kind, ops in states[1:]:
+            if kind != first[0] or len(ops) != 2:
                 return _materialized_state(states)
-            widths.add(None if setter in _ANY_WIDTH_BASE
-                       else _operand_width(ops[0]) or _operand_width(ops[1]))
-        if len(widths) == 1 and None not in widths:
-            return first
-        # The edges compare at different widths: `cmp cl, 5` on one and
-        # `cmp edi, eax` on the other, both feeding one jne. The snapshot
-        # already holds each edge's operands zero- and sign-extended from its
-        # own width, so every condition read from it is exact on both edges --
-        # except SF, the top bit of the result at the compare's width, which a
-        # single expression cannot know. The marker carries that restriction
-        # to _make_condition. Refusing the merge instead lifted the jne to the
-        # `_flags` fallback, never taken: every part passed the shop filter.
-        return (ANY_WIDTH_SETTERS[kind], first[1])
+            if (_operand_width(ops[0]) or _operand_width(ops[1])) != width:
+                mixed = True
+        # Each compare masks (_fa/_fb) and sign-extends (_fas/_fbs) its operands
+        # at its own width, so ZF and the unsigned and signed orders read from
+        # the snapshots are right whichever path ran. SF, OF and PF are not:
+        # _make_condition answers only the width-free conditions for this marker.
+        # Refusing the merge outright left `test eax,eax` / `test bl,bl` before a
+        # shared je as the never-assigned _flags (FlatOut 0x56D0F).
+        # A marker met again at a later join (or met by a plain compare) is
+        # not merged here: that join materializes instead.
+        return (MIXED_WIDTH_SETTERS[first[0]], first[1]) if mixed else first
     return _merge_zero_flag(states) or _materialized_state(states)
 
 
@@ -135,17 +134,198 @@ def _merge_zero_flag(states):
     return ("__zf_from_dest", [states[0][1][0]])
 
 
-def _incoming_flag_state(sources, known, is_entry, markers=True):
+def _incoming_flag_state(sources, known, is_entry, markers=True,
+                         entry_state=None):
     """The flag state a block inherits, or None when it cannot be known.
 
     A predecessor with no computed state yet makes the result unknown rather
     than guessed: that costs a fallback condition and never a wrong one.
+    The entry has its callers' flags only when they hand them over
+    (entry_state, the flags loaded into _e*f).
     """
-    if is_entry or not sources:
+    if is_entry:
+        if entry_state is None:
+            return None
+        if not sources:
+            return entry_state
+        if not all(p in known for p in sources):
+            return None
+        return _merge_flag_states([entry_state] + [known[p] for p in sources],
+                                  markers)
+    if not sources:
         return None
     if not all(p in known for p in sources):
         return None
     return _merge_flag_states([known[p] for p in sources], markers)
+
+
+# Instructions between a flag read and the call its flags come from: they
+# leave the flags alone. The lifter's own list (an SSE move between a call and
+# its jcc keeps the callee's flags there too), and x87 arithmetic; its
+# compares that set EFLAGS do not.
+def _keeps_flags(m):
+    from .lifter import _EFLAGS_PRESERVE
+    if m in ("call", "ret", "int3", "int", "loop", "loope", "loopne", "ljmp"):
+        return False
+    return m in _EFLAGS_PRESERVE or (
+        m.startswith("f") and not m.startswith("fcmov")
+        and not m.startswith(("fcomi", "fucomi", "fcompi", "fucompi")))
+
+
+# Setters that define every flag a call hands over (ZCSOP).
+# (Not neg: the lifter's OF after neg is not exact; not the SSE compares: they
+# leave _cf untracked and ucomisd/comisd read the low float lane.)
+_FULL_SETTERS = frozenset({
+    "cmp", "test", "add", "sub", "and", "or", "xor", "adc", "sbb"})
+
+
+def _has_unsure_flag_writer(instructions):
+    """Whether a body writes flags by an instruction the lift may model
+    wrong (unsure_flag_writer): such a body hands no flags to an entry, loads
+    no hand-back and takes no flags on entry."""
+    for i in instructions:
+        m = i.mnemonic
+        if (_keeps_flags(m) or i.is_cond_jump or i.is_call or i.is_ret
+                or m.startswith(("set", "cmov", "j", "loop", "rep movs",
+                                 "rep stos", "rep lods"))
+                or m in ("int3", "int", "ud2", "hlt", "lahf", "nop")):
+            continue
+        if unsure_flag_writer(m, list(i.operands)):
+            return True
+    return False
+
+
+def _sets_all_flags_at_every_ret(instructions):
+    """Whether every path from the entry to each ret of the body sets all of
+    ZCSOP itself, last, by one of _FULL_SETTERS: its flags at a ret are then
+    certainly its own. A path that calls, leaves the body, runs off its end
+    or ends on any other flag writer (inc keeps CF; a shift's OF) fails."""
+    if not instructions or any(i.mnemonic in INEXACT_FLAG_WRITERS
+                               for i in instructions):
+        return False
+    index = {insn.address: k for k, insn in enumerate(instructions)}
+    seen, work, rets = set(), [(0, "none")], 0
+    while work:
+        k, st = work.pop()
+        while True:
+            if (k, st) in seen:
+                break
+            seen.add((k, st))
+            if k >= len(instructions):
+                return False                    # runs into the next body
+            insn = instructions[k]
+            m = insn.mnemonic
+            if insn.is_ret:
+                if st != "full":
+                    return False
+                rets += 1
+                break
+            if insn.is_call:
+                return False
+            # int3, int 0x2d, ud2 and hlt: the lift may step over them (a
+            # debug slide), so the path goes on.
+            if m == "jmp":
+                if insn.jump_target not in index:
+                    return False                # tail jump or indirect
+                k = index[insn.jump_target]
+                continue
+            if insn.is_cond_jump or m in ("jecxz", "jcxz", "loop", "loope",
+                                          "loopne"):
+                if insn.jump_target not in index:
+                    return False
+                work.append((index[insn.jump_target], st))
+            elif m in _FULL_SETTERS and (
+                    m in ("cmp", "test", "and", "or", "xor")
+                    or _operand_width(insn.operands[0]) in (None, 4)):
+                # 8- and 16-bit add/sub/adc/sbb flags are not all exact in
+                # the lifter (a sign-extended source): not certain. adc/sbb
+                # read CF: certain only from a certain setter on this path.
+                st = "full" if m not in ("adc", "sbb") or st == "full" else "other"
+            elif not (_keeps_flags(m) or m.startswith(("set", "cmov"))):
+                st = "other"
+            k += 1
+    return rets > 0
+
+
+_CARRY_READERS = frozenset({"adc", "sbb", "rcl", "rcr", "cmc"})
+
+
+# Flag writers that are not _FULL_SETTERS: what each leaves of the flags it
+# was given (inc/dec keep CF; stc/clc set only CF). The others set them all.
+_PARTIAL_SETTERS = {"inc": "C", "dec": "C", "stc": "ZSOP", "clc": "ZSOP",
+                    "cld": "ZCSOP", "std": "ZCSOP"}
+_KNOWN_WRITERS = frozenset({
+    "shl", "sal", "shr", "sar", "rol", "ror", "rcl", "rcr", "shld", "shrd",
+    "bt", "bts", "btr", "btc", "bsf", "bsr", "mul", "imul", "div", "idiv",
+    "sahf", "popfd", "cmpxchg", "xadd", "cmc", "aaa", "aas", "daa", "das",
+    "fcomi", "fcomip", "fucomi", "fucomip", "fcompi", "fucompi"})
+
+
+def _flags_read_ahead(instructions, start=0, budget=256):
+    """(flags, maybe): the flags (letters of ZCSOP) the code from
+    instructions[start] reads before it sets them, and whether it may read
+    more than that.
+
+    Every consumer counts, on every path: a jcc goes both ways and a jmp to
+    its own body is followed (`call F; jmp L; L: jb`); `inc` keeps CF live
+    (`inc ecx; jb`), lahf reads four flags, adc/sbb/rcl/rcr/cmc the carry. A
+    path stops at a setter of all of them, a call or a ret. One that leaves
+    the body, runs off its end, meets an instruction not known to keep or set
+    the flags, or outlasts the budget may read more: `maybe`.
+    """
+    from .lifter import flags_read_by
+    index = {insn.address: k for k, insn in enumerate(instructions)}
+    bits, seen, maybe = set(), set(), False
+    work = [(start, frozenset("ZCSOP"))]
+    while work:
+        k, live = work.pop()
+        while True:
+            if budget <= 0:
+                return "".join(b for b in "ZCSOP" if b in bits), True
+            if (k, live) in seen:
+                break
+            seen.add((k, live))
+            budget -= 1
+            if k is None or k >= len(instructions):
+                maybe = True                    # leaves or runs off the body
+                break
+            insn = instructions[k]
+            m = insn.mnemonic
+            base = m.split()[-1] if m else m
+            nxt = k + 1
+            read = flags_read_by(m)
+            if m in _CARRY_READERS:
+                read = "C"
+            bits.update(b for b in read if b in live)
+            if insn.is_ret or insn.is_call:
+                break
+            if m in _FULL_SETTERS or m in ("adc", "sbb", "rcl", "rcr"):
+                break
+            if insn.is_cond_jump or m in ("jecxz", "jcxz", "loop", "loope",
+                                          "loopne"):
+                if insn.jump_target in index:
+                    work.append((index[insn.jump_target], live))
+                else:
+                    maybe = True
+            elif m == "jmp":
+                nxt = index.get(insn.jump_target)
+            elif m in _PARTIAL_SETTERS:
+                live = frozenset(b for b in live if b in _PARTIAL_SETTERS[m])
+                if not live:
+                    break
+            elif m in _KNOWN_WRITERS or m.startswith(("cmps", "scas", "repe", "repne")):
+                break
+            elif not (read or m == "int3" or _keeps_flags(m)
+                      or base.startswith(("movs", "stos", "lods"))):
+                maybe = True                    # not known: it may read them
+                break
+            k = nxt
+    return "".join(b for b in "ZCSOP" if b in bits), maybe
+
+
+def _entry_flag_reads(instructions):
+    """Flags the code from an entry reads before it sets any; '' when none."""
+    return _flags_read_ahead(instructions)[0]
 
 
 def write_if_changed(path, text):
@@ -169,247 +349,342 @@ def write_if_changed(path, text):
     return True
 
 
-# Instructions a leaf may contain and still keep its registers in C locals:
-# each lifts to explicit reads and writes of the registers it names, with no
-# helper that reaches the globals behind the generated code's back.
+# ── Guest registers held in C locals ──────────────────────────────────────
+#
+# The guest registers (g_eax .. g_esp, g_mm0 .. g_mm7) and the x87 stack
+# (g_fp_stack, g_fp_top) live in the thread's register block. That block is
+# the state other code sees: the function's callers and callees, the
+# interrupt and exception paths, and the next guest thread at a hand-over.
+# Inside a straight stretch of this function nobody else looks, so the passes
+# below give the registers it names C locals of the same name, which the host
+# compiler can keep in host registers.
+#
+# The locals are loaded right after the RECOMP_PREEMPT() line, the boundary
+# between the entry prologue and the body; only the lines after it are
+# rewritten. From there a local is the valid copy until control leaves for
+# other guest code (a call, a tail call, a runtime service) or the function
+# returns. Each of those points first writes the locals back into the block;
+# after a call returns, the block is the valid copy again and the locals are
+# reloaded from it. _unmacro_localized then lets the locals shadow the
+# register macros.
+#
+# The three passes run in a fixed order, each on the previous one's output:
+# the MMX leaf pass, the x87 top pass, the integer pass. The spellings below
+# are the generated C they look for.
+
+_UNICODE_WORD = re.compile(r"\w+")
+_ASCII_WORD = re.compile(r"[A-Za-z0-9_]+")
+_SUB_NAME = re.compile(r"sub_[0-9A-Fa-f]+(?:_gen)?")
+_SPACES_THEN_PAREN = re.compile(r"\s*\(")
+
+# Registers in x86 encoding order; the passes declare them in this order.
+_ENCODING_ORDER = ("eax", "ecx", "edx", "ebx", "esp", "ebp", "esi", "edi")
+# ebp is always a C local of the function already; esp is not cached in a
+# leaf, where interrupt delivery pushes through the block's copy.
+_LEAF_INT_REGS = tuple(r for r in _ENCODING_ORDER if r not in ("esp", "ebp"))
+_INT_LOCAL_REGS = _LEAF_INT_REGS + ("esp",)
+_LEAF_MMX_REGS = tuple(f"mm{k}" for k in range(8))
+
+
+_GENERAL_REGISTERS = frozenset(_ENCODING_ORDER)
+
+# Implicit register effects of the register-stack pair (both spellings):
+# the save reads all eight registers, the restore writes all eight.
+_REGISTER_STACK_OPS = {"pushal": "reads", "pushad": "reads",
+                       "popal": "writes", "popad": "writes"}
+_TOUCHES_EVERY_REGISTER = frozenset(_REGISTER_STACK_OPS)
+_RELOADS_EVERY_REGISTER = frozenset(m for m, effect in _REGISTER_STACK_OPS.items()
+                                    if effect == "writes")
+
+
+def _local_c_type(reg):
+    return "RecompMmx" if reg.startswith("mm") else "uint32_t"
+
+
+# Statements after which other guest code has run, by effect. A regex built
+# from these finds where a statement that needs synchronization starts.
+_ENTERS_GUEST_FUNCTION = ("RECOMP_ABI_CALL(", "RECOMP_ICALL", "RECOMP_ITAIL")
+_ENTERS_RUNTIME_SERVICE = ("RECOMP_UNIMPL(", "RECOMP_SPIN_HINT",
+                           "recomp_debug_service(", "xbe_entry_point(")
+_DIRECT_SUB_CALL = r"(?<![A-Za-z0-9_])sub_[0-9A-Fa-f]{8}(?:_gen)? *\( *\)"
+
+
+def _sync_points(*spelling_groups):
+    spellings = [re.escape(s) for group in spelling_groups for s in group]
+    return re.compile("|".join(spellings + [_DIRECT_SUB_CALL]))
+
+
+# The integer registers are guest-visible to every callee and to the runtime
+# services; the x87 top only to guest functions (the services do not use
+# the x87 stack).
+_INT_SYNC_POINTS = _sync_points(_ENTERS_GUEST_FUNCTION, _ENTERS_RUNTIME_SERVICE)
+_X87_CALLS_NEEDING_TOP_SYNC = _sync_points(_ENTERS_GUEST_FUNCTION)
+
+# Effects that read or replace guest state behind the locals' back: the pass
+# that would cache that state does not run at all.
+_NONLOCAL_CONTROL = ("setjmp", "longjmp", "RECOMP_SEH")
+_X87_STATE_TRANSFER = ("recomp_fsave", "recomp_frstor", "recomp_fxsave",
+                       "recomp_fxrstor", "recomp_fldenv", "recomp_fstenv")
+_X87_STACK_NAMES = frozenset({"fp_push", "fp_pop", "fp_top", "fp_st", "fp_st1",
+                              "g_fp_stack"})
+
+# Instructions a leaf may contain besides ret and branches inside itself.
 _LEAF_INT_OPS = frozenset({
-    "mov", "movzx", "movsx", "lea", "add", "sub", "inc", "dec", "neg", "not",
-    "and", "or", "xor", "cmp", "test", "shl", "sal", "shr", "sar",
-    "push", "pop", "nop",
-})
-_LEAF_MMX_OPS = (frozenset(Lifter._MMX_BINARY) | frozenset(Lifter._MMX_SHIFT)
-                 | frozenset({"movq", "movd", "emms",
-                              "pand", "pandn", "por", "pxor"}))
-_LEAF_REGS = (("eax", "uint32_t"), ("ecx", "uint32_t"), ("edx", "uint32_t"),
-              ("ebx", "uint32_t"), ("esi", "uint32_t"), ("edi", "uint32_t")) \
-    + tuple((f"mm{i}", "RecompMmx") for i in range(8))
+    # data movement and address arithmetic
+    "mov", "movzx", "movsx", "lea", "push", "pop",
+    # arithmetic and comparison
+    "add", "sub", "inc", "dec", "neg", "cmp",
+    # logic
+    "and", "or", "xor", "not", "test",
+    # shifts
+    "shl", "sal", "shr", "sar",
+    "nop"})
+# The pand/pandn/por/pxor logic ops come in with the binary registry.
+_LEAF_MMX_OPS = frozenset({
+    *Lifter._MMX_BINARY, *Lifter._MMX_SHIFT, "movq", "movd", "emms"})
+# Operand text naming state that a leaf's locals would not cover.
+_LEAF_FOREIGN_OPERANDS = ("xmm", "fs:", "gs:", "st(")
 
 
-def _localize_leaf_registers(lines, instructions, start, end):
-    """Keep an MMX leaf's registers in C locals.
+def _words(text):
+    return set(_UNICODE_WORD.findall(text))
 
-    The guest registers are thread-local globals, so every lifted instruction
-    loads its operands from memory and stores its result back, and nothing
-    stays in a host register -- a store through a guest pointer might alias
-    any of them. Cheap on an x86 desktop; on the Switch's A57 it is most of
-    the cost of the movie decoder's IDCT and motion compensation, which are
-    straight-line MMX (sub_0026EB34, sub_0025ECB4 in NFSU2).
 
-    A leaf -- no calls, branches only inside itself, only instructions that
-    name the registers they use -- can instead declare locals that shadow the
-    globals for its whole body (so even a macro expanding to g_eax reaches
-    the local), loaded after the pre-emption point and written back at every
-    return. esp stays global: interrupt delivery pushes through it.
+def _return_spans(line):
+    """(start, end) of each `return;` statement of a line."""
+    return [(m.start(), m.end() + 1) for m in _UNICODE_WORD.finditer(line)
+            if m.group() == "return" and line.startswith(";", m.end())]
 
-    Only functions that use MMX are rewritten; that is where the win is, and
-    it keeps the change away from the integer code everything else runs on.
+
+def _has_return(text):
+    return bool(_return_spans(text))
+
+
+def _write_back_at_returns(line, write_back):
+    """Each `return;` becomes `{ <write_back> return; }`."""
+    pieces = []
+    copied = 0
+    for start, end in _return_spans(line):
+        pieces.append(line[copied:start])
+        pieces.append("{ " + write_back + " return; }")
+        copied = end
+    pieces.append(line[copied:])
+    return "".join(pieces)
+
+
+def _calls_a_sub(text):
+    """A call through a sub_ name, also one split over lines."""
+    for name in _ASCII_WORD.finditer(text):
+        if (_SUB_NAME.fullmatch(name.group())
+                and _SPACES_THEN_PAREN.match(text, name.end())):
+            return True
+    return False
+
+
+def _uses_x87_stack(text):
+    return any(name in _X87_STACK_NAMES for name in _ASCII_WORD.findall(text))
+
+
+def _paren_partners(line):
+    """Map the index of each closed `(` of the line to the index of the `)`
+    that closes it. Unclosed `(` and stray `)` have no entry."""
+    partners = {}
+    unclosed = []
+    for i, ch in enumerate(line):
+        if ch == "(":
+            unclosed.append(i)
+        elif ch == ")" and unclosed:
+            partners[unclosed.pop()] = i
+    return partners
+
+
+def _guest_call_statements(line, sync_points):
+    """(start, end) of each complete statement a sync point begins, in line
+    order. The statement runs from the sync point to just past the first `;`
+    after the `)` that closes the first `(` at or after it; a statement
+    whose `(` or `;` is not on this line is left out."""
+    partners = _paren_partners(line)
+    for point in sync_points.finditer(line):
+        close_at = partners.get(line.find("(", point.start()))
+        if close_at is None:
+            continue
+        semicolon = line.find(";", close_at)
+        if semicolon >= 0:
+            yield point.start(), semicolon + 1
+
+
+def _sync_around_guest_calls(line, sync_points, write_back, read_back):
+    """Write the locals back before each return and each statement that
+    enters other guest code, and read them back after such a statement.
+
+    All statement boundaries are taken from the line as it is; the new line
+    is then assembled left to right from its text between those boundaries.
+    Where a statement ends right where the next begins, the read-back comes
+    first, then the write-back; statements ending at the same place (one
+    nested in another's arguments) put their read-backs in line order.
+    Lines the translator emits keep every nested call inside the argument
+    list of the enclosing one, so no boundary falls inside inserted text.
     """
-    import re
+    if write_back:
+        line = _write_back_at_returns(line, write_back)
+    statements = list(_guest_call_statements(line, sync_points))
+    inserted_at = {}
+    for _, end in statements:
+        inserted_at.setdefault(end, []).append(" " + read_back)
+    for start, _ in statements:
+        inserted_at.setdefault(start, []).append(write_back + " ")
+    pieces = []
+    copied = 0
+    for at in sorted(inserted_at):
+        pieces.append(line[copied:at])
+        pieces.extend(inserted_at[at])
+        copied = at
+    pieces.append(line[copied:])
+    return "".join(pieces)
+
+
+def _rebuild(lines, body_start, head, rewrite_line, tail=()):
+    """The prologue up to the boundary, the new declaration lines, every body
+    line through rewrite_line, then the tail lines."""
+    body = lines[body_start + 1:]
+    return (lines[:body_start + 1] + list(head)
+            + [rewrite_line(line) for line in body] + list(tail))
+
+
+def _body_text(lines, body_start):
+    return "\n".join(lines[body_start + 1:])
+
+
+def _is_mmx_leaf(instructions, start, end):
+    """Calls nothing, branches only inside [start, end), and uses nothing
+    but the integer and MMX instructions the leaf locals cover."""
     for insn in instructions:
+        if any(t in (insn.op_str or "") for t in _LEAF_FOREIGN_OPERANDS):
+            return False
         m = insn.mnemonic
-        if insn.is_ret:
+        if m == "ret":
             continue
         if insn.is_branch:
             t = insn.jump_target
             if t is None or not (start <= t < end):
-                return lines
+                return False
             continue
         if m not in _LEAF_INT_OPS and m not in _LEAF_MMX_OPS:
-            return lines
-        if any(s in insn.op_str for s in ("xmm", "fs:", "gs:", "st(")):
-            return lines
+            return False
+    return True
 
-    try:
-        at = next(i for i, l in enumerate(lines)
-                  if l.strip() == "RECOMP_PREEMPT();")
-    except StopIteration:
+
+def _cache_mmx_leaf_registers(lines, body_start, instructions, start, end):
+    """In an MMX leaf every register it names stays in a local for the whole
+    body. A leaf leaves only through `return;`, so that is the one place the
+    locals are written back; nothing is appended at the end."""
+    if body_start is None or not _is_mmx_leaf(instructions, start, end):
         return lines
-    body = "\n".join(lines[at + 1:])
-    if ("RECOMP_ICALL" in body or "RECOMP_SPIN" in body
-            or re.search(r"\bsub_[0-9A-Fa-f]+(?:_gen)?\s*\(", body)):
+    text = _body_text(lines, body_start)
+    if "RECOMP_ICALL" in text or "RECOMP_SPIN" in text or _calls_a_sub(text):
         return lines
-    used = [(r, t) for r, t in _LEAF_REGS if re.search(rf"\b{r}\b", body)]
-    if not any(r.startswith("mm") for r, _ in used):
+    named = _words(text)
+    cached = [r for r in _LEAF_INT_REGS + _LEAF_MMX_REGS if r in named]
+    if not any(r in _LEAF_MMX_REGS for r in cached) or not _has_return(text):
         return lines
-    if not re.search(r"\breturn;", body):
+    head = [f"    {_local_c_type(r)} g_{r} = recomp_leaf_ld_{r}(); "
+            "/* leaf: register in a local */" for r in cached]
+    write_back = " ".join(f"recomp_leaf_st_{r}(g_{r});" for r in cached)
+    return _rebuild(lines, body_start, head,
+                    lambda line: _write_back_at_returns(line, write_back))
+
+
+def _cache_x87_top(lines, body_start):
+    """The x87 stack base and top in locals. Only the top changes, so it is
+    the value written back for guest calls and returns and reloaded after
+    calls; the stack slots themselves stay in the register block."""
+    if body_start is None:
         return lines
-
-    loads = [f"    {t} g_{r} = recomp_leaf_ld_{r}(); /* leaf: register in a local */"
-             for r, t in used]
-    store = " ".join(f"recomp_leaf_st_{r}(g_{r});" for r, _ in used)
-    out = lines[:at + 1] + loads
-    for l in lines[at + 1:]:
-        out.append(re.sub(r"\breturn;", f"{{ {store} return; }}", l))
-    return out
-
-
-def _wrap_calls(line, call_re, spill, reload):
-    """Put `spill` right before every call in `line` and `reload` right after
-    the call's own statement, so pushes on the same line (arguments, the
-    return address) happen before the spill and statements after the call
-    see the reloaded state. Returns in the line spill first."""
-    import re
-    if spill:
-        line = re.sub(r"\breturn;", f"{{ {spill} return; }}", line)
-    hits = list(call_re.finditer(line))
-    for m in reversed(hits):
-        start = m.start()
-        # End of the call's statement: the ';' after its balanced (...).
-        i = line.find("(", start)
-        depth, j = 0, i
-        while j < len(line):
-            if line[j] == "(":
-                depth += 1
-            elif line[j] == ")":
-                depth -= 1
-                if depth == 0:
-                    break
-            j += 1
-        k = line.find(";", j)
-        if i < 0 or k < 0:
-            continue
-        line = line[:k + 1] + f" {reload}" + line[k + 1:]
-        line = line[:start] + f"{spill} " + line[start:]
-    return line
-
-
-# A line that can run other lifted code: a direct, ABI-wrapped or indirect
-# call, or an indirect tail call. Whatever runs there may use the x87 stack.
-_X87_CALL_RE = None
-
-
-def _localize_x87_stack(lines):
-    """Keep a function's x87 stack in C locals.
-
-    g_fp_stack[8] and g_fp_top are thread-local globals, so every fld, fstp
-    and fmul the lifter emits is a read-modify-write of memory -- on the
-    Switch through a __aarch64_read_tp call each time -- and, the lifted code
-    being built -fno-strict-aliasing, any guest store may alias them, so no
-    value ever stays in a host register. NFSU2's hot render and physics code
-    is x87 (sub_0009A330, sub_000A3CA0, sub_002A68EC), and that was most of
-    its main thread on the console.
-
-    Instead the function declares locals that shadow the globals (the fp_*
-    macros and the lifter's g_fp_stack[...] expressions then name them): the
-    top index as an int, loaded after the pre-emption point, and the stack as
-    a pointer to this thread's array, taken once. Every line that can run
-    other lifted code stores the index back first and reloads it after, and
-    every return stores it, so callers and callees see the stack exactly as
-    before. (Copying all eight slots at each call instead was slower than
-    the globals: 2985 functions use the x87 stack, at a median of nine x87
-    operations per call.) RECOMP_X87_LOCALS=0 at regen turns it off.
-    """
-    import re
-    global _X87_CALL_RE
-    if _X87_CALL_RE is None:
-        _X87_CALL_RE = re.compile(
-            r"RECOMP_ABI_CALL\(|RECOMP_ICALL|RECOMP_ITAIL|"
-            r"\bsub_[0-9A-Fa-f]{8}(?:_gen)?\s*\(\s*\)")
-    try:
-        at = next(i for i, l in enumerate(lines)
-                  if l.strip() == "RECOMP_PREEMPT();")
-    except StopIteration:
+    text = _body_text(lines, body_start)
+    if not _uses_x87_stack(text):
         return lines
-    body = lines[at + 1:]
-    text = "\n".join(body)
-    nfp = len(re.findall(r"\bfp_(?:push|pop|top|st1?)\b|\bg_fp_stack\b", text))
-    if not nfp:
+    if any(s in text for s in _NONLOCAL_CONTROL + _X87_STATE_TRANSFER):
         return lines
-    # Anything that reaches the stack behind the macros' back, or can leave
-    # the function other than by a call or a return, keeps the globals.
-    if re.search(r"setjmp|longjmp|RECOMP_SEH|recomp_fsave|recomp_frstor|"
-                 r"recomp_fxsave|recomp_fxrstor|recomp_fldenv|recomp_fstenv", text):
+    write_back = "recomp_fp_top_st(g_fp_top);"
+    read_back = "g_fp_top = recomp_fp_top_ld();"
+    head = ["    double *const g_fp_stack = recomp_fp_base(); "
+            "int g_fp_top = recomp_fp_top_ld(); /* x87 top in a local */"]
+    tail = ["    recomp_fp_top_st(g_fp_top); /* x87 top back at the end */"]
+    return _rebuild(lines, body_start, head,
+                    lambda line: _sync_around_guest_calls(
+                        line, _X87_CALLS_NEEDING_TOP_SYNC, write_back, read_back),
+                    tail)
+
+
+def _cache_int_registers(lines, body_start):
+    """The integer registers a function names in locals. They are written
+    back for every call, runtime service and return, reloaded after calls,
+    and written back once more where control falls off the end."""
+    if body_start is None:
         return lines
-    spill = "recomp_fp_top_st(g_fp_top);"
-    reload = "g_fp_top = recomp_fp_top_ld();"
-    out = lines[:at + 1]
-    out.append("    double *const g_fp_stack = recomp_fp_base(); "
-               "int g_fp_top = recomp_fp_top_ld(); /* x87 top in a local */")
-    for l in body:
-        out.append(_wrap_calls(l, _X87_CALL_RE, spill, reload))
-    # Control that runs off the end returns too (steps after this one add
-    # the closing brace).
-    out.append(f"    {spill} /* x87 top back at the end */")
-    return out
-
-
-# Lines that can run other lifted code or read and write the registers
-# behind a function's back: calls of every kind, the kernel (through ICALL),
-# the unimplemented-instruction logger, the debug service, and the spin
-# hint, which may hand the guest lock to another thread.
-_REG_CALL_RE = None
-_REG_NAMES = ("eax", "ecx", "edx", "ebx", "esi", "edi", "esp")
-
-
-def _localize_registers(lines):
-    """Keep a function's integer registers in C locals.
-
-    The guest registers are thread-local globals (RECOMP_TLS): on the Switch
-    each access goes through a __aarch64_read_tp call (4.6% of NFSU2's main
-    thread on its own), and since the lifted code is built
-    -fno-strict-aliasing, every guest store may alias every register, so
-    none stays in a host register across a store. The whole game's integer
-    code pays that, not only its x87 code.
-
-    The function declares locals that shadow g_eax .. g_esp by name (the
-    eax .. esp macros then reach them), loaded after the pre-emption point.
-    Every line that can run other code or look at the registers -- a call,
-    an indirect call or tail call, a kernel call, the spin hint's yield --
-    stores all of them back first and reloads them after; every return
-    stores them. Callers, callees, the kernel bridges and interrupt delivery
-    therefore see the registers exactly where they used to. Functions with
-    their own register locals (MMX leaves) or with setjmp/SEH are left alone.
-    RECOMP_REG_LOCALS=0 at regen turns it off.
-    """
-    import re
-    global _REG_CALL_RE
-    if _REG_CALL_RE is None:
-        _REG_CALL_RE = re.compile(
-            r"RECOMP_ABI_CALL\(|RECOMP_ICALL|RECOMP_ITAIL|RECOMP_UNIMPL\(|"
-            r"RECOMP_SPIN_HINT|recomp_debug_service\(|xbe_entry_point\(|"
-            r"\bsub_[0-9A-Fa-f]{8}(?:_gen)?\s*\(\s*\)")
-    try:
-        at = next(i for i, l in enumerate(lines)
-                  if l.strip() == "RECOMP_PREEMPT();")
-    except StopIteration:
+    text = _body_text(lines, body_start)
+    if "leaf: register in a local" in text:
         return lines
-    body = lines[at + 1:]
-    text = "\n".join(body)
-    if ("leaf: register in a local" in text
-            or re.search(r"setjmp|longjmp|RECOMP_SEH", text)):
+    if any(s in text for s in _NONLOCAL_CONTROL):
         return lines
-    used = [r for r in _REG_NAMES if re.search(rf"\b{r}\b", text)]
-    if not used:
+    named = _words(text)
+    cached = [r for r in _INT_LOCAL_REGS if r in named]
+    if not cached:
         return lines
+    write_back = " ".join(f"recomp_leaf_st_{r}(g_{r});" for r in cached)
+    read_back = " ".join(f"g_{r} = recomp_leaf_ld_{r}();" for r in cached)
+    head = ["    " + " ".join(f"uint32_t g_{r} = recomp_leaf_ld_{r}();" for r in cached)
+            + " /* registers in locals */"]
+    tail = [f"    {write_back} /* registers back at the end */"]
+    return _rebuild(lines, body_start, head,
+                    lambda line: _sync_around_guest_calls(
+                        line, _INT_SYNC_POINTS, write_back, read_back),
+                    tail)
 
-    spill = " ".join(f"recomp_leaf_st_{r}(g_{r});" for r in used)
-    reload = " ".join(f"g_{r} = recomp_leaf_ld_{r}();" for r in used)
-    out = lines[:at + 1]
-    out.append("    " + " ".join(f"uint32_t g_{r} = recomp_leaf_ld_{r}();" for r in used)
-               + " /* registers in locals */")
-    for l in body:
-        out.append(_wrap_calls(l, _REG_CALL_RE, spill, reload))
-    out.append(f"    {spill} /* registers back at the end */")
-    return out
+
+# Pass order and the environment switch of each ("0" turns a pass off).
+_REGISTER_LOCAL_PASSES = (
+    ("RECOMP_LEAF_LOCALS",
+     lambda lines, at, insns, start, end:
+         _cache_mmx_leaf_registers(lines, at, insns, start, end)),
+    ("RECOMP_X87_LOCALS",
+     lambda lines, at, insns, start, end: _cache_x87_top(lines, at)),
+    ("RECOMP_REG_LOCALS",
+     lambda lines, at, insns, start, end: _cache_int_registers(lines, at)),
+)
 
 
-# A register a _localize_* pass keeps in a local: the declaration it emits.
+def _cache_registers_in_locals(lines, body_start, instructions, start, end):
+    """Run the enabled register-local passes in order. body_start is the
+    index of the RECOMP_PREEMPT() line, recorded when it was emitted; every
+    pass keeps the lines up to it in place, so it holds for all three."""
+    if lines[body_start].strip() != "RECOMP_PREEMPT();":
+        raise AssertionError("register-local passes: body boundary moved")
+    for switch, run in _REGISTER_LOCAL_PASSES:
+        if os.environ.get(switch, "1") != "0":
+            lines = run(lines, body_start, instructions, start, end)
+    return lines
+
+
+# _unmacro_localized finds the locals by the declarations the passes above
+# emit (`<type> g_<reg> = recomp_<loader>();`).
 _LOCAL_REG_DECL_RE = None
 
 
 def _unmacro_localized(lines):
     """Let a function's register locals shadow the register names again.
 
-    g_eax .. g_mm7 are macros for fields of this thread's register block
-    (recomp_cpu.h), and a macro cannot be shadowed: the _localize_* passes
-    declare locals with exactly those names (`uint32_t g_eax =
-    recomp_leaf_ld_eax();`) so that the eax macro, the header's macros and
-    the lifter's own g_* expressions all reach the local. So the function
-    #undefs each name it declares, right after the pre-emption point (before
-    the declarations), and #defines it back as recomp_cpu.h has it at its end;
-    every function after it sees the register block again. The
-    recomp_leaf_ld_/st_ helpers and recomp_fp_base/recomp_fp_top_ld/st are
-    defined in the header, so they still reach the block.
+    The register-local passes name their locals g_eax, g_fp_top and so on
+    on purpose: every expression that already says g_<reg> (the eax macro,
+    the header's macros, the lifter's own output) then uses the local with no
+    rewriting. But recomp_cpu.h defines those names as macros for fields of
+    the thread's register block, and a C declaration cannot shadow a macro:
+    `uint32_t g_eax = ...` would expand into a declaration of a struct
+    field. So each name a function declares is #undef'd after the
+    pre-emption point, before the declarations, and #define'd back to the
+    recomp_cpu.h text at the function's end, so the functions after it see
+    the register block again. The recomp_leaf_ld_/st_ and recomp_fp_* helpers
+    are functions defined in the header and keep reaching the block.
 
     Returns (lines, restore): the lines to put before the closing brace.
     """
@@ -419,14 +694,14 @@ def _unmacro_localized(lines):
         _LOCAL_REG_DECL_RE = re.compile(
             r"(?:uint32_t|int|RecompMmx|double \*const) (g_[a-z0-9_]+) = "
             r"recomp_(?:leaf_ld_[a-z0-9]+|fp_base|fp_top_ld)\(\);")
-    try:
-        at = next(i for i, l in enumerate(lines)
-                  if l.strip() == "RECOMP_PREEMPT();")
-    except StopIteration:
-        return lines, []
+    at = None
     names = []
-    for l in lines[at + 1:]:
-        for m in _LOCAL_REG_DECL_RE.finditer(l):
+    for i, line in enumerate(lines):
+        if at is None:
+            if line.strip() == "RECOMP_PREEMPT();":
+                at = i
+            continue
+        for m in _LOCAL_REG_DECL_RE.finditer(line):
             if m.group(1) not in names:
                 names.append(m.group(1))
     if not names:
@@ -684,6 +959,7 @@ class FunctionTranslator:
         # Shifts/rotates by CL that keep the previous setter's flags for a count of 0, and the ones that cannot.
         self.shift_zero_kept = 0
         self.shift_zero_misses = []
+        self._call_flags = None     # (flag_in, exporters): _plan_call_flags
         self.lifter = Lifter(func_db=func_db, label_db=label_db, abi_db=abi_db,
                              xbe_data=xbe_data, seh_prolog=seh_prolog,
                              setjmp_fn=setjmp_fn, longjmp_fn=longjmp_fn,
@@ -693,6 +969,7 @@ class FunctionTranslator:
         self.coalesced_function_starts = set()
         self.protected_function_starts = set()
         self.jump_table_entry_starts = set()
+        self.switch_extent_starts = set()
         self._recovered_cfg = {}
         self._ownership_ready = False
 
@@ -787,6 +1064,7 @@ class FunctionTranslator:
         and a decoded CFG covering the requested extent without gaps. Reject
         mismatches before changing any function metadata.
         """
+        self._call_flags = None     # the bodies change: plan again
         def reject(reason):
             raise ValueError(
                 f"Invalid recovery coalescence "
@@ -1108,6 +1386,7 @@ class FunctionTranslator:
         if self._ownership_ready:
             return
         self._ownership_ready = True
+        self._call_flags = None     # bodies may change: plan again
 
         by_section = {}
         weak_by_section = {}
@@ -1178,6 +1457,314 @@ class FunctionTranslator:
                     "jump_tables": jump_tables,
                 }
 
+    @staticmethod
+    def _indexed_jumps(instructions):
+        """`jmp [reg*4 + table]` dispatches (no base register): insn list."""
+        jumps = []
+        for insn in instructions:
+            if (insn.mnemonic != "jmp" or insn.jump_target is not None
+                    or not insn.operands or insn.operands[0].type != "mem"):
+                continue
+            operand = insn.operands[0]
+            if (operand.mem_index and not operand.mem_base
+                    and operand.mem_scale == 4 and operand.mem_seg != "fs"
+                    and operand.mem_disp):
+                jumps.append(insn)
+        return jumps
+
+    def _switch_bounds(self, instructions):
+        """{table VA: slots its range check allows} for this body's indexed
+        jumps (the largest, when several dispatch through one table)."""
+        by_end = {insn.end_address: insn for insn in instructions}
+        bounds = {}
+        for jump in self._indexed_jumps(instructions):
+            count = self._switch_bound(by_end, jump)
+            if count:
+                table = jump.operands[0].mem_disp
+                bounds[table] = max(count, bounds.get(table, 0))
+        return bounds
+
+    def _switch_bound(self, by_end, jump):
+        """Entries the dispatch's own range check allows, or None.
+
+        Walks back from the jump through straight-line code: an optional
+        `movzx idx, byte [reg + map]` (a byte map: the bound is its largest
+        byte plus one), a `ja`/`jae` and the `cmp reg, K` before it.
+        """
+        index = jump.operands[0].mem_index
+        byte_map = None
+        branch = None
+        insn = by_end.get(jump.address)
+        for _ in range(8):
+            if insn is None or insn.is_terminator or insn.is_call:
+                return None
+            ops = insn.operands
+            if (insn.mnemonic == "movzx" and len(ops) == 2 and byte_map is None
+                    and branch is None and ops[0].type == "reg"
+                    and ops[0].reg == index and ops[1].type == "mem"
+                    and ops[1].mem_size == 1 and ops[1].mem_disp
+                    and bool(ops[1].mem_base) != bool(ops[1].mem_index)):
+                byte_map = ops[1].mem_disp
+                index = ops[1].mem_base or ops[1].mem_index
+            elif insn.mnemonic in ("ja", "jae") and branch is None:
+                branch = insn.mnemonic
+            elif insn.is_cond_jump:
+                return None
+            elif (insn.mnemonic == "cmp" and branch is not None
+                    and len(ops) == 2 and ops[0].type == "reg"
+                    and ops[0].reg == index and ops[1].type == "imm"):
+                count = ops[1].imm + (1 if branch == "ja" else 0)
+                if not 0 < count <= 4096:
+                    return None
+                if byte_map is None:
+                    return count
+                offset = va_to_file_offset(byte_map)
+                if offset is None or offset + count > len(self.xbe_data):
+                    return None
+                return max(self.xbe_data[offset:offset + count]) + 1
+            elif branch is not None and not _keeps_flags(insn.mnemonic):
+                return None     # the branch reads these flags, not a cmp's
+            elif insn.regs_written and index in insn.regs_written:
+                return None
+            insn = by_end.get(insn.address)
+        return None
+
+    def _read_switch_arms(self, table, lower, upper, count, limit):
+        """Arms of a table: `count` slots when the range check gives one (all
+        must land in [lower, upper), else None), otherwise the slots up to the
+        first that does not (slot 0 may be an unused zero)."""
+        targets = []
+        slots = count if count is not None else (limit - table) // 4
+        for slot in range(max(slots, 0)):
+            offset = va_to_file_offset(table + 4 * slot)
+            if offset is None or offset + 4 > len(self.xbe_data):
+                return None if count is not None else targets
+            target = struct.unpack_from('<I', self.xbe_data, offset)[0]
+            if lower <= target < upper:
+                targets.append(target)
+            elif count is not None:
+                return None
+            elif not (slot == 0 and target == 0):
+                break
+        return targets
+
+    def discover_switch_extents(self):
+        """Extend a dispatcher over the switch arms past its detected end.
+
+        MSVC emits a switch as dispatch, arms, shared epilogue, then the dword
+        table. The function list can end the dispatcher before its table: a
+        gap-prologue start after an arm's `ret`, a seed on the shared
+        epilogue, or an end at the first `ret` when the table was too short to
+        measure. The lifter then ends the switch at the first arm outside the
+        range, and an arm that is only code inside another piece (it jumps back
+        into a sibling arm) has no body to dispatch to.
+
+        For each table placed after the dispatcher's end in the same code
+        section, decode the code reachable from its arms, up to the table, and
+        lift it as part of the dispatcher, with an exact table census: the
+        dispatch's own range check bounds each table when it has one. An arm
+        that is a manual or protected entry, or another function's real start
+        (not an alias), keeps its own body and is reached through the indirect
+        tail, so a replacement still applies. Nothing is removed. Fails closed
+        (the function is unchanged) when an arm or a branch lands on an
+        address the decode did not produce, decodes overlap, the arms run into
+        the table, or the code reaches a protected entry. Returns the extended
+        starts.
+
+        Run after discover_cfg_ownership and before
+        discover_jump_table_entries.
+        """
+        extended = set()
+        for start, info in sorted(self.func_db.items()):
+            end = info.get("end", start)
+            if (end <= start or start in self.owned_function_starts
+                    or start in self._recovered_cfg
+                    or start in self.coalesced_function_starts):
+                continue
+            section = next((
+                s for s in _config._SECTIONS
+                if s.is_code and s.va <= start < s.va + s.raw_size), None)
+            if section is None:
+                continue
+            section_end = section.va + min(section.raw_size, section.va_size)
+            raw_bytes = self._read_func_bytes(start, end)
+            if not raw_bytes:
+                continue
+            linear = self.disasm.disassemble_function(raw_bytes, start, end)
+            jumps = [j for j in self._indexed_jumps(linear)
+                     if end <= j.operands[0].mem_disp < section_end]
+            if not jumps:
+                continue
+            tables = sorted({j.operands[0].mem_disp for j in jumps})
+            by_end = {insn.end_address: insn for insn in linear}
+            census = {}
+            for jump in jumps:
+                table = jump.operands[0].mem_disp
+                following = [t for t in tables if t > table]
+                limit = min([table + 4 * 256, section_end] + following[:1])
+                arms = self._read_switch_arms(
+                    table, start, table,
+                    self._switch_bound(by_end, jump), limit)
+                if arms:
+                    census[table] = arms
+            if not any(t >= end for arms in census.values() for t in arms):
+                continue
+            body, _ = self.decode_function(start, end)
+            if not body:
+                continue
+            recovered = self._decode_switch_tail(
+                start, end, tables[-1], body, census)
+            if recovered is None:
+                continue
+            instructions, census = recovered
+            self._recovered_cfg[start] = {
+                "end": max(insn.end_address for insn in instructions),
+                "instructions": instructions,
+                "jump_tables": self._full_census(
+                    start, end, instructions, census),
+            }
+            extended.add(start)
+        self.switch_extent_starts |= extended
+        return extended
+
+    def _own_entries(self, start, lower, upper):
+        """Entries in [lower, upper) that keep their own body: manual or
+        protected entries and other functions' real starts (not aliases)."""
+        own = {addr for addr in self.protected_function_starts
+               if lower <= addr < upper}
+        for addr, info in self.func_db.items():
+            if (addr != start and lower <= addr < upper
+                    and info.get("detection_method") != "tail_jump_alias"
+                    and self._is_strong_entry(info, addr)):
+                own.add(addr)
+        return own
+
+    def _full_census(self, start, end, instructions, census):
+        """Targets for every memory-indirect jmp of the widened body.
+
+        The widened tables use their bounded arms; any other jump keeps what
+        the lifter reads for it against the original extent, so the census
+        changes nothing but the widened switches.
+        """
+        full = {}
+        saved = (self.lifter.func_start, self.lifter.func_end,
+                 self.lifter.jump_table_targets, self.lifter.switch_bounds)
+        self.lifter.func_start, self.lifter.func_end = start, end
+        self.lifter.jump_table_targets = {}
+        self.lifter.switch_bounds = self._switch_bounds(instructions)
+        try:
+            for insn in instructions:
+                if (insn.mnemonic != "jmp" or insn.jump_target is not None
+                        or not insn.operands
+                        or insn.operands[0].type != "mem"):
+                    continue
+                table = insn.operands[0].mem_disp
+                if table in census:
+                    full[table] = list(census[table])
+                elif table:
+                    full[table] = self.lifter._analyze_switch_table(
+                        insn.operands)
+        finally:
+            (self.lifter.func_start, self.lifter.func_end,
+             self.lifter.jump_table_targets,
+             self.lifter.switch_bounds) = saved
+        return full
+
+    def _decode_switch_tail(self, start, end, upper, body, census):
+        """Body plus the code reachable from the census arms in [end, upper),
+        and the census for every table the result dispatches through, or None.
+        """
+        own = self._own_entries(start, end, upper)
+        protected = {a for a in self.protected_function_starts
+                     if end <= a < upper}
+        # The body's last instruction runs on into the tail unless it leaves,
+        # traps, or is padding nothing reaches.
+        last = body[-1]
+        index = len(body) - 1
+        while index >= 0 and (body[index].mnemonic == "nop"
+                              or self._is_multi_byte_nop(body[index])):
+            index -= 1
+        padding_start = body[index + 1].address if index + 1 < len(body) \
+            else end
+        reached = any(insn.is_branch and insn.jump_target is not None
+                      and padding_start <= insn.jump_target < end
+                      for insn in body)
+        before = body[index] if index >= 0 else None
+        if last.is_terminator or last.mnemonic == "int3":
+            falls_through = False
+        elif padding_start < end:      # trailing nops
+            falls_through = reached or (
+                before is not None and not before.is_terminator
+                and before.mnemonic != "int3")
+        else:
+            falls_through = True
+
+        census = {t: [a for a in arms] for t, arms in census.items()}
+        entries = set()
+        tail = []
+        while True:
+            entries.update(a for arms in census.values() for a in arms
+                           if end <= a < upper and a not in own)
+            if falls_through:
+                entries.add(last.end_address)
+            entries.update(
+                insn.jump_target for insn in body + tail
+                if insn.is_branch and insn.jump_target is not None
+                and end <= insn.jump_target < upper)
+            raw_tail = self._read_func_bytes(end, upper)
+            if not raw_tail:
+                return None
+            tail = self.disasm.disassemble_cfg(raw_tail, end, upper, entries)
+            # A dispatch met in the tail: its arms (wherever its table is)
+            # belong to this body too.
+            by_end = {insn.end_address: insn for insn in body + tail}
+            grown = False
+            for jump in self._indexed_jumps(tail):
+                table = jump.operands[0].mem_disp
+                if table in census:
+                    continue
+                arms = self._read_switch_arms(
+                    table, start, upper, self._switch_bound(by_end, jump),
+                    table + 4 * 256)
+                if arms is None or len(arms) < 2:
+                    return None
+                census[table] = arms
+                grown = True
+            if not grown and entries >= {
+                    insn.jump_target for insn in tail
+                    if insn.is_branch and insn.jump_target is not None
+                    and end <= insn.jump_target < upper}:
+                break
+
+        # The census drops arms that keep their own body; those dispatch
+        # through the indirect tail to it.
+        census = {t: [a for a in arms if a not in own]
+                  for t, arms in census.items()}
+        merged = sorted(body + tail, key=lambda insn: insn.address)
+        decoded = {insn.address for insn in merged}
+        if not tail or protected & decoded:
+            return None
+        for previous, insn in zip(merged, merged[1:]):
+            if insn.address < previous.end_address:
+                return None     # overlapping decodes: one of them is data
+        if any(a not in decoded for arms in census.values() for a in arms):
+            return None
+        # A branch from the arms back into the body, or from either into the
+        # tail, needs a label: a missing one would silently drop the jump.
+        for insn in merged:
+            lower = start if insn.address >= end else end
+            if (insn.is_branch and insn.jump_target is not None
+                    and lower <= insn.jump_target < upper
+                    and insn.jump_target not in decoded):
+                return None
+        for insn in (tail + [last]) if falls_through else tail:
+            if (not insn.is_terminator
+                    and insn.mnemonic not in ("int3", "ud2", "hlt", "iret",
+                                              "iretd")
+                    and insn.end_address not in decoded):
+                return None     # runs into the table or undecodable bytes
+        return merged, census
+
     def discover_jump_table_entries(self):
         """Give a callable entry to each switch arm the lifter cannot inline.
 
@@ -1199,12 +1786,17 @@ class FunctionTranslator:
             if recovered:
                 end = recovered["end"]
                 instructions = recovered["instructions"]
+                if start in self.switch_extent_starts:
+                    # The dispatcher lifts these arms inline now, but other
+                    # pieces of the split body still jump to them by address.
+                    end = info.get("end", start)
             else:
                 end = info.get("end", start)
                 raw_bytes = self._read_func_bytes(start, end)
                 instructions = (
                     self.disasm.disassemble_function(raw_bytes, start, end)
                     if raw_bytes else [])
+            bounds = self._switch_bounds(instructions)
             for insn in instructions:
                 if (insn.mnemonic != "jmp" or insn.jump_target
                         or not insn.operands
@@ -1212,14 +1804,15 @@ class FunctionTranslator:
                     continue
                 operand = insn.operands[0]
                 if operand.mem_index and not operand.mem_base:
-                    sites.append((start, end, operand.mem_disp))
+                    table = operand.mem_disp
+                    sites.append((start, end, table, table_slots(bounds, table)))
 
         # A table ends where the next indexed jump's table begins.
-        tables = sorted({table for _, _, table in sites})
+        tables = sorted({table for _, _, table, _ in sites})
         arms = {}
-        for start, end, table in sites:
+        for start, end, table, slots in sites:
             following = bisect.bisect_right(tables, table)
-            limit = table + 4 * 256
+            limit = table + 4 * slots
             if following < len(tables):
                 limit = min(limit, tables[following])
             # MSVC places a switch table after the code it indexes.
@@ -1359,6 +1952,7 @@ class FunctionTranslator:
                 if slide_continuations - entry_points:
                     entry_points.update(slide_continuations)
                     changed = True
+            bounds = self._switch_bounds(instructions)
             for insn in instructions:
                 if not insn.is_jump or insn.jump_target is not None:
                     continue
@@ -1404,6 +1998,7 @@ class FunctionTranslator:
                            if embedded else table_va)
                 targets = self._read_local_jump_table(
                     table_va, start, upper,
+                    max_entries=table_slots(bounds, table_va),
                     min_entry_va=minimum if coalescing else None)
                 if not targets:
                     continue
@@ -1461,10 +2056,11 @@ class FunctionTranslator:
 
     def _read_local_jump_table(self, table_va, lower, upper,
                                max_entries=256, min_entry_va=None):
-        """Read the contiguous pointer cluster around an indexed-jump base."""
-        def scan(step, first):
+        """Read the contiguous pointer cluster around an indexed-jump base:
+        up to max_entries from the base on, up to 256 before it."""
+        def scan(step, first, count):
             targets = []
-            for index in range(first, max_entries + first):
+            for index in range(first, count + first):
                 entry_va = table_va + step * index * 4
                 if min_entry_va is not None and entry_va < min_entry_va:
                     break
@@ -1479,8 +2075,8 @@ class FunctionTranslator:
                 targets.append(target)
             return targets
 
-        backward = scan(-1, 1)
-        forward = scan(1, 0)
+        backward = scan(-1, 1, 256)
+        forward = scan(1, 0, max_entries)
         if len(backward) + len(forward) < 2:
             return []
         backward.reverse()
@@ -1525,36 +2121,175 @@ class FunctionTranslator:
         return {p: "".join(b for b in "ZCSOP" if b in bits)
                 for p, bits in plan.items() if bits}
 
-    def _warn_flag_misses(self, name, misses, preds, incoming, out):
-        """Warn, loudly, of each join consumer left on the `_flags` fallback.
+    def _plan_call_flags(self):
+        """Which flags cross a call, over every function (see CALL_FLAG_VARS).
 
-        A consumer that reads the materialized state, or a join marker, or
-        that sits at a join where some paths have known flags and others not,
-        lifts to `_flags` -- a never-taken branch or a 0. Consumers with no
-        flag state at all (a function entered mid-code, data decoded as code)
-        are not joins and are only counted.
+        An entry whose straight-line code reads a flag before setting one
+        takes it from its caller (flag_in). A callee whose caller reads a
+        flag after the call, before setting one -- directly, or by calling
+        such an entry next -- hands its flags over at its rets (exporters),
+        and so does each body it leaves to by a tail jump or by running off
+        its end. Linear decodes are enough: both shapes are straight-line
+        code next to the call. Each hand-over is checked at run time
+        (g_call_sp); what is not certain here is a warning, and the reader
+        keeps the old lift's flags.
+
+        Returns (flag_in, exporters, cf_users, doubts, import_sites):
+        cf_users are the functions that must compute _cf for a hand-over;
+        import_sites, the calls after which the callee's flags are loaded.
+        """
+        # Replaced and wrapped bodies: what runs is not (only) their bytes.
+        manual = set(getattr(self.lifter, "manual_functions", ()))
+        bodies = {}
+        for start, info in self.func_db.items():
+            if start in manual:
+                continue        # replaced by hand: its bytes are not what runs
+            end = info.get("end")
+            if isinstance(end, str):
+                end = int(end, 16)
+            if not end:
+                end = start + info.get("size", 0)
+            raw = self._read_func_bytes(start, end) if end > start else None
+            if raw:
+                bodies[start] = self.disasm.disassemble_function(raw, start, end) or []
+
+        def leaves(start, insn):
+            """Where `insn` leaves its body for another one (call excluded)."""
+            if insn.mnemonic == "jmp" or insn.is_cond_jump:
+                t = insn.jump_target
+                end = bodies[start][-1].end_address if bodies[start] else start
+                if t is not None and not (start <= t < end):
+                    return t
+            return None
+
+        # Only an entry some code in the lift calls, jumps or falls into gets
+        # its flags handed over; the others keep the fallback, with a warning.
+        sites = set()
+        falls_into = {}
+        for start, insns in bodies.items():
+            for insn in insns:
+                if insn.is_call and insn.call_target is not None:
+                    sites.add(insn.call_target)
+                elif leaves(start, insn) is not None:
+                    sites.add(insn.jump_target)
+            if insns and not (insns[-1].is_terminator
+                              or insns[-1].mnemonic in ("int3", "ud2", "hlt")):
+                sites.add(insns[-1].end_address)
+                falls_into[start] = insns[-1].end_address
+        inexact = _has_unsure_flag_writer
+
+        # An entry with flags the lifter does not model exactly takes none
+        # (its fallback stays, with a warning).
+        flag_in = {}
+        for start, insns in bodies.items():
+            bits = _entry_flag_reads(insns)
+            # lahf reads AF too, which no hand-over carries: no flags in.
+            if (bits and start in sites and not inexact(insns)
+                    and not any(i.mnemonic == "lahf" for i in insns)):
+                flag_in[start] = bits
+
+        # Every function in a hand-over computes _cf: an export or a fallback
+        # may read it (OF after shl, CF from an add).
+        doubts = []
+        exporters = {}
+        import_sites = set()
+        for start, insns in bodies.items():
+            for k, insn in enumerate(insns):
+                target = (insn.call_target if insn.is_call else leaves(start, insn))
+                if target in flag_in and insn.mnemonic in (
+                        "jecxz", "jcxz", "loop", "loope", "loopne", "loopz", "loopnz"):
+                    doubts.append(
+                        f"WARNING flag join: 0x{insn.address:08X}"
+                        f" {insn.mnemonic} enters 0x{target:08X}, which"
+                        f" reads flags, without handing them over")
+                if not insn.is_call:
+                    continue
+                read, maybe = _flags_read_ahead(insns, k + 1)
+                reads = set(read)
+                # A call into an entry that reads flags, next, reads them too.
+                for n in insns[k + 1:k + 33]:
+                    if n.is_call or n.mnemonic == "jmp":
+                        t = n.call_target if n.is_call else n.jump_target
+                        reads.update(flag_in.get(t, ""))
+                        break
+                    if not (_keeps_flags(n.mnemonic) or n.is_cond_jump
+                            or n.mnemonic.startswith(("set", "cmov"))):
+                        break
+                if not reads and not maybe:
+                    continue
+                bits = "".join(b for b in "ZCSOP" if b in reads)
+                callee = insn.call_target
+                if inexact(insns):
+                    if reads:
+                        doubts.append(
+                            f"WARNING flag join: 0x{insn.address:08X} call: the"
+                            f" flags read after it ({bits}) are not handed over"
+                            f" (this function has flags the lift does not model"
+                            f" exactly); kept from before the call")
+                    continue
+                if callee in bodies and _sets_all_flags_at_every_ret(bodies[callee]):
+                    # Its flags at every ret are its own: all of them go back
+                    # (also where the code after the call only may read them),
+                    # loaded at this call.
+                    exporters[callee] = "ZCSOP"
+                    import_sites.add((start, insn.address))
+                    continue
+                if not reads:
+                    continue        # nothing is known to read them: as before
+                what = ("a replaced or wrapped function" if callee in manual
+                        else "an indirect call" if callee is None
+                        else "not lifted from its bytes" if callee not in bodies
+                        else "it does not set all its flags itself on every"
+                             " path to its ret")
+                doubts.append(
+                    f"WARNING flag join: 0x{insn.address:08X} call: the flags"
+                    f" read after it ({bits}) cannot be handed over ({what});"
+                    f" kept from before the call")
+        # Every function in a hand-over computes _cf: an export or an import
+        # may read or write it.
+        cf_users = set(flag_in) | set(exporters)
+        cf_users |= {s for s, t in falls_into.items() if t in flag_in}
+        for start, insns in bodies.items():
+            if any((start, i.address) in import_sites
+                   or (i.call_target if i.is_call else leaves(start, i)) in flag_in
+                   for i in insns):
+                cf_users.add(start)
+        return flag_in, exporters, cf_users, doubts, import_sites
+
+    def _warn_flag_misses(self, name, misses, preds, incoming, out):
+        """Warn, loudly, of each consumer left on the `_flags` fallback.
+
+        Every one lifts to `_flags` -- a never-taken branch or a 0 -- so each
+        gets a line, with why: a join that cannot answer it, a path with
+        unknown flags, or an entry that reads flags nobody hands over (an
+        alias entry inside a flag test, data decoded as code). Blocks no path
+        enters are not lifted and give none.
         """
         starts = sorted(incoming)
         for addr, mnemonic, setter in misses:
             k = bisect.bisect_right(starts, addr) - 1
             b = starts[k] if k >= 0 else None
-            reason = None
             if setter == EFLAGS_STATE:
                 reason = "a path cannot give the flag it reads"
             elif setter in _JOIN_MARKERS:
                 reason = f"the join marker {setter} cannot answer it"
-            elif setter is None and b is not None:
-                states = [out.get(p) for p in preds.get(b, ())]
-                if (len(states) > 1 and any(states)
-                        and not all(states)):
-                    reason = "a path into the join has unknown flags"
-            if reason:
-                msg = (f"WARNING flag join: {name} 0x{addr:08X} {mnemonic}:"
-                       f" {reason}; lifted to the _flags fallback")
-                self.flag_join_warnings.append(msg)
-                print("  " + msg, file=sys.stderr)
+            elif setter is not None:
+                reason = f"{setter} does not give the flag it reads"
+            elif b is not None and not preds.get(b):
+                # A real entry reached by a call gets its caller's flags
+                # (_plan_call_flags); this one has no caller in the lift.
+                reason = ("an entry reads flags no code in the lift hands"
+                          " over (an alias or data entry?)")
             else:
-                self.flag_fallbacks += 1
+                states = [out.get(p) for p in preds.get(b, ())]
+                reason = ("a path into the join has unknown flags"
+                          if any(states) else
+                          "no path into it sets the flags (a call before it?)")
+            msg = (f"WARNING flag join: {name} 0x{addr:08X} {mnemonic}:"
+                   f" {reason}; lifted to the _flags fallback")
+            self.flag_join_warnings.append(msg)
+            self.flag_fallbacks += 1
+            print("  " + msg, file=sys.stderr)
 
     _CARRY_CC = frozenset({
         "b", "nae", "c", "ae", "nb", "nc", "be", "na", "a", "nbe",
@@ -1645,9 +2380,8 @@ class FunctionTranslator:
     @staticmethod
     def _shift_zero_sites(instructions, flag_in=None, exports=False, start=0, end=0):
         """Addresses of the shifts and rotates by CL whose flags some path reads (a jcc, setcc, cmovcc, lahf,
-        loope/ne, adc/sbb/rcl/rcr, pushf, a REPE/REPNE compare's ZF in; with flags handed across calls
-        (flag_in, exports; none in this lift), a call or jump to an entry that reads flags, the ret of a
-        function that hands its flags back). With a count that masks to 0 at run time the
+        loope/ne, adc/sbb/rcl/rcr, pushf, a REPE/REPNE compare's ZF in, a call or jump to an entry that reads
+        flags, the ret of a function that hands its flags back). With a count that masks to 0 at run time the
         shift leaves every flag as the instruction before left it, so the lift writes those into the shift's own
         snapshot there (Lifter._shift_zero_keep)."""
         from .lifter import flags_read_by, _is_cl_count_shift, _is_rep_compare
@@ -1820,7 +2554,6 @@ class FunctionTranslator:
             "esi": "esi", "si": "esi", "edi": "edi", "di": "edi",
             "ebp": "ebp", "bp": "ebp", "esp": "esp", "sp": "esp",
         }
-        full_registers = {"eax", "ebx", "ecx", "edx", "esi", "edi", "ebp", "esp"}
         non_writers = {
             "cmp", "test", "push", "jmp", "bt",
             "prefetchnta", "prefetcht0", "prefetcht1", "prefetcht2",
@@ -1836,10 +2569,11 @@ class FunctionTranslator:
             "scasb": {"edi"}, "scasw": {"edi"}, "scasd": {"edi"},
             "cmpsb": {"esi", "edi"}, "cmpsw": {"esi", "edi"},
             "loop": {"ecx"}, "loope": {"ecx"}, "loopne": {"ecx"},
-            "leave": {"esp", "ebp"}, "popad": set(full_registers),
-            "popal": set(full_registers),
+            "leave": {"esp", "ebp"},
             "xlat": {"eax"}, "xlatb": {"eax"},
         }
+        implicit_clobbers.update(
+            {m: set(_GENERAL_REGISTERS) for m in _RELOADS_EVERY_REGISTER})
 
         def memory_key(operand):
             if operand.type != "mem":
@@ -1867,7 +2601,7 @@ class FunctionTranslator:
             source = operands[0]
             if source.type == "imm":
                 return source.imm
-            if source.type == "reg" and source.reg in full_registers:
+            if source.type == "reg" and source.reg in _GENERAL_REGISTERS:
                 return constants.get(source.reg)
             if source.type == "mem" and source.mem_size == 4:
                 return constants.get(memory_key(source))
@@ -1883,7 +2617,7 @@ class FunctionTranslator:
             pop_destination = None
             if (insn.mnemonic == "pop" and operands
                     and operands[0].type == "reg"
-                    and operands[0].reg in full_registers):
+                    and operands[0].reg in _GENERAL_REGISTERS):
                 pop_destination = aliases.get(
                     operands[0].reg, operands[0].reg)
                 popped_value = constants.get(
@@ -1893,12 +2627,12 @@ class FunctionTranslator:
                 raw_destination = operands[0].reg
                 destination = aliases.get(raw_destination, raw_destination)
                 source = operands[1]
-                if raw_destination not in full_registers:
+                if raw_destination not in _GENERAL_REGISTERS:
                     constants.pop(destination, None)
                 elif source.type == "imm":
                     constants[destination] = source.imm
                     preserved_writes.add(destination)
-                elif (source.type == "reg" and source.reg in full_registers
+                elif (source.type == "reg" and source.reg in _GENERAL_REGISTERS
                       and source.reg in constants):
                     constants[destination] = constants[source.reg]
                     preserved_writes.add(destination)
@@ -1928,7 +2662,7 @@ class FunctionTranslator:
                 raw_destination = operands[0].reg
                 destination = aliases.get(raw_destination, raw_destination)
                 source = operands[1]
-                if (raw_destination in full_registers
+                if (raw_destination in _GENERAL_REGISTERS
                         and not source.mem_base and not source.mem_index):
                     constants[destination] = source.mem_disp & 0xFFFFFFFF
                     preserved_writes.add(destination)
@@ -1937,12 +2671,12 @@ class FunctionTranslator:
 
             for written in getattr(insn, "regs_written", ()):
                 register = aliases.get(written, written)
-                if register in full_registers:
+                if register in _GENERAL_REGISTERS:
                     # A tracked symbolic slot [reg+...] names a different
                     # address after *any* assignment to that register, even
                     # when the new register value itself remains provable.
                     clear_memory_using_register(constants, register)
-                if register in full_registers and register not in preserved_writes:
+                if register in _GENERAL_REGISTERS and register not in preserved_writes:
                     constants.pop(register, None)
 
             if insn.mnemonic == "push":
@@ -2312,6 +3046,7 @@ class FunctionTranslator:
                         self.disasm.disassemble_function(raw_bytes, start, end))
         if not instructions:
             return [], []
+        self.lifter.switch_bounds = self._switch_bounds(instructions)
         authoritative_jump_tables = self._authoritative_jump_tables(
             instructions, validated_jump_tables)
         self.lifter.jump_table_targets = (
@@ -2340,6 +3075,7 @@ class FunctionTranslator:
                     raw_bytes, start, end, resync=resync)
                 if not instructions:
                     return [], []
+                self.lifter.switch_bounds = self._switch_bounds(instructions)
                 (imm_refs, computed_jump_edges, debug_slide_int3s,
                  debug_slide_bypasses,
                  switch_leaders) = self._control_flow_census(
@@ -2394,7 +3130,18 @@ class FunctionTranslator:
 
         name = _func_ident(start, func_info.get("name", f"sub_{start:08X}"))
         size = end - start
+        if self._call_flags is None:
+            self._call_flags = self._plan_call_flags()
+            self.lifter.flag_in, self.lifter.flag_exporters = self._call_flags[:2]
+            self.lifter.flag_import_sites = self._call_flags[4]
+            for msg in self._call_flags[3]:
+                self.flag_join_warnings.append(msg)
+                print("  " + msg, file=sys.stderr)
+        self.lifter.uses_eflag_vars = False
         instructions, blocks = self.decode_function(start, end)
+        self.lifter.flags_inexact = _has_unsure_flag_writer(instructions)
+        self.lifter.flags_incdec = any(i.mnemonic in ("inc", "dec")
+                                       for i in instructions)
         if not blocks:
             return None
 
@@ -2426,10 +3173,11 @@ class FunctionTranslator:
         # Ensure ebp tracked if function uses 'leave' (implicit ebp)
         if any(insn.mnemonic == "leave" for insn in instructions):
             used_regs.add("ebp")
-        # pushad/popad name all eight registers without operands.
-        if any(insn.mnemonic in ("pushal", "popal", "pushad", "popad")
-               for insn in instructions):
-            used_regs |= {"eax", "ebx", "ecx", "edx", "esi", "edi", "ebp", "esp"}
+        # The scan above reads operands only. An instruction whose register
+        # effect is implicit names none of the registers it touches, so those
+        # are added from its effect definition.
+        if any(insn.mnemonic in _TOUCHES_EVERY_REGISTER for insn in instructions):
+            used_regs.update(_GENERAL_REGISTERS)
 
         # Guest control leaves the bottom of this function when its last
         # instruction neither returns, jumps, nor traps. A function the lifter
@@ -2597,8 +3345,12 @@ class FunctionTranslator:
         elif "ebp" in used_regs:
             lines.append("    ebp = g_ebp;  /* frameless: caller's frame */")
 
-        # A pre-emption point: yields the guest lock when another guest
-        # thread has been waiting for it (recomp_types.h, kernel_bridge.c).
+        # The index is taken before the marker line is appended, so it names
+        # that line: the register-local passes keep lines[:body_start + 1]
+        # (the prologue lines and this marker) as they are and put their own
+        # declarations directly after it. At run time RECOMP_PREEMPT() may
+        # hand the guest lock to a thread waiting for it.
+        body_start = len(lines)
         lines.append("    RECOMP_PREEMPT();")
 
         # Add _flags variable if function has conditional instructions
@@ -2655,7 +3407,8 @@ class FunctionTranslator:
         # reads is the lifter's tracking rule, mirrored here so only the
         # functions that consume CF declare it: computing it beside every add
         # in the image would be a line per add in 48,000 functions.
-        has_carry = self._function_needs_cf(instructions)
+        has_carry = (self._function_needs_cf(instructions)
+                     or start in self._call_flags[2])
         if has_carry:
             lines.append(f"    int _cf = 0; /* carry flag */")
         # Only functions that consume CF pay for producing it: an adc/sbb
@@ -2664,7 +3417,8 @@ class FunctionTranslator:
         # idiom MSVC emits for odd trailing elements.
         self.lifter.needs_cf = has_carry
         self.lifter.mul_flag_sites = self._mul_flag_sites(instructions)
-        self.lifter.shift_zero_sites = frozenset(self._shift_zero_sites(instructions))
+        self.lifter.shift_zero_sites = frozenset(self._shift_zero_sites(
+            instructions, self.lifter.flag_in, start in self.lifter.flag_exporters, start, end))
         # Whether a jb/jae with no flag state reads _cf: decided here, so a
         # join that switches _cf on later does not change those branches.
         self.lifter.cf_fallback = has_carry
@@ -2754,13 +3508,20 @@ class FunctionTranslator:
         # entry, a referenced address, or a switch arm.
         entered = {start} | (set(self.lifter.imm_code_refs) & set(preds)) | (
             set(switch_leaders) & set(preds))
-        dead = set()
-        while True:
-            more = {b for b, ps in preds.items()
-                    if b not in entered and b not in dead and not (ps - dead)}
-            if not more:
-                break
-            dead |= more
+        # Live is what a path from an entered block reaches; the rest is dead,
+        # a cycle no path enters (`L: je L`) included.
+        succs = {}
+        for b, ps in preds.items():
+            for p in ps:
+                succs.setdefault(p, set()).add(b)
+        live = set(entered & set(preds))
+        work = list(live)
+        while work:
+            for n in succs.get(work.pop(), ()):
+                if n not in live:
+                    live.add(n)
+                    work.append(n)
+        dead = set(preds) - live
         if dead:
             for b in preds:
                 preds[b] -= dead
@@ -2803,15 +3564,22 @@ class FunctionTranslator:
             k: list(v) for k, v in self.lifter.unimplemented.items()
         }
 
+        # An entry that reads its caller's flags loads them (_plan_call_flags).
+        entry_bits = (None if self.lifter.flags_inexact
+                      else self.lifter.flag_in.get(start))
+        entry_state = (EFLAGS_STATE, tuple(entry_bits)) if entry_bits else None
+
         def settle(markers):
             states = {}
             for _ in range(8 if has_back_edge else 1):
                 self.lifter.flag_misses = []
                 self.lifter.eflags_reads = set()
+                self.lifter.export_marker_miss = False
                 changed = False
                 for bb in blocks:
                     incoming = _incoming_flag_state(
-                        preds[bb.start], states, bb.start == start, markers)
+                        preds[bb.start], states, bb.start == start, markers,
+                        entry_state)
                     _, new_out = lift_basic_block(
                         self.lifter, bb, flag_state=incoming)
                     if states.get(bb.start) != new_out:
@@ -2829,8 +3597,18 @@ class FunctionTranslator:
         # function's joins materialize their flags instead.
         # A miss on the materialized state retries too: a marker merged at
         # an earlier join may have hidden a flag every path could give.
-        if any(setter in _JOIN_MARKERS or setter == EFLAGS_STATE
-               for _, _, setter in self.lifter.flag_misses):
+        # A hand-over (at a call, a ret or the fall-through) a marker cannot
+        # give retries the same way.
+        ft_need = (self.lifter.flag_in.get(fallthrough_target)
+                   if fallthrough_target else None)
+        last_live = [bb for bb in blocks if bb.start not in dead]
+        ft_state = settled_state.get(last_live[-1].start) if last_live else None
+        ft_marker_miss = bool(
+            ft_need and ft_state and ft_state[0] in _JOIN_MARKERS
+            and any(b not in flag_bit_exprs(*ft_state) for b in ft_need))
+        if (self.lifter.export_marker_miss or ft_marker_miss
+                or any(setter in _JOIN_MARKERS or setter == EFLAGS_STATE
+                       for _, _, setter in self.lifter.flag_misses)):
             markers = False
             settled_state = settle(markers)
 
@@ -2838,20 +3616,32 @@ class FunctionTranslator:
         # from exactly those (the settle rounds may stop before a fixed point).
         incoming_state = {
             bb.start: _incoming_flag_state(preds[bb.start], settled_state,
-                                           bb.start == start, markers)
+                                           bb.start == start, markers,
+                                           entry_state)
             for bb in blocks}
         self.lifter.flag_misses = []
         self.lifter.eflags_reads = set()
         for bb in blocks:
+            if bb.start in dead:
+                continue
             lift_basic_block(self.lifter, bb,
                              flag_state=incoming_state[bb.start])
         flag_misses = list(self.lifter.flag_misses)
         eflags_reads = set(self.lifter.eflags_reads)
         self.lifter.unimplemented.clear()
         self.lifter.unimplemented.update(saved_unimplemented)
+        # Falling through into an entry that reads the flags hands them over
+        # (emitted after the last block): its reads count for the join plan.
+        live_blocks = [bb for bb in blocks if bb.start not in dead]
+        ft_bits = (self.lifter.flag_in.get(fallthrough_target)
+                   if live_blocks and live_blocks[-1].instructions else None)
+        if ft_bits:
+            own = settled_state.get(live_blocks[-1].start)
+            if own and own[0] == EFLAGS_STATE:
+                eflags_reads.update(ft_bits)
         edge_bits = self._plan_flag_edges(blocks, preds, incoming_state,
                                           settled_state, eflags_reads)
-        if edge_bits:
+        if edge_bits or entry_state or self.lifter.uses_eflag_vars or ft_bits:
             decls = ["    int _ezf = 0, _ecf = 0, _esf = 0, _eof = 0, _epf = 0;"
                      " /* flags a join's paths hand over */",
                      "    (void)_ezf; (void)_ecf; (void)_esf; (void)_eof; (void)_epf;"]
@@ -2864,16 +3654,54 @@ class FunctionTranslator:
             joins = sorted(b for b, st in incoming_state.items()
                            if st and st[0] == EFLAGS_STATE
                            and any(p in edge_bits for p in preds[b]))
-            print(f"  [flag-join] {name}: "
-                  + ", ".join(f"0x{b:08X}" for b in joins)
-                  + f" materialized ({''.join(sorted(eflags_reads)) or '-'})")
+            if joins:
+                print(f"  [flag-join] {name}: "
+                      + ", ".join(f"0x{b:08X}" for b in joins)
+                      + f" materialized ({''.join(sorted(eflags_reads)) or '-'})")
+        if (entry_state or self.lifter.uses_eflag_vars
+                or start in self.lifter.flag_exporters):
+            print(f"  [flag-call] {name}:"
+                  + (f" entry reads {entry_bits} from its caller" if entry_bits else "")
+                  + (f" hands {self.lifter.flag_exporters[start]} to its caller"
+                     if start in self.lifter.flag_exporters else "")
+                  + (" loads a callee's flags" if self.lifter.uses_eflag_vars else ""))
         self._warn_flag_misses(name, flag_misses, preds, incoming_state,
                                settled_state)
         out_state = {}
 
+        # Blocks no path enters are not lifted: from this entry they cannot
+        # run, and their flags have no source, so each jcc in them lifted to
+        # the never-set `_flags` (Chamber of Secrets: 131 of 140 such
+        # conditions were in the tails of bodies that run past their last ret
+        # into another function's code; the owner's body lifts that code).
+        # Nothing live jumps into them, or they would not be dead.
+        unlifted = None     # [start, end) of the dead run being skipped
+
+        def note_unlifted():
+            if unlifted:
+                lines.append(f"    /* 0x{unlifted[0]:08X}..0x{unlifted[1]:08X}:"
+                             f" no path enters this code; not lifted */")
+                lines.append("")
+
+        if entry_state:
+            lines.append("    " + call_flag_import(entry_bits,
+                                                   self.lifter.needs_cf,
+                                                   "g_call_in_sp", start))
+        elif start not in dead and _entry_flag_reads(instructions):
+            # Kept for a pointer that may enter it (a seed, a data word, a mov
+            # or push immediate), but no code hands it flags: if it ever runs,
+            # the log says so (the lift-time warning names it too).
+            lines.append(f'    RECOMP_UNIMPL("flag read on entry, no flags handed'
+                         f' over", 0x{start:08X}u);')
+        self.lifter.handoff_misses = []
         self.lifter.shift_zero_kept = set()
         self.lifter.shift_zero_misses = {}
         for bb in blocks:
+            if bb.start in dead:
+                unlifted = [unlifted[0] if unlifted else bb.start, bb.end]
+                continue
+            note_unlifted()
+            unlifted = None
             # Emit label if this block is a branch target
             if bb.start in label_addrs or bb.start == start:
                 # The trailing ';' is load-bearing: C requires a statement after
@@ -2905,11 +3733,28 @@ class FunctionTranslator:
 
             lines.append(f"")
 
+        note_unlifted()
+
+        # Falling through into an entry that reads the flags hands them over.
+        if ft_bits:
+            own = out_state.get(live_blocks[-1].start)
+            stmt = _call_flag_export(
+                self.lifter, live_blocks[-1].instructions[-1],
+                own[0] if own else None, own[1] if own else [],
+                ft_bits, f"0x{fallthrough_target:08X} reads them", "esp",
+                "g_call_in_sp")
+            if stmt:
+                lines.append(f"    {stmt}")
         self.shift_zero_kept += len(self.lifter.shift_zero_kept)
         for addr, (setter, missing) in sorted(self.lifter.shift_zero_misses.items()):
             msg = (f"WARNING shift zero: {name} 0x{addr:08X}: a count of 0 keeps the flags before it, and"
                    f" {setter or 'nothing tracked'} gives no {missing} there")
             self.shift_zero_misses.append(msg)
+            print("  " + msg, file=sys.stderr)
+        for addr, what in self.lifter.handoff_misses:
+            msg = (f"WARNING flag join: {name} 0x{addr:08X}: flags handed"
+                   f" across a call ({what})")
+            self.flag_join_warnings.append(msg)
             print("  " + msg, file=sys.stderr)
 
         # The flag pass did not settle: a join may have been planned from
@@ -2935,12 +3780,7 @@ class FunctionTranslator:
         # We insert "uint32_t _icall_esp = g_esp;" before the first arg push.
         lines = _fixup_icall_esp_save(lines)
 
-        if os.environ.get("RECOMP_LEAF_LOCALS", "1") != "0":
-            lines = _localize_leaf_registers(lines, instructions, start, end)
-        if os.environ.get("RECOMP_X87_LOCALS", "1") != "0":
-            lines = _localize_x87_stack(lines)
-        if os.environ.get("RECOMP_REG_LOCALS", "1") != "0":
-            lines = _localize_registers(lines)
+        lines = _cache_registers_in_locals(lines, body_start, instructions, start, end)
         lines, cpu_restore = _unmacro_localized(lines)
 
         # Validate: comment out goto targets that reference missing labels
@@ -3147,6 +3987,7 @@ class BatchTranslator:
         if not coalesce_json_paths:
             self.translator.discover_static_indirect_targets()
         self.translator.discover_cfg_ownership()
+        self.translator.discover_switch_extents()
         self.translator.discover_jump_table_entries()
 
     def get_functions_by_category(self, categories=None, exclude_categories=None):
@@ -3314,22 +4155,19 @@ class BatchTranslator:
         is how a game replaces a recompiled XDK routine (a D3D8 entry point,
         say) with one that drives the host runtime instead of the hardware.
 
-        wrapped: addresses the project wraps -- it defines sub_X itself and
-        calls the generated body, emitted as sub_X_gen. Their bodies ARE
-        generated, but every call to them, direct or through the dispatch
-        table, has to reach the wrapper: routed like `manual`, and entered in
-        the dispatch table under the wrapper's plain name.
+        wrapped: addresses whose entry symbol belongs to the project. The
+        project's own sub_X is the function's entry; the generated body is
+        still emitted, under the name sub_X_gen, for that code to call. Calls,
+        the header and the dispatch table all name the project's sub_X.
 
-        mmio_sections: XBE section names (e.g. {"DSOUND"}) whose functions
-        drive hardware registers. Their memory accesses are rewritten to the
-        MMIO_RD/MMIO_WR accessors (see mmio_rewrite.py), so a device model can
-        answer them on a host with no fault handling.
+        mmio_sections: names of XBE sections that opt into checked memory
+        access. Each function of such a section gets its 8/16/32-bit accesses
+        turned into the MMIO_RDn/MMIO_WRn accessors (mmio_rewrite.py).
 
         Returns dict with stats and list of generated files.
         """
         import sys
-        from .mmio_rewrite import rewrite as mmio_rewrite
-        from .spin_hint import rewrite as spin_hint
+        from . import mmio_rewrite, spin_hint
 
         os.makedirs(output_dir, exist_ok=True)
         mmio_sections = set(mmio_sections or ())
@@ -3338,15 +4176,17 @@ class BatchTranslator:
                      if item[0] not in self.translator.owned_function_starts]
         manual = set(manual or ())
         wrapped = set(wrapped or ()) - manual
+        # The project's entry symbol of each wrapped address, shared by the
+        # definition set, the header and the dispatch table.
+        wrapper_symbols = {addr: f"sub_{addr:08X}" for addr in wrapped}
         # Hand the set to the lifter so a *direct* call to a replaced
         # function routes through recomp_lookup_manual too. Without this
-        # the override only took effect through a function pointer, and
-        # every direct caller silently reached the generated body. Wrapped
-        # functions are routed the same way: renaming the body to sub_X_gen
-        # renamed every direct call site with it, so the wrapper only ever
-        # ran when something reached it through a function pointer.
+        # the override only took effect through a function pointer.
+        # The lifter decides the entry kind per call target by address: an
+        # address in both sets is a project entry and is called by its own
+        # symbol; one only in manual_functions goes through the dispatcher.
         self.translator.lifter.manual_functions = manual | wrapped
-        self.translator.lifter.wrapped_functions = wrapped
+        self.translator.lifter.wrapper_entry_addrs = wrapped
         manual_decls = {}
 
         # Translate all functions first, collecting results
@@ -3356,6 +4196,7 @@ class BatchTranslator:
             "translated": 0,
             "failed": 0,
             "total_lines": 0,
+            "mmio_functions": 0,
         }
 
         for i, (addr, func_info) in enumerate(func_list):
@@ -3370,14 +4211,14 @@ class BatchTranslator:
                 continue
 
             code = self.translator.translate_function(addr, func_info)
-            if code and func_info.get("section") in mmio_sections:
-                code = mmio_rewrite(code)
-                stats["mmio_functions"] = stats.get("mmio_functions", 0) + 1
             if code:
-                code, spins = spin_hint(code)
-                if spins:
-                    stats["spin_loops"] = stats.get("spin_loops", 0) + spins
-            if code:
+                # Text passes over the finished function, in this order.
+                if func_info.get("section") in mmio_sections:
+                    code = mmio_rewrite.rewrite(code)
+                    stats["mmio_functions"] += 1
+                code, loops = spin_hint.rewrite(code)
+                if loops:
+                    stats["spin_loops"] = stats.get("spin_loops", 0) + loops
                 translations.append((addr, name, code))
                 stats["translated"] += 1
                 stats["total_lines"] += code.count("\n")
@@ -3397,7 +4238,7 @@ class BatchTranslator:
         # translated chunks.
         defined = {name for _, name, _ in translations}
         defined |= set(manual_decls.values())   # hand-written, but defined
-        defined |= {f"sub_{a:08X}" for a in wrapped}  # the project's wrappers
+        defined |= set(wrapper_symbols.values())
         unresolved = {
             addr: name
             for addr, name in self.translator.lifter.referenced_calls.items()
@@ -3443,13 +4284,13 @@ class BatchTranslator:
                 header_lines.append(
                     f"void {manual_decls[addr]}(void);  /* 0x{addr:08X} */")
 
-        if wrapped:
+        if wrapper_symbols:
             header_lines.append("")
-            header_lines.append("/* Hand-written wrappers around a generated "
-                                "sub_X_gen (defined by the project) */")
-            for addr in sorted(wrapped):
+            header_lines.append("/* Project entry points for generated "
+                                "sub_X_gen bodies */")
+            for addr in sorted(wrapper_symbols):
                 header_lines.append(
-                    f"void sub_{addr:08X}(void);  /* 0x{addr:08X} */")
+                    f"void {wrapper_symbols[addr]}(void);  /* 0x{addr:08X} */")
 
         if unresolved:
             header_lines.append("")
@@ -3619,7 +4460,7 @@ class BatchTranslator:
         # Sorted by address: recomp_lookup binary-searches this array, so an
         # appended entry would silently break every lookup past it.
         dispatch_entries = sorted(
-            [(addr, f"sub_{addr:08X}" if addr in wrapped else name, code)
+            [(addr, wrapper_symbols.get(addr, name), code)
              for addr, name, code in translations]
             + [(addr, name, None) for addr, name in manual_decls.items()],
             key=lambda e: e[0])

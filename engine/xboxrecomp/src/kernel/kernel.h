@@ -593,6 +593,7 @@ void xbox_SetCrtLockTable(uint32_t table_va, uint32_t count);
 
 VOID    __stdcall xbox_RtlEnterCriticalSection(PRTL_CRITICAL_SECTION CriticalSection);
 VOID    __stdcall xbox_RtlLeaveCriticalSection(PRTL_CRITICAL_SECTION CriticalSection);
+long    xbox_cs_held(void);   /* guest critical sections the calling thread holds (kernel_rtl.c) */
 VOID    __stdcall xbox_RtlInitializeCriticalSection(PRTL_CRITICAL_SECTION CriticalSection);
 
 ULONG   __stdcall xbox_RtlNtStatusToDosError(NTSTATUS Status);
@@ -818,6 +819,12 @@ void     xbox_gil_resume(int depth);
 void     xbox_gil_isr_begin(void);      /* enter, and never pre-empted until end */
 void     xbox_gil_isr_end(void);
 void     xbox_gil_mark_main(void);
+/* 1 on the thread marked as the guest main thread, else 0. */
+int      xbox_gil_is_main(void);
+/* Vblank interrupts delivered so far (wraps at 2^32). */
+uint32_t xbox_vblank_count(void);
+/* The guest's `in al, dx`: port 0x80C0 is the TV encoder's field pin; any other port gives al back. */
+uint8_t  xbox_port_in8(uint16_t port, uint8_t al);
 int      xbox_gil_held_here(void);
 void     recomp_spin_yield(void);
 void     recomp_preempt(void);

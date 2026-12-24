@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.2.5 (2026-12-24)
+
+### Fixes
+
+- Enter is only the A button now; it also pressed Start and could open the pause menu. Start is P. Keys you changed stay.
+- Changing Picture no longer shows a stretched frame.
+- A settings change that could not be saved is tried again when you quit.
+
+### Improvements
+
+- Less work for the graphics chip where smoke, fire or menus cover the screen, most of all at a high Resolution Scale.
+- Installer: Rebuild and Remove in a copied install no longer touch the files of the original.
+
+### Technical changes
+
+- The engine, settings menu, installer and tools now come from one shared code base (porting-kit), the same in all Xbox ports.
+- The game's code is translated by the newer translator, which follows the Xbox processor more exactly.
+- The game's memory is laid out the same way at every start.
+- Environment variables have new names (docs/PORTING.md). The installer renames the keys in an existing `settings.ini` and keeps the old file.
+
+The first start after the update prepares the graphics again and can take a little longer.
+
+Already installed? Open the new installer and choose **Rebuild**: it does not ask for the disc again. Your saves and settings stay.
+
 ## 0.2.4 (2026-12-21)
 
 Shared engine fixes from the Harry Potter and the Sorcerer's Stone Xbox port. Installed 0.2.x? Open the new installer and

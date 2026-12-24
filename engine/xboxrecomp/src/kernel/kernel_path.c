@@ -377,7 +377,7 @@ void xbox_path_init(const char* game_dir, const char* save_dir)
         MultiByteToWideChar(CP_UTF8, 0, game_dir, -1, s_game_dir, MAX_PATH);
     } else {
         /* Neutral default: the CWD's "game" subdirectory, which is the
-         * layout the game projects use (see templates/new-game). */
+         * layout the game projects use. */
         GetCurrentDirectoryW(MAX_PATH, s_game_dir);
     }
 
@@ -684,7 +684,7 @@ void xbox_path_init(const char* game_dir, const char* save_dir)
 /* Case-insensitive names.
  *
  * FATX and the disc filesystem ignore case and titles rely on it (the title
- * opens D:\NFSUNDER\zdir.bin; the disc has ZDIR.BIN). A case-sensitive host
+ * opens D:\DATADIR\zdir.bin; the disc has ZDIR.BIN). A case-sensitive host
  * volume does not, so each component of `path` after its first `keep` bytes
  * that does not exist as spelled takes the spelling of the directory entry
  * that matches it ignoring case (same length, replaced in place). A component

@@ -38,16 +38,20 @@ typedef struct {
 typedef struct {
     id<MTLTexture> tex;         /* Depth32Float_Stencil8 with shader-read usage */
     uint32_t w, h;
+    int linear;                 /* W-buffer depth (w / zmax, linear in distance), not z / w */
 } NvPostDepth;
 
 /* ---- settings ---- */
-void nv2a_post_reload(void);                    /* NFSU2_GAMMA / _AO / _BLOOM changed: read them again at the next flip */
+void nv2a_post_reload(void);                    /* RECOMP_GAMMA / _AO / _BLOOM changed: read them again at the next flip */
 void nv2a_post_init(const NvPostHost *h);       /* never fails: a broken shader turns the effects off */
 
 /* ---- scene effects (bloom, ambient occlusion) ---- */
 int nv2a_post_scene_active(void);                                                              /* cheap: is a scene effect wanted and not yet run this frame */
 void nv2a_post_scene_draw(const NvPostSurf *s, const NvPostDepth *d, const uint32_t *regs);   /* every draw, before its pass */
 void nv2a_post_flip(const NvPostSurf *presented);                                             /* every flip, after present */
+/* Depth-tested draws a frame needs before the effects run: cold, and warm while they ran in recent frames (and
+ * cold caps a new candidate surface's take-over). 0 keeps the default, 150 / 60. Game layer, before the first frame. */
+void nv2a_post_set_scene_votes(uint32_t cold, uint32_t warm);
 
 /* ---- present: gamma, FXAA, area, counter ---- */
 int nv2a_post_fxaa_on(void);
@@ -57,7 +61,8 @@ void nv2a_post_bind_copy(id<MTLRenderCommandEncoder> e, int force_fxaa);
  * (bars where the shapes differ; nothing is ever cut). */
 void nv2a_post_present_area(double win_w, double win_h, double pic_w, double pic_h, double *x, double *y,
                             double *w, double *h);
-void nv2a_post_fps_counter(id<MTLCommandBuffer> cb, id<MTLTexture> dst);
+/* Draw the FPS counter over dst; count: this frame was presented on screen (it moves the measured rate). */
+void nv2a_post_fps_counter(id<MTLCommandBuffer> cb, id<MTLTexture> dst, int count);
 
 /* ---- render scale and square pixels ---- */
 /* Stored size of a w x h surface at render scale `scale` (per-surface scale, square pixels, size limit). */

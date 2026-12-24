@@ -38,53 +38,49 @@ def test_mixed_operations_materialize_per_path():
     assert kind == '__eflags'
     assert set('ZCSO') <= set(bits), bits
 
-def test_mixed_widths_merge_to_the_width_free_marker():
-    wide = [Operand(type='reg', reg='eax'), Operand(type='reg', reg='edx')]
-    narrow = [Operand(type='reg', reg='al'), Operand(type='reg', reg='dl')]
-    kind, _ = _merge_flag_states([('cmp', wide), ('cmp', narrow)])
-    assert kind == '__cmp_any_width'
-    kind, _ = _merge_flag_states([('test', narrow), ('test', wide)])
-    assert kind == '__test_any_width'
-    # The marker merges again with either width at a later join.
-    kind, _ = _merge_flag_states([('__cmp_any_width', wide), ('cmp', wide)])
-    assert kind == '__cmp_any_width'
-
-def test_same_width_merge_is_unchanged():
-    a = [Operand(type='reg', reg='eax'), Operand(type='reg', reg='edx')]
-    b = [Operand(type='reg', reg='ebx'), Operand(type='reg', reg='esi')]
-    assert _merge_flag_states([('cmp', a), ('cmp', b)]) == ('cmp', a)
-
 def translate_mixed_width_join(consumer):
-    # Same shape as translate_join, but the alternate edge is `cmp al, 5`
-    # (8-bit) and the other `cmp eax, edx` (32-bit): sub_00146150 in NFSU2,
-    # where a slot-9 byte test and a slot-0x1D dword compare share one jne.
-    image = bytes.fromhex('85c9740539d0eb03903c05') + consumer
+    # test ecx,ecx; jz narrow; test eax,eax; jmp join; nop; narrow: test bl,bl; join: consumer.
+    # FlatOut's career race loop at 0x56D0F is this shape: the je there was lifted to the
+    # never-assigned _flags, the race-over gate never skipped, and every race ended after 5 s.
+    image = bytes.fromhex('85c9740585c0eb039084db') + consumer
     config._install([config.Section('.text', BASE, len(image), 0, len(image), True)],
-                              entry_point=BASE, kernel_thunk_addr=BASE,
-                              origin='flag-join-width-test')
-    db = {BASE: {'start': hex(BASE), 'end': BASE + len(image),
-                 '_addr': BASE, 'size': len(image)}}
+                    entry_point=BASE, kernel_thunk_addr=BASE, origin='flag-join-width-test')
+    db = {BASE: {'start': hex(BASE), 'end': BASE + len(image), '_addr': BASE, 'size': len(image)}}
     return FunctionTranslator(image, db).translate_function(BASE, db[BASE])
 
-def test_mixed_width_join_answers_jne_from_the_snapshot():
-    code = translate_mixed_width_join(bytes.fromhex('0f95c0c3'))   # setne al; ret
-    assert 'CMP_NE(_fa, _fb)' in code, code
-    assert '_flags /* setne */' not in code
+def test_mixed_widths_join_for_zero_flag():
+    code = translate_mixed_width_join(bytes.fromhex('0f94c0c3'))      # sete al
+    assert 'CMP_EQ(_fa, _fb)' in code, code
+    assert '_flags /* sete */' not in code
 
-def test_mixed_width_join_answers_signed_and_unsigned_compares():
-    assert 'CMP_L(_fas, _fbs)' in translate_mixed_width_join(bytes.fromhex('0f9cc0c3'))   # setl al
-    assert 'CMP_B(_fa, _fb)' in translate_mixed_width_join(bytes.fromhex('0f92c0c3'))     # setb al
+def test_mixed_widths_join_for_unsigned_and_signed_compares():
+    # The snapshots are masked (_fa/_fb) and sign-extended (_fas/_fbs) at each compare's own width.
+    assert 'CMP_B(_fa, _fb)' in translate_mixed_width_join(bytes.fromhex('0f92c0c3'))    # setb al
+    assert 'CMP_L(_fas, _fbs)' in translate_mixed_width_join(bytes.fromhex('0f9cc0c3'))  # setl al
 
-def test_mixed_width_join_answers_the_sign_flag_per_path():
-    # SF is the top bit of the difference at the compare's own width, which
-    # differs between the edges: no one expression of _fa/_fb answers it, so each
-    # edge writes its own SF (8-bit on one, 32-bit on the other).
+def test_mixed_widths_answer_the_sign_flag_per_path():
+    # SF is the top bit at the operand's own width: no one expression of _fa/_fb
+    # answers both paths, so each edge writes its own SF (8-bit on one, 32-bit
+    # on the other) and the join reads that.
     code = translate_mixed_width_join(bytes.fromhex('0f98c0c3'))       # sets al
     assert '_flags /* sets */' not in code, code
     assert '(_esf) ? 1 : 0' in code, code
     assert code.count('_esf = (') == 2, code
     assert '(uint8_t)' in code and '>> 7' in code, code
     assert '>> 31' in code, code
+
+def test_mixed_widths_are_marked():
+    wide = [Operand(type='reg', reg='eax'), Operand(type='reg', reg='edx')]
+    narrow = [Operand(type='reg', reg='al'), Operand(type='reg', reg='dl')]
+    kind, ops = _merge_flag_states([('cmp', wide), ('cmp', narrow)])
+    assert kind == '__mixed_width_cmp' and ops == wide
+
+
+def test_mixed_width_marker_met_again_materializes():
+    # A later join of the marker and a plain compare is not merged as a marker.
+    wide = [Operand(type='reg', reg='eax'), Operand(type='reg', reg='edx')]
+    kind, bits = _merge_flag_states([('__mixed_width_cmp', wide), ('cmp', wide)])
+    assert kind == '__eflags' and set('ZC') <= set(bits), bits
 
 
 # ── Joins of different flag setters: each path writes the flags it set ──
@@ -181,9 +177,9 @@ def test_and_path_has_no_carry_or_overflow():
     assert '_ecf = (0) ? 1 : 0' in code, code
     assert 'if ((!_ecf && !_ezf))' in code, code
 
-def test_mixed_width_jne_keeps_the_width_free_marker():
+def test_mixed_width_sete_keeps_the_width_free_marker():
     # The cheaper width-free marker still answers what it can: no _e*f there.
-    code = translate_mixed_width_join(bytes.fromhex('0f95c0c3'))
+    code = translate_mixed_width_join(bytes.fromhex('0f94c0c3'))
     assert '_ezf' not in code, code
 
 def test_unknown_path_keeps_the_fallback_and_warns():
@@ -193,7 +189,6 @@ def test_unknown_path_keeps_the_fallback_and_warns():
                                bytes.fromhex('7400c3'), warnings)
     assert '_flags /* je' in code, code
     assert warnings and 'sub_join' in warnings[0] and '0x' in warnings[0], warnings
-
 
 def test_fcmov_reads_the_carry_each_path_wrote():
     # fcmovb after a sub/cmp join: the x87 move reads _ecf like a jb would.

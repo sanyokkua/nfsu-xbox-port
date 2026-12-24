@@ -146,7 +146,7 @@ static int test_present(const uint8_t *bgra, int W, int H, const char *gamma, in
     id<MTLTexture> dst = h_make(MTLPixelFormatBGRA8Unorm, W, H, MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead);
     uint8_t *got = malloc((size_t)W * H * 4), *want = malloc((size_t)W * H * 4);
     float G[4]; char name[64];
-    setenv("NFSU2_GAMMA", gamma, 1); nv2a_post_reload(); nv2a_post_flip(NULL);
+    setenv("RECOMP_GAMMA", gamma, 1); nv2a_post_reload(); nv2a_post_flip(NULL);
     memcpy(G, s_cfg.curve, sizeof G);
     nv2a_vk_fxaa = fxaa;
     [src replaceRegion:MTLRegionMake2D(0, 0, W, H) mipmapLevel:0 withBytes:bgra bytesPerRow:W * 4];
@@ -218,9 +218,9 @@ static int write_depth(id<MTLTexture> depth, const float *dz, int W, int H)
 static int test_scene(const uint8_t *bgra, int W, int H, int ao, float bloomv, int debug, int use_depth_ref)
 {
     char name[96]; (void)use_depth_ref;
-    setenv("NFSU2_AO", ao ? "1" : "0", 1);
-    snprintf(name, sizeof name, "%.2f", bloomv); setenv("NFSU2_BLOOM", name, 1);
-    setenv("NFSU2_POST_DEBUG", debug ? "1" : "0", 1);
+    setenv("RECOMP_AO", ao ? "1" : "0", 1);
+    snprintf(name, sizeof name, "%.2f", bloomv); setenv("RECOMP_BLOOM", name, 1);
+    setenv("RECOMP_POST_DEBUG", debug ? "1" : "0", 1);
     nv2a_post_reload(); nv2a_post_flip(NULL);
     s_detect.fade = 1.0f;
 
@@ -364,10 +364,10 @@ static int test_sizes(void)
 static int test_work_freed(void)
 {
     int had = s_work.copy != nil && s_work.glow_a != nil, active_on, ok;
-    setenv("NFSU2_AO", "1", 1); setenv("NFSU2_BLOOM", "0.35", 1);
+    setenv("RECOMP_AO", "1", 1); setenv("RECOMP_BLOOM", "0.35", 1);
     nv2a_post_reload(); nv2a_post_flip(NULL);
     active_on = nv2a_post_scene_active();
-    setenv("NFSU2_AO", "0", 1); setenv("NFSU2_BLOOM", "0", 1);
+    setenv("RECOMP_AO", "0", 1); setenv("RECOMP_BLOOM", "0", 1);
     nv2a_post_reload(); nv2a_post_flip(NULL);
     ok = had && active_on && !nv2a_post_scene_active() && !s_work.copy && !s_work.occ_raw && !s_work.occ_soft
          && !s_work.glow_a && !s_work.glow_b;
@@ -460,7 +460,7 @@ static int test_old_present(const uint8_t *bgra, int W, int H, const char *gamma
     id<MTLTexture> b = h_make(MTLPixelFormatBGRA8Unorm, W, H, MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead);
     uint8_t *got = malloc((size_t)W * H * 4), *old = malloc((size_t)W * H * 4);
     float G[4]; char name[96];
-    setenv("NFSU2_GAMMA", gamma, 1); nv2a_post_reload(); nv2a_post_flip(NULL);
+    setenv("RECOMP_GAMMA", gamma, 1); nv2a_post_reload(); nv2a_post_flip(NULL);
     memcpy(G, s_cfg.curve, sizeof G);
     nv2a_vk_fxaa = fxaa;
     [src replaceRegion:MTLRegionMake2D(0, 0, W, H) mipmapLevel:0 withBytes:bgra bytesPerRow:W * 4];
@@ -488,9 +488,9 @@ static int test_old_present(const uint8_t *bgra, int W, int H, const char *gamma
 static int test_old_scene(const uint8_t *bgra, int W, int H, int ao, float bloomv, int debug)
 {
     char name[96];
-    setenv("NFSU2_AO", ao ? "1" : "0", 1);
-    snprintf(name, sizeof name, "%.2f", bloomv); setenv("NFSU2_BLOOM", name, 1);
-    setenv("NFSU2_POST_DEBUG", debug ? "1" : "0", 1);
+    setenv("RECOMP_AO", ao ? "1" : "0", 1);
+    snprintf(name, sizeof name, "%.2f", bloomv); setenv("RECOMP_BLOOM", name, 1);
+    setenv("RECOMP_POST_DEBUG", debug ? "1" : "0", 1);
     nv2a_post_reload(); nv2a_post_flip(NULL);
     s_detect.fade = 1.0f;
 
@@ -561,7 +561,7 @@ static int test_broken_library(const uint8_t *bgra, int W, int H)
     bad.preprocessorMacros = @{ @"fragment": @"fragment garbage(" };      /* every fragment function becomes a syntax error */
     NvPostHost host = { dev, bad, s_host.linear, h_make, h_nop, h_end_blit, h_blit, h_cmd };
     memset(&s_pipe, 0, sizeof s_pipe);
-    setenv("NFSU2_GAMMA", "warm", 1); setenv("NFSU2_AO", "1", 1); setenv("NFSU2_BLOOM", "0.5", 1);
+    setenv("RECOMP_GAMMA", "warm", 1); setenv("RECOMP_AO", "1", 1); setenv("RECOMP_BLOOM", "0.5", 1);
     nv2a_vk_fxaa = 1;
     nv2a_post_init(&host);                                  /* logs "post shaders: ..." */
     ok &= !s_pipe.present_ok && !s_pipe.scene_ok && !s_pipe.grade && !s_pipe.edges;

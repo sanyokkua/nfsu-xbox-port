@@ -28,6 +28,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include "mtl_util.h"
 #include "nv2a_post.h"
 #include "../kernel/video_gamma.h"
 
@@ -35,7 +36,7 @@
 extern volatile int nv2a_vk_scale_pct, nv2a_vk_fxaa, nv2a_vk_aniso, nv2a_vk_square;
 extern volatile int nv2a_mtl_fps_overlay;
 extern int xbox_video_widescreen(void);
-extern double xbox_video_aspect(void);
+extern double xbox_video_shown_aspect(void);
 extern long long xbox_vblank_period_us(void);
 extern long long xbox_vblank_next_us(void);
 extern void xbox_vblank_nudge(long long us);
@@ -208,8 +209,11 @@ static float fx_depth_at(depth2d<float, access::read> d, int2 p) {
     int2 last = int2(d.get_width(), d.get_height()) - 1;
     return d.read(uint2(clamp(p, int2(0), last)));
 }
-/* stored depth (D3D perspective, 0..1) -> distance; nf = near, far */
+/* stored depth (D3D perspective, 0..1) -> distance; nf = near, far. A negative near: W-buffer depth, already
+ * linear, and -near is the distance of depth 1 */
 static float fx_distance(depth2d<float, access::read> d, int2 p, float2 nf) {
+    if (nf.x < 0.0)
+        return fx_depth_at(d, p) * -nf.x;
     return nf.x / max(1.0 - fx_depth_at(d, p) * (1.0 - nf.x / nf.y), 1e-6);
 }
 
@@ -315,14 +319,15 @@ static struct {
     int present_ok, scene_ok;
 } s_pipe;
 
-/* Settings: NFSU2_GAMMA, NFSU2_AO, NFSU2_BLOOM, NFSU2_POST_DEBUG, NFSU2_AO_NEAR/FAR/FADE. */
+/* Settings: RECOMP_GAMMA, RECOMP_AO, RECOMP_BLOOM, RECOMP_POST_DEBUG, RECOMP_AO_NEAR/FAR/FADE/WFAR. */
 static struct {
     int stale;
     float curve[4];                     /* exponent, tint r g b */
     int occlusion, debug;
     float bloom;
     float near_z, far_z, fade_far;
-} s_cfg = { 1, { 1, 1, 1, 1 }, 0, 0, 0.35f, 0.5f, 10000.0f, 60.0f };
+    float w_far;                        /* W-buffer depth: the distance of stored depth 1 */
+} s_cfg = { 1, { 1, 1, 1, 1 }, 0, 0, 0.35f, 0.5f, 10000.0f, 60.0f, 480.0f };
 
 /* The surface that depth-tested draws voted for as this frame's 3D scene. */
 typedef struct {
@@ -376,7 +381,7 @@ static void load_settings(void)
         { "modern", { 2.2f / 2.5f, 1.0f, 1.0f, 1.0f } },        /* brighter */
         { "warm", { 2.5f / 2.2f, 1.0f, 0.97f, 0.90f } },
     };
-    const char *gamma_env = getenv("NFSU2_GAMMA"), *bloom_env = getenv("NFSU2_BLOOM");
+    const char *gamma_env = getenv("RECOMP_GAMMA"), *bloom_env = getenv("RECOMP_BLOOM");
     float amount = bloom_env ? (float)strtod(bloom_env, NULL) : 0.0f;   /* unset: no glow, the original look */
     size_t look = 0;                    /* unset or unknown: original */
 
@@ -385,12 +390,15 @@ static void load_settings(void)
             look = i;
     s_cfg.stale = 0;
     memcpy(s_cfg.curve, looks[look].curve, sizeof s_cfg.curve);
-    s_cfg.occlusion = env_is_one("NFSU2_AO");
+    s_cfg.occlusion = env_is_one("RECOMP_AO");
     s_cfg.bloom = amount < 0.0f ? 0.0f : amount > 1.0f ? 1.0f : amount;
-    s_cfg.debug = env_is_one("NFSU2_POST_DEBUG");
-    env_float("NFSU2_AO_NEAR", &s_cfg.near_z);
-    env_float("NFSU2_AO_FAR", &s_cfg.far_z);
-    env_float("NFSU2_AO_FADE", &s_cfg.fade_far);
+    s_cfg.debug = env_is_one("RECOMP_POST_DEBUG");
+    env_float("RECOMP_AO_NEAR", &s_cfg.near_z);
+    env_float("RECOMP_AO_FAR", &s_cfg.far_z);
+    env_float("RECOMP_AO_FADE", &s_cfg.fade_far);
+    env_float("RECOMP_AO_WFAR", &s_cfg.w_far);
+    if (!(s_cfg.w_far > 0.0f))
+        s_cfg.w_far = 480.0f;
     fprintf(stderr, "[post] gamma %s, ambient occlusion %s, bloom %.2f%s\n", looks[look].name,
             s_cfg.occlusion ? "on" : "off", s_cfg.bloom, s_cfg.debug ? " (debug: occlusion only)" : "");
 }
@@ -438,6 +446,10 @@ void nv2a_post_init(const NvPostHost *h)
 {
     id<MTLLibrary> lib;
     s_host = *h;
+    /* RECOMP_FPS_COUNTER=1 turns the counter on once, at start (not at the first drawable); Cmd+Option+F and the
+     * overlay row can still turn it off (the switch is the shared global, not a separate force) */
+    if (mu_fps_counter_env(getenv("RECOMP_FPS_COUNTER")))
+        nv2a_mtl_fps_overlay = 1;
     s_inited = 1;
     load_settings();
 
@@ -605,7 +617,7 @@ static void apply_scene_effects(const NvPostSurf *s, const NvPostDepth *d)
     const uint32_t glow_w = w >= 4 ? w / 4 : 1, glow_h = h >= 4 ? h / 4 : 1;
     const int shade_on = s_cfg.occlusion && d && d->tex && d->w == w && d->h == h;
     FxParams P = {
-        .view = { s_cfg.near_z, s_cfg.far_z, (float)w, (float)h },
+        .view = { d && d->linear ? -s_cfg.w_far : s_cfg.near_z, s_cfg.far_z, (float)w, (float)h },
         .ambient = { shade_on ? 0.9f : 0.0f, 1.0f, s_cfg.fade_far, s_cfg.debug ? 1.0f : 0.0f },
         .mixing = { s_cfg.bloom, s_detect.fade, 0.0f, 0.0f },
     };
@@ -622,6 +634,11 @@ static void apply_scene_effects(const NvPostSurf *s, const NvPostDepth *d)
     s_host.close_blit();
 
     if (shade_on) {
+        static int said;
+        if (d->linear && !said) {
+            said = 1;
+            PLOG("ambient occlusion on W-buffer depth: linear, depth 1 = %g units (RECOMP_AO_WFAR)\n", s_cfg.w_far);
+        }
         encode_pass(s_work.occ_raw, s_pipe.occlusion, &P, d->tex, nil, nil, NULL);
         encode_pass(s_work.occ_soft, s_pipe.occlusion_smooth, &P, d->tex, s_work.occ_raw, nil, NULL);
     } else {
@@ -657,11 +674,22 @@ int nv2a_post_scene_active(void)
     return s_inited && s_pipe.scene_ok && !s_detect.done && scene_effects_wanted();
 }
 
+/* Votes the detector needs: before the effects ran in a recent frame, and while they do (the game layer may set
+ * them: its scenes have fewer depth-tested draws). */
+static uint32_t s_votes_cold = 150, s_votes_warm = 60;
+
+void nv2a_post_set_scene_votes(uint32_t cold, uint32_t warm)
+{
+    s_votes_cold = cold ? cold : 150;
+    s_votes_warm = warm ? warm : 60;
+}
+
 static void cast_vote(SceneVote *v, const NvPostSurf *s, const NvPostDepth *d)
 {
     if (v->valid && v->surf.key == s->key) {
         v->votes++;                     /* the same surface again: refresh its view */
-    } else if (v->votes < 150 && (uint64_t)s->w * 10 >= (uint64_t)s_detect.last_shown_w * 9) {
+    } else if (mu_scene_may_replace(v->votes, s_votes_cold) &&
+               (uint64_t)s->w * 10 >= (uint64_t)s_detect.last_shown_w * 9) {
         v->valid = 1;                   /* a new candidate takes over */
         v->votes = 1;
     } else {
@@ -681,7 +709,7 @@ void nv2a_post_scene_draw(const NvPostSurf *s, const NvPostDepth *d, const uint3
         cast_vote(v, s, d);
         return;
     }
-    if (!v->valid || v->votes < (s_detect.warm ? 60u : 150u))
+    if (!v->valid || !mu_scene_ready(v->votes, s_detect.warm, s_votes_cold, s_votes_warm))
         return;
     if (!s_detect.warm) {
         s_detect.warm = 1;
@@ -766,20 +794,12 @@ static struct {
     double prev_t, window_t0, window_peak_ms;
     unsigned window_frames;
     unsigned rate_out, peak_out;        /* the last finished window, as drawn */
-    int env_read;                       /* NFSU2_FPS_COUNTER looked at */
 } s_fps;
 
 static void fps_measure(double now)
 {
-    if (!s_fps.env_read) {
-        /* NFSU2_FPS_COUNTER=1 turns the counter on once; Cmd+Option+F and the overlay row
-         * can still turn it off (the switch is the shared global, not a separate force) */
-        const char *e = getenv("NFSU2_FPS_COUNTER");
-        s_fps.env_read = 1;
-        if (e && e[0] == '1')
-            nv2a_mtl_fps_overlay = 1;
+    if (s_fps.window_t0 <= 0.0)
         s_fps.window_t0 = now;
-    }
     if (s_fps.prev_t > 0.0) {
         double interval_ms = (now - s_fps.prev_t) * 1000.0;
         s_fps.window_peak_ms = fmax(s_fps.window_peak_ms, interval_ms);
@@ -798,7 +818,7 @@ static void fps_measure(double now)
     s_fps.window_t0 = now;
 }
 
-void nv2a_post_fps_counter(id<MTLCommandBuffer> cb, id<MTLTexture> dst)
+void nv2a_post_fps_counter(id<MTLCommandBuffer> cb, id<MTLTexture> dst, int count)
 {
     static const float edge[4] = { 0.0f, 0.0f, 0.0f, 0.85f }, white[4] = { 1.0f, 1.0f, 1.0f, 1.0f };
     static const float good[4] = { 0.2f, 1.0f, 0.3f, 1.0f }, fair[4] = { 1.0f, 0.8f, 0.2f, 1.0f },
@@ -811,7 +831,8 @@ void nv2a_post_fps_counter(id<MTLCommandBuffer> cb, id<MTLTexture> dst)
     int corner = nv2a_mtl_fps_corner, sz = nv2a_mtl_fps_size;
     const float *col;
 
-    fps_measure(CACurrentMediaTime());
+    if (count)
+        fps_measure(CACurrentMediaTime());
     if (!nv2a_mtl_fps_overlay || !s_pipe.solid || !cb || !dst)
         return;
 
@@ -866,33 +887,29 @@ static double scale_for_height(double view_px)
 }
 
 /* Square pixels: a widescreen title's 640-wide picture is stretched 4:3 -> 16:9
- * at render time instead of at present (NFSU2_SQUARE=0 never). */
+ * at render time instead of at present. nv2a_vk_square is the settings row (<PREFIX>_SQUARE). */
 static int square_pixels(void)
 {
-    static int allowed = -1, widescreen = -1;
-    if (allowed < 0) {
-        const char *e = getenv("NFSU2_SQUARE");
-        allowed = !(e && e[0] == '0');
-    }
+    static int widescreen = -1;
     if (widescreen < 0)
         widescreen = xbox_video_widescreen() != 0;
     if (!s_resize.square_known) {
         s_resize.square_known = 1;
         s_resize.square_used = nv2a_vk_square != 0;
     }
-    return allowed && s_resize.square_used && widescreen;
+    return s_resize.square_used && widescreen;
 }
 
 /* The render scale of one surface. 320x240 targets (the blur ring) render at
- * NFSU2_BLUR_SCALE (capped by the render scale) or, unset, half the render
+ * RECOMP_BLUR_SCALE (capped by the render scale) or, unset, half the render
  * scale when that is above 1; other small targets (under 512x384) at
- * NFSU2_OFFSCREEN_SCALE when it is lower than the render scale. */
+ * RECOMP_OFFSCREEN_SCALE when it is lower than the render scale. */
 static double scale_of_surface(uint32_t w, uint32_t h, double render)
 {
     static int read;
     static double offscreen, ring;      /* ring < 0: unset */
     if (!read) {
-        const char *e = getenv("NFSU2_OFFSCREEN_SCALE"), *b = getenv("NFSU2_BLUR_SCALE");
+        const char *e = getenv("RECOMP_OFFSCREEN_SCALE"), *b = getenv("RECOMP_BLUR_SCALE");
         read = 1;
         offscreen = e && *e ? strtod(e, NULL) : 1.0;
         if (offscreen > 0.0 && offscreen < 0.5)
@@ -927,7 +944,7 @@ void nv2a_post_surface_dims(uint32_t w, uint32_t h, double scale, uint32_t max_d
     double k = scale_of_surface(w, h, scale);
     /* square pixels widen 640 to the picture's shape (by 4/3 at 16:9); a 1280-wide (2x AA) surface is already
      * twice as wide */
-    double wide = xbox_video_aspect() * 0.75;
+    double wide = xbox_video_shown_aspect() * 0.75;
     double widen = square_pixels() ? (w < 1280 ? wide : wide / 2.0) : 1.0;
     *out_w = fit_axis(w, k * widen, max_dim);
     *out_h = fit_axis(h, k, max_dim);
@@ -980,9 +997,9 @@ int nv2a_post_scale_flip(double cur, double view_px, double *new_scale)
         *new_scale = cur;
         return 1;
     }
-    {   /* the Picture row changed the shape: square pixels size the surfaces by it */
+    {   /* the frames come at another shape (Picture row): square pixels size the surfaces by it */
         static double aspect_used;
-        double aspect = xbox_video_aspect();
+        double aspect = xbox_video_shown_aspect();
         if (aspect_used == 0.0)
             aspect_used = aspect;
         if (aspect != aspect_used) {
@@ -1000,13 +1017,13 @@ int nv2a_post_scale_flip(double cur, double view_px, double *new_scale)
  * Present pacing
  * ====================================================================== */
 
-/* NFSU2_PRESENT: free = 0 (no display sync), sync = 1, anything else = 2
+/* RECOMP_PRESENT: free = 0 (no display sync), sync = 1, anything else = 2
  * (display sync, each drawable shown for at least one display frame). */
 int nv2a_post_pace_mode(void)
 {
     static int mode = -1;
     if (mode < 0) {
-        const char *e = getenv("NFSU2_PRESENT");
+        const char *e = getenv("RECOMP_PRESENT");
         mode = e && !strcmp(e, "free") ? 0 : e && !strcmp(e, "sync") ? 1 : 2;
     }
     return mode;
@@ -1051,14 +1068,14 @@ static long long monotonic_us(void)
 }
 
 /* Phase lock, on Metal's presented-handler thread: keep the emulated vblank on
- * the display's refresh grid (NFSU2_PRESENT_PHASE us after a refresh, default
+ * the display's refresh grid (RECOMP_PRESENT_PHASE us after a refresh, default
  * 0), so a frame shown a whole number of refreshes after its vblank
  * (mtl_pace.h) is half a refresh from either neighbour. Each shown drawable
  * gives the grid; the error is taken modulo the display's refresh, not the
  * vblank period: at 30 fps on a 120 Hz panel frames land on both phases of a
  * 60 Hz period, and modulo the vblank that read as a 4 ms error that never
  * settled. An eighth of the error, at most 250 us, is moved onto the next
- * vblank. NFSU2_PRESENT_LOCK=0: off. */
+ * vblank. RECOMP_PRESENT_LOCK=0: off. */
 void nv2a_post_pace_shown(double presented_time)
 {
     static dispatch_once_t once;
@@ -1068,7 +1085,7 @@ void nv2a_post_pace_shown(double presented_time)
     double grid;
 
     dispatch_once(&once, ^{
-        const char *p = getenv("NFSU2_PRESENT_PHASE"), *l = getenv("NFSU2_PRESENT_LOCK");
+        const char *p = getenv("RECOMP_PRESENT_PHASE"), *l = getenv("RECOMP_PRESENT_LOCK");
         phase_us = p ? atoll(p) : 0;
         locked = !(l && l[0] == '0');
     });

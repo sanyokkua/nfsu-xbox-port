@@ -37,8 +37,10 @@
 /* The swizzle decoder the D3D8 layer already uses -- one implementation of
  * Morton order, not a second one that can disagree with it. */
 #include "../d3d/d3d8_swizzle.h"
+#include "nv2a_2d.h"
 #include "nv2a_backend.h"
 #include "nv2a_texel.h"
+#include "nv2a_clear_latch.h"
 #include "nv2a_vsh.h"
 #include "nv2a_vtx.h"
 
@@ -147,12 +149,14 @@ static uint32_t dma_resolve(uint32_t offset)
      * black straight through the guest heap -- which faulted the title three
      * frames later on a pointer that had been overwritten, while the real
      * framebuffer at 0x80A6C000 stayed untouched and the screen stayed black. */
-    if (xbox_ContiguousIsPhysical(offset))
+    const int tracked_allocation = xbox_ContiguousIsPhysical(offset);
+    if (tracked_allocation)
         return XBOX_CONTIG_BASE + offset;
     /* Below the image base there is only page zero and the fake TIB, never a
      * surface or texture: such an offset is contiguous memory handed out
      * before the arena moved above the image. */
-    if (offset && offset < 0x10000u)
+    const int low_address_alias = offset != 0 && offset < 0x10000u;
+    if (low_address_alias)
         return XBOX_CONTIG_BASE + offset;
     if (!surface_hits_image(offset, 1))
         return offset;
@@ -242,8 +246,8 @@ static int surface_write_refused(uint32_t base, uint32_t bytes, const char *what
 #define NV097_SET_VERTEX_DATA2F_M         0x1880   /* + attr*8,  2 floats */
 #define NV097_SET_VERTEX_DATA4F_M         0x1A00   /* + attr*16, 4 floats */
 #define NV097_SET_VERTEX_DATA4UB          0x1940   /* + attr*4,  D3DCOLOR */
-#define NV097_SET_VERTEX_DATA2S           0x1900   /* + attr*4,  2 shorts */
-#define NV097_SET_VERTEX_DATA4S_M         0x1980   /* + attr*8,  4 shorts */
+#define NV097_SET_VERTEX_DATA2S           0x1900   /* one word per attribute: a pair of int16 */
+#define NV097_SET_VERTEX_DATA4S_M         0x1980   /* two words per attribute: int16 x, y, z, w */
 
 /* One immediate vertex, as this file packs it for the shared draw path:
  * position float4, diffuse D3DCOLOR, texcoord0 float2. */
@@ -475,9 +479,26 @@ static void reg_store(uint32_t method, uint32_t param)
     }
 }
 
-static float reg_f(uint32_t method) { float f; memcpy(&f, &s_reg[method / 4], 4); return f; }
+static uint32_t reg_word(uint32_t method) { return s_reg[method / 4]; }
+/* Reinterpret a register word as an IEEE single (memcpy: no aliasing). */
+static float float_of_bits(uint32_t bits)
+{
+    float f;
+    memcpy(&f, &bits, sizeof f);
+    return f;
+}
+static float reg_float(uint32_t method) { return float_of_bits(reg_word(method)); }
+/* Three consecutive float registers starting at `method`. */
+static void reg_float3(uint32_t method, float out[3])
+{
+    int i;
+    for (i = 0; i < 3; i++)
+        out[i] = reg_float(method + 4u * (uint32_t)i);
+}
 
 static uint32_t s_sem_va;
+static uint32_t s_fence_done, s_swap_fence;   /* nv2a_pb_swap_fence; executor thread only */
+uint32_t nv2a_pb_swap_fence(void) { return s_swap_fence; }
 /* Set by the game thread (the D3D fence hook), read by the executor thread: an atomic word. */
 void nv2a_pb_set_semaphore_target(uint32_t guest_va) { __atomic_store_n(&s_sem_va, guest_va, __ATOMIC_RELEASE); }
 /* Slot + 1 of each method in s_unhandled, so counting one is not a search. */
@@ -767,9 +788,22 @@ static uint32_t surface_bpp(void)
      * reliable than decoding the format field: the format's colour code is
      * only meaningful alongside a type the title also sets, while the pitch is
      * always exactly how many bytes a row occupies. */
+    uint32_t b, f;
     if (!s_gpu.clip_w)
         return 0;
-    return s_gpu.pitch / s_gpu.clip_w;
+    b = s_gpu.pitch / s_gpu.clip_w;
+    /* A clip narrower than the surface (a menu drawn in a 640-wide window of a 1280-wide surface: pitch 5120 over
+     * 640 is 8): the pitch no longer tells the pixel size; the colour format (SET_SURFACE_FORMAT bits 0-3) does.
+     * A clip as wide as the pitch keeps the pitch's answer. */
+    switch (s_gpu.format & 0xF) {
+    case 0x1: case 0x2: case 0x3: case 0xA: f = 2; break;   /* X1R5G5B5 (two), R5G6B5, G8B8 */
+    case 0x4: case 0x5: case 0x6: case 0x7: case 0x8: f = 4; break;   /* X8R8G8B8 (two), X1A7R8G8B8 (two), A8R8G8B8 */
+    case 0x9: f = 1; break;                                  /* B8 */
+    default: f = 0; break;
+    }
+    if (f && b != f && s_gpu.clip_x + s_gpu.clip_w < s_gpu.pitch / f)
+        return f;
+    return b;
 }
 
 
@@ -1187,16 +1221,20 @@ int nv2a_backend_decode_texture(const Nv2aTexture *tex, uint32_t *argb_out)
             seen[nseen++].n = 0;
         }
         if (i < nseen && seen[i].n++ % 1000 == 0)
-            fprintf(stderr, "  [TEX] decode fmt 0x%02X %ux%u pitch %u x%u\n",
-                    tex->color, tex->width, tex->height, tex->pitch, seen[i].n);
+            fprintf(stderr, "  [TEX] decode #%u of fmt=0x%02X w=%u h=%u (row bytes %u)\n",
+                    seen[i].n, tex->color, tex->width, tex->height, tex->pitch);
     }
     if ((tex->color == 0x12 || tex->color == 0x1E) && tex->pitch >= 4 * tex->width) {
-        for (y = 0; y < tex->height; y++) {
-            uint32_t *row = argb_out + (size_t)y * tex->width;
-            memcpy(row, mem + tex->offset + (size_t)y * tex->pitch, 4u * tex->width);
-            if (tex->color == 0x1E)
-                for (x = 0; x < tex->width; x++)
-                    row[x] |= 0xFF000000u;
+        const size_t row_bytes = 4u * tex->width;
+        const int force_opaque = tex->color == 0x1E;
+        uint32_t *row = argb_out;
+
+        for (y = 0; y < tex->height; y++, row += tex->width) {
+            memcpy(row, mem + tex->offset + (size_t)y * tex->pitch, row_bytes);
+            if (!force_opaque)
+                continue;
+            for (x = 0; x < tex->width; x++)
+                row[x] |= 0xFF000000u;
         }
         return 1;
     }
@@ -1457,6 +1495,12 @@ static int fetch_texcoord(uint32_t index, float out[2])
     return 1;
 }
 
+/* a[0]*b[0] + a[1]*b[1] + a[2]*b[2], summed left to right. */
+static float dot3(const float *a, const float *b)
+{
+    return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+}
+
 /* Fixed-function vertex lighting (SET_LIGHTING_ENABLE).
  *
  * With lighting on, the diffuse colour the combiners see is computed per
@@ -1488,10 +1532,11 @@ static int lit_color(uint32_t index, float out[4])
         return 0;
     have_vc = fetch_attr(color_attr(), index, vc);
 
-    for (i = 0; i < 3; i++) {
-        e[i] = mv[4 * i] * pos[0] + mv[4 * i + 1] * pos[1] + mv[4 * i + 2] * pos[2] + mv[4 * i + 3];
-        n[i] = mv[4 * i] * nrm[0] + mv[4 * i + 1] * nrm[1] + mv[4 * i + 2] * nrm[2];
-    }
+    /* To eye space: each model-view row is a rotation part and, last, a translation. */
+    for (i = 0; i < 3; i++)                 /* direction: rotation only */
+        n[i] = dot3(mv + 4 * i, nrm);
+    for (i = 0; i < 3; i++)                 /* point: rotation, then the row's translation */
+        e[i] = dot3(mv + 4 * i, pos) + mv[4 * i + 3];
     len = sqrtf(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
     if (len > 1e-8f) { n[0] /= len; n[1] /= len; n[2] /= len; }
     /* Optional: turn a normal that faces away from the eye towards it, so both
@@ -1499,7 +1544,7 @@ static int lit_color(uint32_t index, float out[4])
      * what the hardware does.
      * ponytail: per vertex, not per face; exact for flat ground, a vertex on
      * a silhouette may pick the other side. */
-    {   /* hppoa (xemu audit finding 3): the NV2A has no such flip (xemu vsh-ff.c lights the stored normal);
+    {   /* hppoa-xbox-port (xemu audit finding 3): the NV2A has no such flip (xemu vsh-ff.c lights the stored normal);
          * on closed meshes it lit silhouette vertices facing away from the camera as if they faced it.
          * RECOMP_FF_FLIP_NORMALS=1 keeps the flip (X-Men Legends' streets); default here: off. */
         static int flip = -1;
@@ -1509,7 +1554,7 @@ static int lit_color(uint32_t index, float out[4])
         }
     }
 
-    out[0] = reg_f(0x0A10); out[1] = reg_f(0x0A14); out[2] = reg_f(0x0A18);
+    out[0] = reg_float(0x0A10); out[1] = reg_float(0x0A14); out[2] = reg_float(0x0A18);
     for (i = 0; i < NV_LIGHTS; i++) {
         uint32_t kind = (mask >> (2 * i)) & 3, b = 0x1000 + (uint32_t)i * 0x80;
         float l[3], att = 1.0f, ndl, amb[3], dif[3];
@@ -1518,22 +1563,24 @@ static int lit_color(uint32_t index, float out[4])
         if (!kind)
             continue;
         if (kind == 1) {                                    /* infinite */
-            l[0] = reg_f(b + 0x34); l[1] = reg_f(b + 0x38); l[2] = reg_f(b + 0x3C);
+            l[0] = reg_float(b + 0x34); l[1] = reg_float(b + 0x38); l[2] = reg_float(b + 0x3C);
         } else {                                            /* local / spot */
             float d;
-            l[0] = reg_f(b + 0x5C) - e[0]; l[1] = reg_f(b + 0x60) - e[1]; l[2] = reg_f(b + 0x64) - e[2];
+            /* from the vertex to the light */
+            for (k = 0; k < 3; k++)
+                l[k] = reg_float(b + 0x5C + 4 * (uint32_t)k) - e[k];
             d = sqrtf(l[0] * l[0] + l[1] * l[1] + l[2] * l[2]);
-            if (d > reg_f(b + 0x24) && reg_f(b + 0x24) > 0.0f)
+            if (d > reg_float(b + 0x24) && reg_float(b + 0x24) > 0.0f)
                 continue;                                   /* out of range */
             if (d > 1e-8f) { l[0] /= d; l[1] /= d; l[2] /= d; }
-            att = reg_f(b + 0x68) + reg_f(b + 0x6C) * d + reg_f(b + 0x70) * d * d;
+            att = reg_float(b + 0x68) + reg_float(b + 0x6C) * d + reg_float(b + 0x70) * d * d;
             att = att > 1e-8f ? 1.0f / att : 1.0f;
         }
         ndl = n[0] * l[0] + n[1] * l[1] + n[2] * l[2];
         if (ndl < 0.0f) ndl = 0.0f;
         for (k = 0; k < 3; k++) {
-            amb[k] = reg_f(b + 0x00 + 4 * k);
-            dif[k] = reg_f(b + 0x0C + 4 * k);
+            amb[k] = reg_float(b + 0x00 + 4 * k);
+            dif[k] = reg_float(b + 0x0C + 4 * k);
             /* COLOR_MATERIAL: 1 in the ambient (bits 2-3) or diffuse (bits
              * 4-5) field takes that material colour from the vertex. */
             if (have_vc && ((colmat >> 2) & 3) == 1) amb[k] *= vc[k];
@@ -1541,7 +1588,7 @@ static int lit_color(uint32_t index, float out[4])
             out[k] += att * (amb[k] + dif[k] * ndl);
         }
     }
-    out[3] = (have_vc && ((colmat >> 4) & 3) == 1) ? vc[3] : reg_f(0x03B4);
+    out[3] = (have_vc && ((colmat >> 4) & 3) == 1) ? vc[3] : reg_float(0x03B4);
     for (i = 0; i < 4; i++)
         out[i] = out[i] < 0.0f ? 0.0f : out[i] > 1.0f ? 1.0f : out[i];
     return 1;
@@ -2140,9 +2187,11 @@ static void offscr_report(void)
         return;
     f = s_offscr.frames ? s_offscr.frames : 1;
     fprintf(stderr, "[cull] program lookups %u, analysed %u\n", s_offscr.lookups, s_offscr.analysed);
-    fprintf(stderr, "[cull] test %.2f us/draw, %.0f vertices/draw\n",
-            s_offscr.tested ? s_offscr.test_ns / 1000.0 / s_offscr.tested : 0.0,
-            s_offscr.tested ? (double)s_offscr.test_verts / s_offscr.tested : 0.0);
+    /* Over the batches whose corners were evaluated in this interval (s_offscr.tested). */
+    fprintf(stderr, "[cull] tested batches=%u vertices_per_tested_batch=%.0f test_us_per_tested_batch=%.2f\n",
+            s_offscr.tested,
+            s_offscr.tested ? (double)s_offscr.test_verts / s_offscr.tested : 0.0,
+            s_offscr.tested ? s_offscr.test_ns / 1000.0 / s_offscr.tested : 0.0);
     fprintf(stderr, "[cull] per frame: %u draws, %u tested, %u off screen (%s); not tested: %u program,"
                     " %u attribute, %u behind the eye; check mismatches %u | same as previous: %u all,"
                     " %u but constants, %u but constants+vertices\n",
@@ -2249,7 +2298,7 @@ static void send_raw(void)
     }
     n = hi - lo + 1;
     if (n > (1u << 20))
-        return;                                 /* not a real batch */
+        return;                                 /* index span exceeds the raw batch limit */
     if (!arrays_in_guest(lo, n))
         return;
     if (offscr_skip(lo, n)) {
@@ -2294,7 +2343,7 @@ static void send_raw(void)
     /* The attributes the backend cannot read in place: all of them without direct arrays, else the
      * present ones it does not read (packed normals). Only those are converted, vertex by vertex:
      * testing 16 attributes per vertex cost ~8M iterations a frame in a level of 600 draws of ~800
-     * vertices each (hpcos Mulpeppers, 2026-12-20). */
+     * vertices each (hpcos-xbox-port: Mulpeppers, 2026-12-20). */
     {
         uint16_t need = direct ? (uint16_t)(present & ~direct) : (uint16_t)0xFFFFu;
         for (i = 0; need && i < n; i++) {
@@ -2475,7 +2524,7 @@ static void trace_regs(const char *what, uint32_t first, uint32_t count)
     uint32_t k;
     fprintf(stderr, "  [GPU]   %s:", what);
     for (k = 0; k < count; k++)
-        fprintf(stderr, " %g", reg_f(first + 4 * k));
+        fprintf(stderr, " %g", reg_float(first + 4 * k));
     fprintf(stderr, "\n");
 }
 
@@ -2492,12 +2541,14 @@ static void trace_batch_state(void)
     trace_regs("scene ambient", 0x0A10, 3);
     for (k = 0; k < 6; k++) {
         uint32_t b = 0x1000 + 0x80 * k;
+        float lpos[3], latt[3];
+        reg_float3(b + 0x5C, lpos);
+        reg_float3(b + 0x68, latt);
         fprintf(stderr, "  [GPU]   light %u: ambient %g %g %g diffuse %g %g %g range %g dir %g %g %g"
                         " pos %g %g %g atten %g %g %g\n", k,
-                reg_f(b), reg_f(b + 4), reg_f(b + 8), reg_f(b + 0x0C), reg_f(b + 0x10), reg_f(b + 0x14),
-                reg_f(b + 0x24), reg_f(b + 0x34), reg_f(b + 0x38), reg_f(b + 0x3C),
-                reg_f(b + 0x5C), reg_f(b + 0x60), reg_f(b + 0x64),
-                reg_f(b + 0x68), reg_f(b + 0x6C), reg_f(b + 0x70));
+                reg_float(b), reg_float(b + 4), reg_float(b + 8), reg_float(b + 0x0C), reg_float(b + 0x10), reg_float(b + 0x14),
+                reg_float(b + 0x24), reg_float(b + 0x34), reg_float(b + 0x38), reg_float(b + 0x3C),
+                lpos[0], lpos[1], lpos[2], latt[0], latt[1], latt[2]);
     }
     trace_regs("model-view", 0x0480, 16);
     trace_regs("inverse model-view", 0x0580, 16);
@@ -2789,11 +2840,10 @@ static int imm_vertex_method(uint32_t method, uint32_t param)
     if (nv2a_vertex_data(method, param, s_gpu.attr_const))
         s_gpu.attr_const_gen = gen_next(s_gpu.attr_const_gen);
 
-    if (method >= NV097_SET_VERTEX_DATA2S
-            && method < NV097_SET_VERTEX_DATA2S + NV_VERTEX_ATTRS * 4)
+    /* The two int16 ranges are complete with nv2a_vertex_data above: they never start a vertex here. */
+    if (method - NV097_SET_VERTEX_DATA2S < NV_VERTEX_ATTRS * 4u)
         return 1;
-    if (method >= NV097_SET_VERTEX_DATA4S_M
-            && method < NV097_SET_VERTEX_DATA4S_M + NV_VERTEX_ATTRS * 8)
+    if (method - NV097_SET_VERTEX_DATA4S_M < NV_VERTEX_ATTRS * 8u)
         return 1;
 
     if (method >= NV097_SET_VERTEX4F && method < NV097_SET_VERTEX4F + 16) {
@@ -3004,8 +3054,6 @@ static void swm_log_wait(uint32_t param, uint64_t *last)
  * rewrite DATA), so they are in place before the interrupt; the lock keeps a
  * handler call from seeing a half-raised trap. The level is re-asserted while
  * waiting, as hardware keeps it, in case the ack thread cleared it. */
-void nv2a_pb_freeze_tick(void);
-
 static void swm_with_hook(uint32_t param)
 {
     uint64_t last = GetTickCount64();
@@ -3023,7 +3071,6 @@ static void swm_with_hook(uint32_t param)
             nv2a_pb_trap_unlock();
         }
         swm_log_wait(param, &last);
-        nv2a_pb_freeze_tick();          /* a held game answers no trap: keep redrawing meanwhile */
         drv_wake_wait();
     }
     xbox_set_irq_line(NV_IRQ_GPU, 0);
@@ -3047,7 +3094,6 @@ static void swm_without_hook(uint32_t param)
     while (*nv_reg(NV_PGRAPH_FIFO) == 2) {
         swm_level();
         swm_log_wait(param, &last);
-        nv2a_pb_freeze_tick();
         SwitchToThread();
     }
     nv_clear(NV_PMC_INTR_0, NV_PMC_PGRAPH);
@@ -3068,8 +3114,66 @@ static void swm_without_hook(uint32_t param)
     xbox_set_irq_line(NV_IRQ_GPU, 0);
 }
 
+/* The clear pair reaches PGRAPH when a trap is raised, the last value of each
+ * since the previous trap. XDK 5028's D3D reads it in its deferred handler
+ * (InsertCallback: the routine and its argument): a changed value waits, at
+ * most 500 ms, until D3D's GPU DPC is neither queued nor running, so the
+ * previous trap's DPC still reads its own pair. Written at once, a later Z
+ * clear (0xFFFFFF00) overwrote a callback before its DPC read it. */
+static Nv2aClearLatch s_clear_latch;
+
+/* RECOMP_PB_CLEAR_LATCH=0 (an A/B switch): the pair is never written to PGRAPH and nothing waits, as before the latch
+ * (HP1 0.2.0 on main). A wait of 2 ms or more is logged (the first 200) with the CLOCK_MONOTONIC time the step log
+ * uses, so a stutter in a recording can be matched to it. */
+CACHED_SWITCH(sw_clear_latch, "RECOMP_PB_CLEAR_LATCH", 1)
+
+static void clear_latch_flush(uint32_t param)
+{
+    volatile uint32_t *z = nv_reg(NV2A_PGRAPH_ZSTENCILCLEARVALUE), *c = nv_reg(NV2A_PGRAPH_COLORCLEARVALUE);
+    static unsigned said, said_long;
+    if (!s_clear_latch.set)
+        return;
+    if (!sw_clear_latch()) {
+        s_clear_latch.set = 0;
+        return;
+    }
+    if (nv2a_clear_latch_changes(&s_clear_latch, *z, *c)) {
+        static uint64_t waits, polls, max_waited;
+        uint64_t t0 = GetTickCount64(), waited;
+        polls++;
+        while (xbox_Nv2aDpcBusy() && GetTickCount64() - t0 < 500) {
+            polls++;
+            SwitchToThread();
+        }
+        waited = GetTickCount64() - t0;
+        /* How often this waits and for how long at most: a long wait is a stutter (review 2026-12-20). Said at
+         * each new maximum and every 4096 waits. */
+        waits++;
+        if (waited > max_waited || (waits & 4095) == 0) {
+            if (waited > max_waited)
+                max_waited = waited;
+            fprintf(stderr, "  [PB] clear latch: %llu changes, %llu GPU-DPC polls, longest wait %llu ms\n",
+                    (unsigned long long)waits, (unsigned long long)polls, (unsigned long long)max_waited);
+        }
+        if (waited >= 2 && said_long < 200) {
+            struct timespec ts;
+            clock_gettime(CLOCK_MONOTONIC, &ts);
+            said_long++;
+            fprintf(stderr, "  [PB] NOP(%u): clear pair waited %llu ms for the GPU DPC at %.3f\n", param,
+                    (unsigned long long)waited, (double)ts.tv_sec + ts.tv_nsec / 1e9);
+        }
+        if (said < 4 || waited >= 500) {
+            said++;
+            fprintf(stderr, "  [PB] NOP(%u): clear pair Z %08X colour %08X to PGRAPH (waited %llu ms for the GPU DPC)\n",
+                    param, s_clear_latch.val[0], s_clear_latch.val[1], (unsigned long long)waited);
+        }
+    }
+    nv2a_clear_latch_flush(&s_clear_latch, z, c);
+}
+
 static void swm_trap(uint32_t param)
 {
+    clear_latch_flush(param);
     xbox_Nv2aHoldInterrupts(1);
     s_swm_count++;
     if (InterlockedCompareExchange(&s_swm_hooked, 0, 0))
@@ -3135,92 +3239,52 @@ static void stall_for_retire(void)
 
 void nv2a_pb_exec_report(void);
 
+/* The 2D objects (CopyRects). A copy whose source the back end rendered is the back end's (its pixels are not in
+ * guest memory); any other copies guest bytes. */
+static Nv2a2d s_2d;
+
+static void blit_2d(Nv2aCopyRect *c)
+{
+    uint8_t *mem = (uint8_t *)xbox_GetMemoryOffset();
+    uint64_t src_span, dst_span;
+    c->src_va = dma_resolve(c->src_va);
+    c->dst_va = dma_resolve(c->dst_va);
+    if (sw_pb_2d())
+        fprintf(stderr, "  [2D] copy %ux%u format 0x%X from 0x%08X (%u,%u) pitch %u to 0x%08X (%u,%u) pitch %u\n", c->w,
+                c->h, c->format, c->src_va, c->sx, c->sy, c->src_pitch, c->dst_va, c->dx, c->dy, c->dst_pitch);
+    if (s_backend && s_backend->copy_rect && s_backend->copy_rect(c))
+        return;
+    if (!c->src_pitch || !c->dst_pitch || c->w > 4096 || c->h > 4096)
+        return;
+    src_span = ((uint64_t)c->sy + c->h - 1) * c->src_pitch + ((uint64_t)c->sx + c->w) * c->bpp;
+    dst_span = ((uint64_t)c->dy + c->h - 1) * c->dst_pitch + ((uint64_t)c->dx + c->w) * c->bpp;
+    if (!guest_span_ok(c->src_va, c->src_va + src_span) || !guest_span_ok(c->dst_va, c->dst_va + dst_span))
+        return;
+    if (surface_hits_image(c->src_va, (uint32_t)src_span) ||
+        surface_write_refused(c->dst_va, (uint32_t)dst_span, "copy into"))
+        return;
+    nv2a_2d_copy_bytes(mem + c->dst_va, mem + c->src_va, c);
+}
+
 /* State the first method finds: empty dirty-rectangle bounds and the
  * attributes' reset current values (generation 1: never 0 once set up). */
 static void gpu_power_on(void)
 {
+    nv2a_2d_reset(&s_2d);
     s_gpu.min_x = s_gpu.min_y = 1e30f;
     s_gpu.max_x = s_gpu.max_y = -1e30f;
     memcpy(s_gpu.attr_const, k_current_value_reset, sizeof s_gpu.attr_const);
     s_gpu.attr_const_gen = 1;
 }
 
-/* ---- freeze tool (see nv2a_backend.h) ---- */
-void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param);
-typedef struct { uint32_t sm, param; } FzWord;          /* sm: subchannel << 16 | method */
-static struct {
-    volatile int rec, hold;
-    int replaying;
-    FzWord *cur, *last;
-    size_t ncur, capcur, nlast, caplast;
-    uint64_t at_ms;
-} s_fz;
-
-void nv2a_pb_freeze_record(int on) { s_fz.rec = on; }
-void nv2a_pb_freeze_hold(int on) { s_fz.hold = on; }
-
-static void fz_note(uint32_t subch, uint32_t method, uint32_t param)
-{
-    if (!s_fz.rec || s_fz.replaying)
-        return;
-    if (s_fz.ncur == s_fz.capcur) {
-        size_t cap = s_fz.capcur ? 2 * s_fz.capcur : (size_t)1 << 16;
-        FzWord *p = realloc(s_fz.cur, cap * sizeof *p);
-        if (!p)
-            return;
-        s_fz.cur = p;
-        s_fz.capcur = cap;
-    }
-    s_fz.cur[s_fz.ncur++] = (FzWord){ subch << 16 | method, param };
-}
-
-void nv2a_pb_freeze_note_run(uint32_t subch, uint32_t method, int noninc, const uint32_t *words, uint32_t count)
-{
-    for (uint32_t i = 0; i < count; i++)
-        fz_note(subch, noninc ? method : method + 4 * i, words[i]);
-}
-
-/* The frame just ended at its FLIP_STALL: it becomes the one to replay. */
-static void fz_frame_done(void)
-{
-    FzWord *p = s_fz.last;
-    size_t c = s_fz.caplast;
-    if (!s_fz.rec || s_fz.replaying)
-        return;
-    s_fz.last = s_fz.cur;
-    s_fz.caplast = s_fz.capcur;
-    s_fz.nlast = s_fz.ncur;
-    s_fz.cur = p;
-    s_fz.capcur = c;
-    s_fz.ncur = 0;
-}
-
-void nv2a_pb_freeze_tick(void)
-{
-    uint64_t now;
-    if (!s_fz.hold || !s_fz.nlast)
-        return;
-    now = GetTickCount64();
-    if (now - s_fz.at_ms < 16)
-        return;
-    s_fz.at_ms = now;
-    s_fz.replaying = 1;
-    for (size_t i = 0; i < s_fz.nlast; i++) {
-        uint32_t subch = s_fz.last[i].sm >> 16, m = s_fz.last[i].sm & 0xFFFFu;
-        /* Not what the title would see: its fences, traps and flip counters. */
-        if (m == 0x1D70 || (m == 0x0100 && subch == 0) || (subch != 0 && m == 0x0310)
-            || (subch == 0 && m >= 0x0120 && m <= 0x012C))
-            continue;
-        nv2a_pb_exec_method(subch, m, s_fz.last[i].param);
-    }
-    s_fz.replaying = 0;
-}
+/* A title's fast-forward (passes run but not shown): 1 = batches are not drawn and surfaces not cleared; every
+ * other method (state, textures, semaphores, notifiers, flips, 2D copies) runs as always. Read per batch: the title
+ * sets it only once the executor has caught up (xbox_nv2a_pb_idle), so no shown frame loses a draw. */
+volatile int nv2a_pb_skip_draws;
 
 void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
 {
     static int inited;
-
-    fz_note(subch, method, param);
 
     /* The register file is the 3D class's alone: other subchannels (2D
      * surfaces, blits) reuse the same offsets -- NV062's SET_OFFSET_SOURCE is
@@ -3238,6 +3302,7 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
      * not added: titles leave odd values in it). */
     if (method == 0x1D70) {
         s_vmem_epoch++;
+        s_fence_done = param;
         uint32_t sem = __atomic_load_n(&s_sem_va, __ATOMIC_ACQUIRE);
         if (sem && xbox_GuestSpanMapped(sem, 4)) {   /* the word the title named, only where memory is mapped now */
             uint32_t v = param;   /* memcpy: the title may name a word that is not 4-byte aligned */
@@ -3245,6 +3310,8 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
             return;
         }
     }
+    if (subch == 0)
+        nv2a_clear_latch_note(&s_clear_latch, method, param);   /* the methods still set the clear values */
     if (subch == 0 && method == 0x0100 && param) {
         s_vmem_epoch++;
         swm_trap(param);
@@ -3282,12 +3349,17 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
     }
 
     if (subch != 0) {                      /* 3D class lives on subchannel 0 */
+        Nv2aCopyRect copy;
+        int took = nv2a_2d_method(&s_2d, subch, method, param, &copy);
         if (sw_pb_2d()) {
             static int shown;
             if (shown++ < 4000)
                 fprintf(stderr, "  [2D] subch %u method 0x%04X param 0x%08X\n", subch, method, param);
         }
-        note_unhandled(method, param);
+        if (took == 2)
+            blit_2d(&copy);
+        else if (!took)
+            note_unhandled(method, param);
         return;
     }
     switch (method) {
@@ -3325,7 +3397,8 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
         rs_capture(method, param);
         break;
     case NV097_CLEAR_SURFACE:
-        clear_surface(param);
+        if (!nv2a_pb_skip_draws)
+            clear_surface(param);
         break;
 
     case NV097_SET_BEGIN_END:
@@ -3338,7 +3411,9 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
             /* Three ways a batch can have arrived, and only one is in use at
              * a time: vertices completed by SET_VERTEX4F, a payload written
              * with INLINE_ARRAY, or indices into the title's own arrays. */
-            if (s_gpu.imm_count)
+            if (nv2a_pb_skip_draws)
+                ;
+            else if (s_gpu.imm_count)
                 draw_immediate();
             else if (s_gpu.inline_count)
                 draw_inline_array();
@@ -3414,30 +3489,34 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
                          ? (s_gpu.flip_write + 1) % s_gpu.flip_modulo
                          : s_gpu.flip_write + 1;
         s_gpu.flips++;
+        s_swap_fence = s_fence_done;
         /* Now and then, so a killed run still leaves a report. */
         if (sw_verbose() && s_gpu.flips % 600 == 0)
             nv2a_pb_exec_report();
         return;
 
     case NV097_FLIP_STALL:
-        if (!s_fz.replaying) {
-            fz_frame_done();
-            stall_for_retire();
-            /* And this is a completed swap, which is what a title's own swap
-             * counter counts -- see xbox_Nv2aFrameCounterFlip. */
-            xbox_Nv2aFrameCounterFlip();
-        }
+        stall_for_retire();
+        /* And this is a completed swap, which is what a title's own swap
+         * counter counts -- see xbox_Nv2aFrameCounterFlip. */
+        xbox_Nv2aFrameCounterFlip();
         /* Hand the window a copy of the frame just finished: the surface the
          * last batch drew into. By the flip the colour offset has already
          * moved on to the next buffer. */
-        if (s_gpu.drawn_offset || s_gpu.color_offset) {
-            uint32_t done = s_gpu.drawn_offset ? s_gpu.drawn_offset : s_gpu.color_offset;
-            uint32_t pitch = s_gpu.drawn_offset && s_gpu.drawn_pitch ? s_gpu.drawn_pitch : s_gpu.pitch;
-            if (s_gpu.drawn_offset)
-                s_gpu.flip_shown = 1;
-            if (pitch) {
-                xbox_FramebufferWindowSet(dma_resolve(done), pitch);
-                xbox_FramebufferWindowPresent(dma_resolve(done), pitch);
+        {
+            const int has_draw = s_gpu.drawn_offset != 0;
+            const uint32_t done = has_draw ? s_gpu.drawn_offset : s_gpu.color_offset;
+            if (done) {
+                uint32_t pitch = s_gpu.pitch;
+                if (has_draw) {
+                    if (s_gpu.drawn_pitch)
+                        pitch = s_gpu.drawn_pitch;
+                    s_gpu.flip_shown = 1;
+                }
+                if (pitch) {
+                    xbox_FramebufferWindowSet(dma_resolve(done), pitch);
+                    xbox_FramebufferWindowPresent(dma_resolve(done), pitch);
+                }
             }
         }
         if (s_backend && s_backend->flip)
@@ -3546,7 +3625,11 @@ uint32_t nv2a_pb_exec_run(uint32_t subch, uint32_t method, int noninc,
 
     if (subch != 0 || !count || sw_verbose())
         return 0;
-    if (method == NV097_ARRAY_ELEMENT16 && (noninc || count == 1)) {
+    const int index_packet = method == NV097_ARRAY_ELEMENT16 && (noninc || count == 1);
+    const int constant_upload = !noninc && method >= NV097_SET_TRANSFORM_CONSTANT
+        && method + 4 * (count - 1) <= NV097_SET_TRANSFORM_CONSTANT + 0x7C;
+
+    if (index_packet) {
         uint32_t w = NV097_ARRAY_ELEMENT16 / 4;
         for (i = 0; i < count; i++) {
             uint32_t v = words[i];
@@ -3561,8 +3644,7 @@ uint32_t nv2a_pb_exec_run(uint32_t subch, uint32_t method, int noninc,
         }
         return count;
     }
-    if (!noninc && method >= NV097_SET_TRANSFORM_CONSTANT
-        && method + 4 * (count - 1) <= NV097_SET_TRANSFORM_CONSTANT + 0x7C) {
+    if (constant_upload) {
         for (i = 0; i < count; i++) {
             reg_store(method + 4 * i, words[i]);
             xfp_const_word(method + 4 * i, words[i]);
@@ -3802,9 +3884,18 @@ void nv2a_pb_exec_report(void)
      * default -- the tail is a long list of state registers nobody needs to
      * read -- but when a title stops and the question is which method it
      * stopped on, the answer is as likely to be the one seen twice as the
-     * one seen a thousand times, and ten hides it. */
+     * one seen a thousand times, and ten hides it. It lists them in the
+     * reports where a method was new since the last full list (and in the
+     * first), the top ten in the others: a long recorded run keeps the whole
+     * list without a few hundred lines every report. */
     {
-        int shown = getenv("RECOMP_PB_UNHANDLED_ALL") ? s_unhandled_count : 10;
+        static int listed = -1;
+        int all = getenv("RECOMP_PB_UNHANDLED_ALL") && s_unhandled_count != listed;
+        int shown = all ? s_unhandled_count : 10;
+        if (all) {
+            listed = s_unhandled_count;
+            fprintf(stderr, "[GPU] all %d unhandled methods (RECOMP_PB_UNHANDLED_ALL):\n", s_unhandled_count);
+        }
     for (i = 0; i < shown && i < s_unhandled_count; i++) {
         int best = i;
         for (j = i + 1; j < s_unhandled_count; j++)

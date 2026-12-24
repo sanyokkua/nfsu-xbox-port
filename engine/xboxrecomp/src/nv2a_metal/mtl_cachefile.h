@@ -5,7 +5,7 @@
  * SPDX-License-Identifier: MIT
  * Copyright (c) 2026 sanyokkua and contributors
  *
- * Format (little endian): a 16-byte header "NFSU1MTL", u32 version, u32 0; then records
+ * Format (little endian): a 16-byte header "RECOMPML", u32 version, u32 0; then records
  * of u32 tag, u32 payload bytes, the payload, u32 FNV-1a of the payload.
  *
  * Opening reads every intact record. A file of another version or with a broken header is
@@ -24,7 +24,7 @@
 extern "C" {
 #endif
 
-#define CF_VERSION 3u   /* 3: combiner state words regrouped */
+#define CF_VERSION 4u   /* 4: one fixed-function vertex shader, its state no part of a program */
 
 typedef struct {
     int fd;                 /* -1: no file */

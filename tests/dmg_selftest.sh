@@ -4,11 +4,12 @@
 # Proves tests/dmg_no_game_code.sh can fail: builds a DMG that holds only a 4 KB slice of default.xbe's .text and
 # expects the check to reject it (the kit files are missing there too, so the layout check fails as well; the point is
 # the code windows line).
-#   tests/dmg_selftest.sh        (disc: NFSU1_DISC, default game/extracted)
+#   tests/dmg_selftest.sh <disc>        (a disc image, or a folder of extracted files)
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-DISC="${NFSU1_DISC:-$ROOT/game/extracted}"
-WORK="$(mktemp -d "${TMPDIR:-/tmp}/nfsu1bad.XXXXXX")"
+[ $# -eq 1 ] && [ -e "$1" ] || { echo "usage: $0 <disc>" >&2; exit 2; }
+DISC="$1"
+WORK="$(mktemp -d "${TMPDIR:-/tmp}/portbad.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT
 
 mkdir "$WORK/stage"
@@ -33,7 +34,7 @@ for i in range(count):
 sys.exit("no .text section in default.xbe")
 PY
 hdiutil create -quiet -volname bad -srcfolder "$WORK/stage" -fs HFS+ -format UDZO "$WORK/bad.dmg"
-if "$ROOT/tests/dmg_no_game_code.sh" "$WORK/bad.dmg" >"$WORK/out.txt" 2>&1; then
+if "$ROOT/tests/dmg_no_game_code.sh" "$WORK/bad.dmg" "$DISC" >"$WORK/out.txt" 2>&1; then
   cat "$WORK/out.txt"
   echo "dmg_selftest: FAILED: the check accepted a DMG with game code in it"
   exit 1

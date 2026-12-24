@@ -5,6 +5,8 @@
 A tree is a nested dict: {"name": bytes (a file) or dict (a folder)}. Names are not checked, so a test can put
 "..", "a/b" or "" in a table. build() returns (image bytes, Info); Info tells where things are, so a test can patch them.
 """
+import hashlib
+import json
 import struct
 
 SECTOR = 2048
@@ -126,3 +128,37 @@ def write_image(path, logical, partition=0):
         if partition:
             f.seek(partition)
         f.write(logical)
+
+
+def _section_digest(data):
+    return hashlib.sha1(struct.pack("<I", len(data)) + data).hexdigest()
+
+
+def fake_xbe(title_id, sections):
+    """Build an XBE with synthetic sections and optional stored digest overrides (hex)."""
+    base, cert, table = 0x10000, 0x200, 0x300
+    image = bytearray(table + 56 * len(sections))
+    image[:4] = b"XBEH"
+    struct.pack_into("<I", image, 0x104, base)
+    struct.pack_into("<III", image, 0x118, base + cert, len(sections), base + table)
+    struct.pack_into("<I", image, cert + 8, title_id)
+    for index, (name, data, digest) in enumerate(sections):
+        offset = table + 56 * index
+        name_addr = base + len(image)
+        image.extend(name.encode("ascii") + b"\0")
+        struct.pack_into("<III", image, offset + 12, len(image), len(data), name_addr)
+        image[offset + 36:offset + 56] = bytes.fromhex(digest if digest is not None else _section_digest(data))
+        image.extend(data)
+    return bytes(image)
+
+
+def write_game(games_dir, game, title_id, sections):
+    """Write a synthetic game manifest with digests computed from its section data."""
+    game = dict(game, xbe={
+        "title_id": f"0x{title_id:08X}",
+        "sections": [[name, len(data), _section_digest(data)] for name, data, _ in sections],
+    })
+    path = games_dir / game["id"] / "game.json"
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps(game), encoding="utf-8")
+    return game

@@ -1,0 +1,29 @@
+{
+  "schema": 1,
+  "id": "nfsu",
+  "title": "NFS Underground",
+  "disc": "Need for Speed: Underground (USA)",
+  "prefix": "NFSU1",
+  "bundle_id": "io.github.sanyokkua.nfsu1",
+  "category": "public.app-category.racing-games",
+  "ready": true,
+  "not_ready_message": "",
+  "xbe": {
+    "title_id": "0x45410047",
+    "sections": [
+      [".text", 1819996, "1acc7ee644625186136901b99a5d7abdcfd4970b"],
+      ["D3D", 66504, "02176124699ec4020d83c37eca9998551f9deaae"],
+      ["XGRPH", 5744, "266e9a64439fbddc2316b3b061a6329ad03c844c"],
+      ["DSOUND", 36820, "82711055c8a00cf8a6f68c81459ded673f49d956"],
+      ["XPP", 32388, "100206059d4aeb32802cf51ea43d98f1135f08a1"],
+      [".rdata", 147408, "a6ce6de49dddca68bd052b9bafe92355c25897b3"],
+      [".data", 299804, "1ae953d1fbb2f4de89fc13fc02c5dae9d99171e6"],
+      ["DOLBY", 29036, "c8c9142dccbd31bdca9a2d94e0acc47c2048d615"],
+      ["$$XTIMAGE", 10240, "0fd7ef8a9459bfbb3668139e43261894aed581d3"],
+      [".XTLID", 1216, "166f5f95ae0397dbb43cab97d7320c9998526d46"]
+    ]
+  },
+  "copy": ["default.xbe", "CARS", "FRONTEND", "GLOBAL", "LANGUAGES", "MEMCARD", "MOVIES", "SOUND", "TRACKS"],
+  "data_files": ["*.bun", "*.lzc", "*.abk", "*.mad", "*.loc", "*.ast", "*.csi", "*.a1c", "*.xbx", "*.dat"],
+  "space_needed_mb": 2500
+}
