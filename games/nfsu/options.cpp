@@ -9,9 +9,9 @@
 // Not here, because they hook NFSU2's own code and have no NFSU1 version yet: 120 fps, Vibration and Motion Blur.
 // Detail Distance is NFSU1's own (hooks.c: sub_0004C0E0 and the car table).
 //
-// Live: every row. 60 fps changes between races (steplock.c), so a race never changes its step half way.
+// Live: every row. Frame Rate changes between races (steplock.c), so a race never changes its step half way.
 //
-// No Frame Rate row: the races always run at the Xbox's 30 fps, the step lock (steplock.c); 60 fps
+// Frame Rate is a Tweak: by default the races run at the Xbox's 30 fps, the step lock (steplock.c); 60 fps
 // changes the game's physics, so it is the one Tweak.
 #include <cstdlib>
 #include <string>
@@ -23,8 +23,8 @@
 #ifndef PORT_COMMIT
 #define PORT_COMMIT "local"
 #endif
-// The highest Resolution Scale step measured smooth in a race (docs/settings-audit.md): at the game's own 30 fps (the
-// default; game.cmake, 0: no cap) and with the 60 fps tweak.
+// The highest Resolution Scale step measured smooth in a race (docs/settings-audit-nfsu.md): at the game's own 30 fps (the
+// default; game.cmake, 0: no cap) and with the Frame Rate tweak.
 #ifndef GAME_SCALE_SMOOTH_MAX
 #define GAME_SCALE_SMOOTH_MAX 0
 #endif
@@ -58,7 +58,7 @@ enum { OPT_REFLECTIONS, OPT_SCALE, OPT_FXAA, OPT_ANISO, OPT_SQUARE };
 
 // ---- Resolution Scale ----
 // The base is the Xbox's own 640x480 (measured: a 1x frame is 640x480; with Square Pixels on, the picture's shape at
-// 480 lines, 853x480 at 16:9; docs/settings-audit.md); the steps are the game's own (options_game.c), with halves
+// 480 lines, 853x480 at 16:9; docs/settings-audit-nfsu.md); the steps are the game's own (options_game.c), with halves
 // at 1.5x and 2.5x. Each choice names its size and tier, the help the best step for the display (the kit's
 // resolution_scale.h; its step functions take whole steps, so the halves are done here). Tiers go by lines only.
 enum { BASE_W = 640, BASE_H = 480, ROW_SCALE_AT = 1 };
@@ -148,7 +148,7 @@ static OverlayRow g_rows[] = {
    "M1 Pro race: 30 fps up to 7x; 60 fps up to 2x. Also in Options > Camera.",
    k_scale_sized, N_SCALE, SCALE_UNKNOWN /* the display's best step: overlay_game_rows */, 0, 0, 0, 0, 0, get_scale, set_scale,
    0, 0, scale_row_update},
-  {OV_GRAPHICS, 0, "Picture",
+  {OV_GRAPHICS, 0, "Aspect Ratio",
    "Chooses the shape of the picture. 4:3 is the Xbox's own; 16:9 and Screen show more at the sides.",
    "Screen takes this display's shape: no bars on a 16:10 Mac. Nothing is ever cut off.",
    "None. Wider than 16:9 stays 16:9.",
@@ -197,25 +197,27 @@ static OverlayRow g_rows[] = {
    "Changes how bright the whole picture is.", "Original is the Xbox's look. Modern is brighter. Warm is yellower and darker.",
    "Movies and menus change too.",
    k_gamma, COUNT(k_gamma), 0, 0, 0, "RECOMP_GAMMA", k_gamma_v, apply_gamma, 0, 0, 0, 0, 0},
-  {OV_GRAPHICS, 0, "Effects",
+  {OV_GRAPHICS, 0, "Bloom",
    "Adds a glow to bright lights.",
    "Races and the garage look softer. The 2D menus and movies do not change.",
    "Costs a little speed, mostly at big scales.",
    k_fx, COUNT(k_fx), 0, 0, 0, "RECOMP_EFFECTS", k_fx_v, apply_fx, 0, 0, 0, 0, 0},
+  ROWS_LOOK
 
   // Sound
   {OV_SOUND, 0, "Master Volume",
    "Sets how loud the whole game is.", "Music, engines and effects all change together.",
    "None. The game's own sliders in Options > Audio still work on top.",
    k_pct, COUNT(k_pct), 10, 0, 0, "RECOMP_VOLUME", k_pct_v, apply_volume, 0, 0, 0, 0, 0},
+  ROW_MUTE
 
   // Tweaks: change the original game
-  {OV_TWEAKS, 0, "60 fps",
+  {OV_TWEAKS, 0, "Frame Rate",
    "Runs races at 60 pictures a second instead of the Xbox's 30, with a shorter game step.",
    "Smoother motion in races. Menus run at 60 either way.",
    "Experimental. Cars handle about 1 to 3 percent differently from the Xbox, so lap times can change. "
    "Changes at once in the menus; during a race, from the next race, so a race never changes half way.",
-   k_off_on, COUNT(k_off_on), 0, 0, 1, "NFSU1_FPS60", k_01, apply_fps60, 0, 0, 0, 0, 0},
+   k_rate, COUNT(k_rate), 0, 0, 1, "NFSU1_FPS60", k_01, apply_fps60, 0, 0, 0, 0, 0},
 
   // Controls (the diagram, the test and the key table come from the core)
   {OV_CONTROLS, 0, "Keyboard as Controller",
@@ -240,7 +242,7 @@ static const OverlayGameInfo g_info = {"NFS Underground", "Xbox", OV_PAD_XBOX, n
 static const OverlayControl g_controls[] = {
   {XB_R, "Throttle", "W", nullptr},
   {XB_L, "Brake, reverse", "S", nullptr},
-  {XB_A, "E-brake; select in menus", "Return|Keypad Enter", nullptr},
+  {XB_A, "Handbrake; select in menus", "Return|Keypad Enter", nullptr},
   {XB_B, "Nitrous; back in menus", "Escape|Backspace", nullptr},
   {XB_X, "Shift up", "Space", nullptr},
   {XB_Y, "Shift down; help in menus", "Left Shift", nullptr},
@@ -259,8 +261,7 @@ static const OverlayControl g_controls[] = {
 };
 
 static const char *const g_about[] = {
-  "Built on xboxrecomp (sp00nz, MIT), parts of xemu (LGPL-2.1) and nfsu1-sw (antoxa2584x). Thanks to nfsu2-ios"
-  " (myUdav4iik) and NFSU2Deadware (LeoDeadware). Full credits: the README.",
+  "Built on xboxrecomp (sp00nz, MIT), with the sound chip of xemu (LGPL-2.1). Full credits: the README.",
   "Not affiliated with Electronic Arts or Microsoft. Build " PORT_COMMIT ", macOS arm64, Metal.",
   nullptr,
 };

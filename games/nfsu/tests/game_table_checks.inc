@@ -3,7 +3,7 @@
 //
 // NFS Underground: its part of games/common/tests/table_test.cpp.
 
-// Picture defaults to 16:9: the shape the port's own wide view and HUD were made and checked for (docs/PORTING.md).
+// Aspect Ratio defaults to 16:9: the shape the port's own wide view and HUD were made and checked for (docs/PORTING-nfsu.md).
 static const char *const kPictureDefault = "fit";
 
 // The game's own functions that the options table calls, stubbed.
@@ -32,7 +32,7 @@ static void game_table_checks(const OverlayRow *rows) {
     CHECK((rows[i].tweak != 0) == (rows[i].section == OV_TWEAKS));
     CHECK(rows[i].key || (rows[i].get && rows[i].set));       // a row of the game's own Options > Camera has no key
   }
-  CHECK(n == 16);
+  CHECK(n == 21);
   CHECK(sections.count(OV_GRAPHICS) && sections.count(OV_SOUND) && sections.count(OV_CONTROLS) && !sections.count(OV_OTHER));   // Other: the core's own rows
   CHECK(sections.count(OV_TWEAKS));
 
@@ -55,18 +55,17 @@ static void game_table_checks(const OverlayRow *rows) {
   CHECK(std::string(overlay_game_info()->title) == "NFS Underground" && overlay_game_info()->pad == OV_PAD_XBOX);
 
   // rows do what they say
-  const OverlayRow *fx = find("Effects");
+  const OverlayRow *fx = find("Bloom");
   CHECK(fx != nullptr);
   CHECK(fx->def == 0 && std::string(fx->values[fx->def]) == "off");   // the default is the original look
-  CHECK(fx->n == 2);                                        // Off, Bloom: Bloom + AO was removed (PORTING "Backport from NFS Underground 2")
+  CHECK(fx->n == 2);                                        // Off, On: Bloom + AO was removed (PORTING "Backport from NFS Underground 2")
   row_choose(fx, 1);
   CHECK(std::string(getenv("RECOMP_AO")) == "0" && std::string(getenv("RECOMP_EFFECTS")) == "bloom");
   row_choose(fx, 0);
   CHECK(std::string(getenv("RECOMP_AO")) == "0" && std::string(getenv("RECOMP_BLOOM")) == "0" && std::string(getenv("RECOMP_EFFECTS")) == "off");
   row_choose(fx, 1);
   CHECK(std::string(getenv("RECOMP_AO")) == "0" && std::string(getenv("RECOMP_BLOOM")) == "0.35");
-  CHECK(find("Frame Rate") == nullptr);                     // the races always run at the Xbox's 30
-  const OverlayRow *fps60 = find("60 fps");
+  const OverlayRow *fps60 = find("Frame Rate");
   CHECK(fps60 != nullptr && !fps60->restart && std::string(fps60->key) == "NFSU1_FPS60");
   row_choose(fps60, 1);
   CHECK(sl_fps60_want == 1);                             // live: the step lock takes it outside a race
@@ -106,10 +105,10 @@ static void game_table_checks(const OverlayRow *rows) {
   CHECK(std::string(getenv("RECOMP_VOLUME")) == "30");
   row_choose(find("Resolution Scale"), 2);
   CHECK(g_opt[1] == 2);                                    // OPT_SCALE
-  CHECK(!find("Picture")->restart);                         // live: the host reshapes the picture at once
-  row_choose(find("Picture"), 2);
+  CHECK(!find("Aspect Ratio")->restart);                         // live: the host reshapes the picture at once
+  row_choose(find("Aspect Ratio"), 2);
   CHECK(std::string(getenv("RECOMP_SCREEN")) == "screen" && g_picture == "screen");
-  row_choose(find("Picture"), 0);
+  row_choose(find("Aspect Ratio"), 0);
   CHECK(std::string(getenv("RECOMP_SCREEN")) == "4:3" && g_picture == "4:3");
   const OverlayRow *kb = find("Keyboard as Controller");
   CHECK(std::string(kb->values[kb->def]) == "1");          // the default stays "Without a controller"
@@ -120,13 +119,13 @@ static void game_table_checks(const OverlayRow *rows) {
   row_choose(kb, 1);
   CHECK(std::string(getenv("RECOMP_KEYBOARD")) == "1" && core().map.keys_mode == KEYS_NO_PAD);
 
-  // The defaults, one by one (docs/settings-audit.md): the Xbox's own value where the game had the setting, otherwise the
+  // The defaults, one by one (docs/settings-audit-nfsu.md): the Xbox's own value where the game had the setting, otherwise the
   // port's choice. The game-owned rows must also name the game's own defaults (nfsu1_options_test).
   static const char *const defaults[][2] = {
-    {"Display mode", "Full Screen"}, {"Resolution Scale", GAME_SCALE_SMOOTH_MAX == 1 ? "1x" : "2x"}, {"Picture", "16:9"}, {"Show FPS", "Off"}, {"FPS Corner", "Top left"}, {"FPS Size", "Medium"},
+    {"Display mode", "Full Screen"}, {"Resolution Scale", GAME_SCALE_SMOOTH_MAX == 1 ? "1x" : "2x"}, {"Aspect Ratio", "16:9"}, {"Show FPS", "Off"}, {"FPS Corner", "Top left"}, {"FPS Size", "Medium"},
     {"Anti-Aliasing", "On"}, {"Anisotropic Filtering", "16x"}, {"Square Pixels", "On"}, {"Car Reflections", "On"},
     {"Detail Distance", "4x"},
-    {"Gamma", "Original"}, {"Effects", "Off"}, {"Master Volume", "100%"}, {"60 fps", "Off"},
+    {"Gamma", "Original"}, {"Bloom", "Off"}, {"Master Volume", "100%"}, {"Frame Rate", "30 (Original)"},
     {"Keyboard as Controller", "Without a controller"}};
   for (const auto &d : defaults) {
     const OverlayRow *r = find(d[0]);

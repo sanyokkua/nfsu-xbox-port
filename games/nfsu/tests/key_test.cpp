@@ -22,6 +22,7 @@ double xbox_video_aspect(void) { return 16.0 / 9.0; }
 void nfsu1_option_set(int, int) {}
 void nv2a_mtl_post_reload(void) {}
 void xa2_set_master_volume(float) {}
+void xa2_set_mute(int) {}
 volatile int nv2a_mtl_fps_overlay, nv2a_mtl_fps_corner, nv2a_mtl_fps_size;
 volatile int nv2a_vk_scale_pct, nv2a_vk_fxaa, nv2a_vk_aniso, nv2a_vk_square;
 void xbox_pad_set_vibration(int) {}

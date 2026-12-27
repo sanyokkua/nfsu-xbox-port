@@ -1,5 +1,32 @@
 # Changelog
 
+## 0.2.6 (2026-12-27)
+
+This update adds settings for the picture and the sound. It also fixes a stop on a black screen during movies. The game plays as in 0.2.5.
+
+### Game
+
+- Fixed: the game could stop on a black screen in a movie.
+
+### Settings
+
+- New: **Sharpening**, **Saturation**, **Warmth** and **Mute**. The picture and the sound stay as they were until you change them.
+- New: **HDR**, for screens that can show it. It is experimental and off.
+- Changed: some settings have new names. **Picture** is now **Aspect Ratio**, **Effects** is **Bloom**, **60 fps** is **Frame Rate**. What you chose stays.
+
+### Installer
+
+- Fixed: if the new app cannot be copied completely, for example because the disk is full, the old app comes back.
+
+### Technical
+
+- Changed: parts of the engine are written again, and the port uses the newest shared code of the porting kit.
+- Changed: the project is now under the MIT license, except xemu's sound chip files (LGPL-2.1-or-later).
+
+### Good to know
+
+- The first start after the update prepares the graphics again and can take a little longer.
+
 ## 0.2.5 (2026-12-24)
 
 ### Fixes
@@ -18,7 +45,7 @@
 - The engine, settings menu, installer and tools now come from one shared code base (porting-kit), the same in all Xbox ports.
 - The game's code is translated by the newer translator, which follows the Xbox processor more exactly.
 - The game's memory is laid out the same way at every start.
-- Environment variables have new names (docs/PORTING.md). The installer renames the keys in an existing `settings.ini` and keeps the old file.
+- Environment variables have new names (docs/PORTING-nfsu.md). The installer renames the keys in an existing `settings.ini` and keeps the old file.
 
 The first start after the update prepares the graphics again and can take a little longer.
 
@@ -64,12 +91,12 @@ your saves and settings stay.
   cancellation, the dispatcher clock every 256th call; `RECOMP_HITCH_PROF` and `tools/hitch_report.py` for diagnosis.
 - **Renderer**: PROJECT3D divides by q, bump-environment stages and signed texture channels (HP1's lake). NFSU never uses
   them (counted: 0 of 22 million stage set-ups).
-- Details and evidence: `docs/PORTING.md`, "Backport from Harry Potter and the Sorcerer's Stone".
+- Details and evidence: `docs/PORTING-nfsu.md`, "Backport from Harry Potter and the Sorcerer's Stone".
 - **Settings menu and installer from the HP1 port**: the kit's `overlay/` (pointer hook `overlay_host_cursor`, display
   pixels, `resolution_scale`, held direction latched on a zone change, `overlay_set_stick_range`, `sdl2_key_test` in
   ctest); the installer's schema 2 (`games[]`, one game `nfsu1`), the probe's `game_id`, Remove also clears `cache/`.
   The Mac host reads the display's native pixels before the settings; `RECOMP_NOTCH` (the old `NFSU2_NOTCH` still works).
-  Details: `docs/PORTING.md`, "Overlay and installer from the HP1 port".
+  Details: `docs/PORTING-nfsu.md`, "Overlay and installer from the HP1 port".
 - **HP1's engine review and shared UX fixes** (HP1 PORTING 3w, 3x): lifter: a shift or rotate by CL that masks to 0 keeps
   the previous setter's flags (0 such sites in NFSU's lift; the relift is byte-identical); KeTickCount strictly forward
   with a 64-bit count; the GPU span check starts RAM at a fixed page; the NtSetEvent hand-off ends only on a waiter the set
@@ -77,7 +104,7 @@ your saves and settings stay.
   0x3A-0x3C, G8B8 and R6G5B5 (`nv2a_texel.h`); a log line when signed channels are read unsigned; pad-row tests for a CR.
   Overlay core, its tests and the installer sources are HP1's (main f35becf); `install_steps.sh` got the running-game
   guard and a whole Finish by hand. Under CPU load (2x the cores busy) the seeded race stays identical: NFSU does not have
-  the APU wall-clock split found in the Chamber of Secrets port. Details: `docs/PORTING.md`, "HP1 engine review and
+  the APU wall-clock split found in the Chamber of Secrets port. Details: `docs/PORTING-nfsu.md`, "HP1 engine review and
   shared UX fixes".
 
 ## 0.2.3 (2026-12-20)
@@ -89,7 +116,7 @@ settings stay.
 
 - **Smoother in busy scenes**: the part that prepares each draw for the Mac's GPU does less work per vertex. Same picture,
   same game. (Measured: the per-draw culling test went from 0.97 to 0.75 microseconds.)
-- Races and pictures are unchanged: the seeded race is identical to 0.2.2 step by step. Play-tested by the owner on
+- Races and pictures are unchanged: the seeded race is identical to 0.2.2 step by step. Play-tested on
   2026-12-20: no issues.
 
 ## 0.2.2 (2026-12-19)
@@ -106,7 +133,7 @@ and choose **Rebuild**: it does not ask for the disc again, and your saves and s
   is now straight up to 80 % of full scale and compresses only above it): race peaks are 3 to 6 dB higher and the race
   about 1 dB louder on average, quiet parts the same.
   Volume changes and pitch are smoother (volume ramps over each 32-sample frame, a Hermite resampler), looping sounds play
-  their last sample on every lap. Heard in the owner's play test (2026-12-19): no fault.
+  their last sample on every lap. Heard in the play test (2026-12-19): no fault.
 - Races and pictures are unchanged: the seeded race is identical to 0.2.1 step by step at 30 fps and with the 60 fps
   tweak, and the race pictures are byte-identical.
 - **Installer**: the footer says how to get the Command Line Tools.
@@ -131,7 +158,7 @@ and choose **Rebuild**: it does not ask for the disc again, and your saves and s
   position is unchanged.
 - **Tools**: `stubcheck` alias/table/data classes; `publish_check` NUL-separated, case-blind, fails when git fails; a
   lifter fix for `_cf` after fcmovcc found in review.
-- Details and evidence: `docs/PORTING.md`, "Backport from FlatOut".
+- Details and evidence: `docs/PORTING-nfsu.md`, "Backport from FlatOut".
 
 ## 0.2.1 (2026-12-17)
 
@@ -159,7 +186,7 @@ saves and settings stay.
   lift-time warning (none on this disc). On NFS Underground this changes 3 of 13,016 functions: a race-start cue choice
   (`sub_00045D90`), a toggle that also mirrors a pair of vectors in a car's frame (`sub_000837D0`, an event handler) and
   the USB library's transfer completion (`sub_001EF455`). None of them ran in the checked routes (boot, menus, the
-  Customize garage, Quick Race), and the race is identical to 0.2.0's step for step (`docs/PORTING.md`, "Backport from
+  Customize garage, Quick Race), and the race is identical to 0.2.0's step for step (`docs/PORTING-nfsu.md`, "Backport from
   NFS Underground 2"). Lifter tests: the 16 new ones pass; 11 older ones fail as before.
 - **Proof and debug tools** (off unless set): `NFSU1_PAD_RECORD` / `NFSU1_PAD_REPLAY` (pad 1 by game step in menus, by race
   step in a race), `NFSU1_SHOTS` (pictures at race steps), `NFSU1_FREEZE` with `NFSU1_DEBUG_CTL` (hold a race at a step,
@@ -226,7 +253,7 @@ and choose **Rebuild**: it does not ask for the disc again, and your saves and s
 - Display mode: going back to a window from full screen gives the window its normal size again (it stayed nearly as big as
   the screen).
 - Help texts corrected for Square Pixels (the scene does not change, only the sharpness), Gamma (Warm is also darker) and
-  Show FPS. Every row is proven or marked in `docs/settings-audit.md`.
+  Show FPS. Every row is proven or marked in `docs/settings-audit-nfsu.md`.
 - Controls: the Back + Start chord that opens the menu no longer reaches the game (before, the first of the two buttons
   could). Back or Start alone reaches the game 0.12 s late, or at once when let go sooner.
 - The list now always ends above the help panel and scrolls so the row you are on is fully visible. In Controls the lines
@@ -255,7 +282,7 @@ and choose **Rebuild**: it does not ask for the disc again, and your saves and s
   clock and the race timer match a console that never misses a frame. Before, each step took the Mac's measured frame time,
   so the physics changed with the frame rate and with every hitch. A late frame is caught up with whole steps; a stall of
   more than four steps pauses the game instead of speeding up afterwards. With a fixed seed, two races are bit-identical in
-  every car, also with the Mac stalling (`docs/PORTING.md`, "Game clock").
+  every car, also with the Mac stalling (`docs/PORTING-nfsu.md`, "Game clock").
 - The game's clock reads during a race follow the steps too, so wall time cannot change a race through effect seeds or timers.
 - The Frame Rate row is gone (races always run at the Xbox's 30 fps). New Tweak **60 fps** (off): races at 60 fps with a
   constant shorter step; this changes the game (cars handle about 1 to 3 % differently), experimental. An old
@@ -273,7 +300,7 @@ and choose **Rebuild**: it does not ask for the disc again, and your saves and s
 ### Own code
 
 The parts that came from other ports were removed and written again from descriptions of what they do, by someone who had not
-seen the old code. The picture, the speed and the controls should be the same. How, with the checks: `docs/PORTING.md`.
+seen the old code. The picture, the speed and the controls should be the same. How, with the checks: `docs/PORTING-nfsu.md`.
 
 - **Renderer and picture effects:** the Metal renderer, its shader translator, gamma, FXAA, bloom and ambient occlusion.
 - **Mac host:** the app's main loop, window, full screen, quit and performance report. Quitting saves the settings, stops the
@@ -285,7 +312,7 @@ seen the old code. The picture, the speed and the controls should be the same. H
 - **USB and pad:** the controller model, with two pads, hotplug and the pad script.
 - Credits: none of NFSU2Deadware's code is left, so its license file and credit row are removed; the README still thanks
   LeoDeadware for starting the Mac work and for the idea of building the game on the player's Mac. The old patch folder
-  `docs/upstream-patches/` is gone; `docs/PORTING.md` tells how `engine/` was made.
+  `docs/upstream-patches/` is gone; `docs/PORTING-nfsu.md` tells how `engine/` was made.
 
 ### Fixes
 
@@ -332,7 +359,7 @@ Backports from the Prisoner of Azkaban port:
 - Metal: shaders compile as MSL 3.0 (`RECOMP_MTL_LANG=<major>.<minor>`, `0` = Metal's default); the `[hitch]` log line counts
   pipelines. The log says `shader language 3.0`, no `shader failed`.
 - New `tools/immscan.py` (with `seedcheck.py`, `sigmatch.py`): functions referenced only by an immediate. 331 hits, all C++
-  exception-handler thunks (see docs/PORTING.md 3e); none seeded.
+  exception-handler thunks (see docs/PORTING-nfsu.md 3e); none seeded.
 - NV2A pushbuffer executor: inline and `SET_VERTEX` batches in fixed-function mode are transformed like array batches
   (`RECOMP_INLINE_FF=0` restores the old rule), `SET_VERTEX_DATA4F(3)` diffuse is used, 1-vertex point and 2-vertex line batches
   are kept. NFSU1 never issues such a batch on the menu/race/pause route, so its rendering does not change.

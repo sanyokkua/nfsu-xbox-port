@@ -19,7 +19,7 @@ set(GAME_SOURCES
 )
 set(GAME_OPTIONS_SRC ${GAME_DIR}/options.cpp)
 set(GAME_PAD_SRC ${CMAKE_CURRENT_SOURCE_DIR}/src/common/xbox_pad.cpp)
-# The highest Resolution Scale step that held 30 fps in a race (M1 Pro, docs/settings-audit.md). With the 60 fps tweak
+# The highest Resolution Scale step that held 30 fps in a race (M1 Pro, docs/settings-audit-nfsu.md). With the 60 fps tweak
 # it is 2x (options.cpp, SCALE_SMOOTH_MAX_60).
 set(GAME_SCALE_SMOOTH_MAX 7)
 

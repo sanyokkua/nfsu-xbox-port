@@ -15,49 +15,55 @@
 #include <sys/stat.h>
 
 /* ---- save scan ------------------------------------------------------------------------------------------------ */
+/* A save is <title_dir>/<folder>/<stem>.nfs. */
 
-/* <title dir>/<folder>/<stem>.nfs. Folders starting with '.' are skipped. A file counts when its name is at least
- * 5 characters, ends in .nfs in any case, has a stem of at most 31 characters, and can be stat'ed. The newest
- * modification time wins; on a tie the later one in directory order. */
+enum { STEM_MAX = 31 };
+
+/* Length of the stem of a save's file name, 0 when it is not one. */
+static size_t save_stem_len(const char *name)
+{
+    size_t len = strlen(name);
+
+    if (len < 5 || len > STEM_MAX + 4 || strcasecmp(name + len - 4, ".nfs") != 0)
+        return 0;
+    return len - 4;
+}
+
 int nfsu1_scan_saves(const char *title_dir, char *stem, size_t cap)
 {
-    int count = 0;
+    DIR *title = title_dir ? opendir(title_dir) : NULL;
+    struct dirent *folder, *file;
     time_t newest = 0;
-    DIR *top = opendir(title_dir);
-    struct dirent *f;
+    int count = 0;
 
     if (cap)
         stem[0] = 0;
-    if (!top)
+    if (!title)
         return 0;
-    while ((f = readdir(top))) {
-        char folder[1536];
-        DIR *fd;
-        struct dirent *g;
-        if (f->d_name[0] == '.')
+    while ((folder = readdir(title)) != NULL) {
+        char path[1024];                            /* PATH_MAX: opendir takes nothing longer */
+        DIR *saves;
+
+        if (folder->d_name[0] == '.' ||
+            snprintf(path, sizeof path, "%s/%s", title_dir, folder->d_name) >= (int)sizeof path ||
+            (saves = opendir(path)) == NULL)
             continue;
-        snprintf(folder, sizeof folder, "%s/%s", title_dir, f->d_name);
-        if (!(fd = opendir(folder)))
-            continue;
-        while ((g = readdir(fd))) {
-            char path[2048];
+        while ((file = readdir(saves)) != NULL) {
+            size_t len = save_stem_len(file->d_name);
             struct stat st;
-            size_t len = strlen(g->d_name);
-            if (len < 5 || strcasecmp(g->d_name + len - 4, ".nfs") || len - 4 > 31)
-                continue;
-            snprintf(path, sizeof path, "%s/%s", folder, g->d_name);
-            if (stat(path, &st))
+
+            if (!len || fstatat(dirfd(saves), file->d_name, &st, 0) != 0)
                 continue;
             count++;
-            if (st.st_mtime >= newest && cap > len - 4) {
+            if (len < cap && (!stem[0] || st.st_mtime > newest)) {      /* an empty stem: none chosen yet */
                 newest = st.st_mtime;
-                memcpy(stem, g->d_name, len - 4);
-                stem[len - 4] = 0;
+                memcpy(stem, file->d_name, len);
+                stem[len] = 0;
             }
         }
-        closedir(fd);
+        closedir(saves);
     }
-    closedir(top);
+    closedir(title);
     return count;
 }
 

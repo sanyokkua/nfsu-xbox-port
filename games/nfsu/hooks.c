@@ -238,10 +238,10 @@ void sub_0011BC20(void)
  * result menus keep the stretched 4:3 look. "wide" below is the picture's width over the 4:3 width (4/3 at 16:9). Everything here
  * edits floats in matrices and quads only for the duration of a draw. */
 
-static int s_race_2d;       /* inside the race frame's 2D pass, wide HUD on */
-static int s_menu_draw;     /* inside sub_000DC090: FEng menus, not HUD */
-static float s_shift;       /* the x shift of the object being drawn */
-static int s_object_draw;   /* inside an FEng object drawn in the race 2D pass */
+static int s_race_2d;         /* inside the race frame's 2D pass, wide HUD on */
+static int s_in_menu;         /* > 0 while the FEng menus of that pass are drawn */
+static float s_object_shift; /* x shift of the HUD object being drawn, 0 outside */
+enum { HUD_MAX_QUADS = 4096 }; /* a longer list is a damaged one */
 static uint32_t s_view;     /* the view sub_00018E60 is building a projection for */
 
 static float wide(void)
@@ -349,64 +349,91 @@ void sub_0014B510(void)
     MEM32(obj + 0x68) = raw;
 }
 
-/* The FEng menus are drawn inside the race 2D pass, and flow stays "race" for pause, rewards and results, so this
- * flag is what tells a menu from the HUD. */
+/* FEng menus of the 2D pass (pause, rewards, results). They come through the same quad draw as the HUD. */
 void sub_000DC090(void)
 {
-    int before = s_menu_draw;
-    s_menu_draw = 1;
+    s_in_menu++;
     sub_000DC090_gen();
-    s_menu_draw = before;
+    s_in_menu--;
 }
 
-/* thiscall: an FEng object with a circular list of quads (head at +0x18, vertex i's x at node+0x20+16*i). The
- * whole object takes one shift, decided from the centre of all its vertices. */
+/* Number of quads in an object's list (circular, the head word at +0x18); 0 also for a damaged list: a null link, or
+ * no end. */
+static int hud_quad_count(uint32_t object)
+{
+    uint32_t head = object + 0x18, node = MEM32(head);
+    int count = 0;
+
+    while (node != head) {
+        if (!node || ++count > HUD_MAX_QUADS)
+            return 0;
+        node = MEM32(node);
+    }
+    return count;
+}
+
+/* One shift for the whole object, from the middle of all its quads, so that text moves as a unit. */
+static float hud_object_shift(uint32_t object)
+{
+    int vertices = 4 * hud_quad_count(object);
+    uint32_t node = MEM32(object + 0x18);
+    float left, right;
+
+    if (!vertices)
+        return 0.0f;
+    left = right = getf(node + 0x20);
+    for (int v = 1; v < vertices; v++) {
+        float x;
+        if (v % 4 == 0)
+            node = MEM32(node);
+        x = getf(node + 0x20 + 16 * (uint32_t)(v % 4));
+        if (x < left)
+            left = x;
+        else if (x > right)
+            right = x;
+    }
+    return nfsu1_hud_shift((left + right) / 2.0f, (float)xbox_video_frame_aspect());
+}
+
+/* thiscall: one FEng object. Objects nest, each with its own shift. */
 void sub_000F8B80(void)
 {
-    uint32_t obj = ecx, head = obj + 0x18, node;
-    float before_shift = s_shift;
-    int before_draw = s_object_draw, count = 0;
+    float outer = s_object_shift;
+    int hud = s_race_2d && !s_in_menu && MEM32(FLOW_STATE) == FLOW_RACE;
 
-    s_shift = 0.0f;
-    s_object_draw = s_race_2d;
-    if (s_object_draw && !s_menu_draw && MEM32(FLOW_STATE) == FLOW_RACE) {
-        float lo = 0, hi = 0;
-        for (node = MEM32(head); node != head && node && count < 4096; node = MEM32(node), count++)
-            for (int i = 0; i < 4; i++) {
-                float x = getf(node + 0x20 + 16 * i);
-                if (!count && !i)
-                    lo = hi = x;
-                lo = x < lo ? x : lo;
-                hi = x > hi ? x : hi;
-            }
-        if (node == head && count)
-            s_shift = nfsu1_hud_shift((lo + hi) / 2.0f, (float)xbox_video_frame_aspect());
-    }
-    ecx = obj;
+    s_object_shift = hud ? hud_object_shift(ecx) : 0.0f;
     sub_000F8B80_gen();
-    s_shift = before_shift;
-    s_object_draw = before_draw;
+    s_object_shift = outer;
 }
 
-/* Quad draw, arg1 = quad (vertex i's x at +0x10+16*i). Menus are un-squeezed about the centre; HUD objects take
- * their object's shift. The vertices are restored afterwards. */
+/* Exchange the x words of a quad's four vertices with `words`. Raw words: a float copy could change a NaN. */
+static void swap_quad_x(uint32_t quad, uint32_t words[4])
+{
+    for (uint32_t i = 0; i < 4; i++) {
+        uint32_t va = quad + 0x10 + 16 * i, old = MEM32(va);
+        MEM32(va) = words[i];
+        words[i] = old;
+    }
+}
+
+/* One quad. Menus are spread from the middle to undo the projection's squeeze, HUD quads move with their object; the
+ * quad has its own x again after the draw. */
 void sub_000192C0(void)
 {
-    uint32_t quad = MEM32(esp + 4);
-    uint32_t raw[4];
+    uint32_t quad = MEM32(esp + 4), words[4];
 
-    if (!s_race_2d || (!s_menu_draw && (!s_object_draw || s_shift == 0.0f))) {
+    if (!s_race_2d || (!s_in_menu && s_object_shift == 0.0f)) {
         sub_000192C0_gen();
         return;
     }
-    for (int i = 0; i < 4; i++) {
+    for (uint32_t i = 0; i < 4; i++) {
         float x = getf(quad + 0x10 + 16 * i);
-        raw[i] = MEM32(quad + 0x10 + 16 * i);
-        setf(quad + 0x10 + 16 * i, s_menu_draw ? 320.0f + (x - 320.0f) * wide() : x + s_shift);
+        x = s_in_menu ? 320.0f + (x - 320.0f) * wide() : x + s_object_shift;
+        memcpy(&words[i], &x, 4);
     }
+    swap_quad_x(quad, words);
     sub_000192C0_gen();
-    for (int i = 0; i < 4; i++)
-        MEM32(quad + 0x10 + 16 * i) = raw[i];
+    swap_quad_x(quad, words);
 }
 
 /* 2D pass. The Menu Size slider (0.84 to 1.0) defaults to 0.92 in the game, which shrinks the picture; on a
@@ -593,95 +620,117 @@ void sub_00016050(void)
         MEM8(0x002C5F20u + (10 + i) * 0x60u + 8) = saved[i];
 }
 
-/* ---- NFSU1_AUTOLOAD: take the newest profile at start-up --------------------------------------------------------- */
-/* The login flow is MU_Main -> "load a profile?" -> profile list -> "load <name>?". With NFSU1_AUTOLOAD=1 and a
- * save on disk, a small state machine answers those three steps from inside the wrapped functions. */
+/* ---- NFSU1_AUTOLOAD=1: load the newest profile at start (a tester's switch) -------------------------------------- */
+/* The game asks: main menu, "load a profile?", the list, "load this one?". Each screen's message handler is answered
+ * once, in that order. Every step moves the state on before it sends anything, because a message can run the next
+ * screen's handler inside the call. */
 
-enum { AUTO_OFF, AUTO_MAIN, AUTO_LIST, AUTO_CONFIRM };
-enum { MSG_TICK = 0xC98356BA, MSG_SHOWN = 0x35F8620B, MSG_LOAD_PROFILE = 0xFEDCBA03, MSG_MOVE_DOWN = 0x911C0A4B,
-       MSG_ACCEPT = 0x406415E3, MSG_YES = 0x12312300 };
-#define LOGIN_PENDING 0x00286195u
+#define LOGIN_PENDING   0x00286195u   /* byte, 1 while the login question is still open */
 
-static int s_auto;
-static uint32_t s_main_menu;
-static char s_newest[32];
+enum {
+    MSG_TICK = 0xC98356BA, MSG_SHOWN = 0x35F8620B, MSG_LOAD_PROFILE = 0xFEDCBA03, MSG_DOWN = 0x911C0A4B,
+    MSG_ACCEPT = 0x406415E3, MSG_YES = 0x12312300
+};
 
-/* Send a message to a screen state function's lifted body as if it came from the pad. */
-static void send_message(void (*body)(void), uint32_t screen, uint32_t msg)
+static enum { AUTOLOAD_START, AUTOLOAD_MENU, AUTOLOAD_LIST, AUTOLOAD_QUESTION, AUTOLOAD_OVER } s_autoload;
+static uint32_t s_autoload_menu;      /* the main menu screen to answer from */
+static char s_autoload_save[32];
+
+/* A message straight to a screen's handler; eax stays what the game's own call returned. */
+static void send_message(void (*handler)(void), uint32_t screen, uint32_t msg)
 {
     const uint32_t args[4] = { msg, 0, 0, 0 };
+    uint32_t keep = eax;
+
     ecx = screen;
-    guest_call(body, DUMMY_RETURN, 0, 4, args);
+    guest_call(handler, DUMMY_RETURN, 0, 4, args);
+    eax = keep;
 }
 
+/* Main menu constructor. With the question open it would ask by itself, so it is built as if that were settled. */
 void sub_000AB510(void)
 {
-    static int checked;
     uint32_t screen = ecx;
+    int saves = 0;
 
-    if (!checked && MEM8(LOGIN_PENDING) == 1) {
-        checked = 1;
+    if (s_autoload == AUTOLOAD_START && MEM8(LOGIN_PENDING) == 1) {
+        s_autoload = AUTOLOAD_OVER;
         if (env_starts_with("NFSU1_AUTOLOAD", '1')) {
-            int n = nfsu1_newest_save(s_newest, sizeof s_newest);
-            fprintf(stderr, n ? "[autoload] %d save(s), newest %s\n" : "[autoload] %d save(s)\n", n, s_newest);
-            if (n > 0) {
-                MEM8(LOGIN_PENDING) = 0;        /* so the constructor does not open the question */
-                sub_000AB510_gen();
-                MEM8(LOGIN_PENDING) = 1;
-                s_main_menu = screen;
-                s_auto = AUTO_MAIN;
-                return;
-            }
+            saves = nfsu1_newest_save(s_autoload_save, sizeof s_autoload_save);
+            if (saves > 0)
+                fprintf(stderr, "[autoload] saves on disk: %d, will load \"%s\"\n", saves, s_autoload_save);
+            else
+                fprintf(stderr, "[autoload] no save on disk, the game starts as usual\n");
         }
     }
+    if (saves <= 0) {
+        sub_000AB510_gen();
+        return;
+    }
+    MEM8(LOGIN_PENDING) = 0;
     sub_000AB510_gen();
+    MEM8(LOGIN_PENDING) = 1;
+    s_autoload_menu = screen;
+    s_autoload = AUTOLOAD_MENU;
 }
 
+/* Main menu messages */
 void sub_000AAE80(void)
 {
     uint32_t screen = ecx, msg = MEM32(esp + 4);
 
     sub_000AAE80_gen();
-    if (s_auto == AUTO_MAIN && screen == s_main_menu && (msg == MSG_SHOWN || msg == MSG_TICK)) {
-        s_auto = AUTO_LIST;
-        send_message(sub_000AAE80_gen, s_main_menu, MSG_LOAD_PROFILE);
+    if (s_autoload == AUTOLOAD_MENU && screen == s_autoload_menu && (msg == MSG_SHOWN || msg == MSG_TICK)) {
+        s_autoload = AUTOLOAD_LIST;
+        send_message(sub_000AAE80_gen, screen, MSG_LOAD_PROFILE);
     }
 }
 
+/* Pick the newest save (else the first entry, which is the highlighted one) and accept it. */
+static void autoload_pick(uint32_t screen)
+{
+    uint32_t list = MEM32(screen + 0xA8), size, count, entries, pick = 0;
+
+    s_autoload = AUTOLOAD_OVER;
+    if (!list)
+        return;
+    size = MEM32(list);
+    count = MEM32(list + 8);
+    entries = MEM32(list + 0xC);
+    if (!size || !count || !entries)
+        return;
+    while (pick < count &&
+           strncasecmp((const char *)XBOX_PTR(entries + pick * size), s_autoload_save, sizeof s_autoload_save - 1) != 0)
+        pick++;
+    if (pick == count)
+        pick = 0;
+    fprintf(stderr, "[autoload] choosing profile %u of the %u in the list\n", pick + 1, count);
+    for (uint32_t i = 0; i < pick; i++)
+        send_message(sub_000BD7E0_gen, screen, MSG_DOWN);
+    s_autoload = AUTOLOAD_QUESTION;
+    send_message(sub_000BD7E0_gen, screen, MSG_ACCEPT);
+}
+
+/* Profile list messages. The byte at +0x44 is set while the screen is being entered, +0x3C is its present handler. */
 void sub_000BD7E0(void)
 {
-    uint32_t screen = ecx, msg = MEM32(esp + 4), entering = MEM8(screen + 0x44);
+    uint32_t screen = ecx;
+    int ready = MEM32(esp + 4) == MSG_TICK && MEM8(screen + 0x44) == 0;
 
     sub_000BD7E0_gen();
-    if (s_auto == AUTO_LIST && !entering && msg == MSG_TICK && MEM8(LOGIN_PENDING) == 1 &&
-        MEM32(screen + 0x3C) == 0x000BD7E0) {
-        uint32_t list = MEM32(screen + 0xA8), stride, count, data, pick = 0;
-        s_auto = AUTO_OFF;
-        if (!list || !(stride = MEM32(list)) || !(count = MEM32(list + 8)) || !(data = MEM32(list + 0xC)))
-            return;
-        for (uint32_t i = 0; i < count; i++)
-            if (!strncasecmp((const char *)XBOX_PTR(data + i * stride), s_newest, 31)) {
-                pick = i;
-                break;
-            }
-        fprintf(stderr, "[autoload] list of %u, taking %u (%s)\n", count, pick, (const char *)XBOX_PTR(data + pick * stride));
-        for (uint32_t i = 0; i < pick; i++)
-            send_message(sub_000BD7E0_gen, screen, MSG_MOVE_DOWN);
-        s_auto = AUTO_CONFIRM;
-        send_message(sub_000BD7E0_gen, screen, MSG_ACCEPT);
-    }
+    if (ready && s_autoload == AUTOLOAD_LIST && MEM8(LOGIN_PENDING) == 1 && MEM32(screen + 0x3C) == 0x000BD7E0u)
+        autoload_pick(screen);
 }
 
+/* "Load this profile?" messages: the tick that would open the question becomes its answer. */
 void sub_000BCD20(void)
 {
-    uint32_t screen = ecx;
-
-    if (s_auto == AUTO_CONFIRM && MEM8(screen + 0x44) && MEM32(esp + 4) == MSG_TICK && MEM8(LOGIN_PENDING) == 1) {
-        s_auto = AUTO_OFF;
-        MEM8(screen + 0x44) = 0;           /* the question is not opened */
+    if (s_autoload == AUTOLOAD_QUESTION && MEM32(esp + 4) == MSG_TICK && MEM8(ecx + 0x44) != 0 &&
+        MEM8(LOGIN_PENDING) == 1) {
+        s_autoload = AUTOLOAD_OVER;
+        MEM8(ecx + 0x44) = 0;
         MEM32(esp + 4) = MSG_YES;
-        fprintf(stderr, "[autoload] loading the profile\n");
+        fprintf(stderr, "[autoload] answered yes, the game reads the save now\n");
     }
-    ecx = screen;
     sub_000BCD20_gen();
 }

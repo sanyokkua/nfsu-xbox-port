@@ -22,7 +22,7 @@ static void game_init(void)
 int game_main(void)
 {
     /* Three mono voices of the intro and attract movies go to the LFE bus alone; the engine drops it unless told. Before the
-     * boot: recomp_boot starts the APU before it calls game_init. -3 dB to both sides (docs/PORTING.md, "LFE"). */
+     * boot: recomp_boot starts the APU before it calls game_init. -3 dB to both sides (docs/PORTING-nfsu.md, "LFE"). */
     mcpx_apu_set_lfe_gain(0.70710678f);
     return recomp_boot("Need for Speed: Underground (Xbox)", game_init);
 }

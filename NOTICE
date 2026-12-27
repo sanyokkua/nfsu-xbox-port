@@ -1,47 +1,20 @@
 NFS Underground for Mac
-Copyright (C) 2026 Oleksandr Kostenko (sanyokkua) and contributors
+Copyright (c) 2026 Oleksandr Kostenko (sanyokkua) and contributors
 
-This program is free software: you can redistribute it and/or modify it under the terms of the GNU General Public License as
-published by the Free Software Foundation, either version 3 of the License, or (at your option) any later version. See LICENSE.
+This project's own code is under the MIT license (LICENSE), except xemu's files.
 
-This project is built on nfsu1-sw by antoxa2584x (Anton Artemov, https://github.com/antoxa2584x/nfsu1-sw): the way the game
-is statically recompiled, and the lifter and runtime fixes in engine/xboxrecomp that came with it. The game's hand-written
-hooks (boot, overrides, Options rows, widescreen, autoload) and the seed notes were rewritten from facts about the game on
-2026-12-14 and are this project's own MIT code (Copyright (c) 2026 sanyokkua and contributors). The Metal renderer, its NV2A
-shader translator and the picture effects (engine/xboxrecomp/src/nv2a_metal) and the Mac host (engine/src/apple: main, event
-loop, window, quit, performance report; thread QoS in engine/xboxrecomp/src/platform/darwin_qos.c) were written again from behaviour descriptions in 2026-12 and are this
-project's own MIT code (Copyright (c) 2026 sanyokkua and contributors). The USB pad model (engine/xboxrecomp/src/usb) is
-xboxrecomp's by sp00nz (MIT) with two pads, hotplug, bus addresses, the held done queue, the macOS register route and the pad
-script written for this project from behaviour descriptions on 2026-12-15 (MIT, same copyright); usb_pad_core.* and
-ohci_core.* are wholly ours.
-The pushbuffer executor (engine/xboxrecomp/src/kernel/nv2a_pb_exec.c, nv2a_pb_scan.c, nv2a_backend.h) is sp00nz's
-xboxrecomp code (MIT); the parts other ports had added to it were removed and written again from behaviour descriptions in
-2026-12 and are this project's own MIT code, as are nv2a_vsh.c/.h, nv2a_vtx.c/.h and src/d3d/d3d8_null.c.
-The guest kernel and timing code that nfsu1-sw added to
-engine/xboxrecomp (the guest CPU lock, IRQL and dispatch lock, kernel depth and safe suspend, guest threads and deferred
-start, guest-resident events, kernel timers, vblank pacing and interrupt holds, the GPU register threads, the contiguous arena,
-MMIO routing, the Win32 handle registry and the kernel file paths) was written again from behaviour descriptions on
-2026-12-15 and is this project's own MIT code (Copyright (c) 2026 sanyokkua and contributors); the rest of those files
-is sp00nz's MIT code.
-engine/ started as nfsu1-sw's tree with the Apple host and generic engine changes of nfsu2-ios by myUdav4iik
-(https://github.com/myUdav4iik/nfsu2-ios) and the NFS Underground 2 port's engine changes applied (see docs/PORTING.md); the
-Apple host has since been replaced by our own, and what may remain of nfsu2-ios's generic engine changes in engine/xboxrecomp
-keeps its authorship. This project's later changes are in its git history. Anyone reusing their files: keep this credit, and
-the links to their projects, with it.
+The engine (engine/, tools/, mac/) is the porting kit's shared Xbox engine. It is built on xboxrecomp by sp00nz
+(https://github.com/sp00nznet/xboxrecomp, MIT, LICENSES/MIT-xboxrecomp.txt): the lifter and the runtime. Its APU and the type
+shim it compiles against are from xemu (https://github.com/xemu-project/xemu, LGPL-2.1-or-later, LICENSES/LGPL-2.1-xemu.txt,
+LICENSES/NOTICE-xboxrecomp.txt): the installer ships them as object files and links them on the player's Mac, so they can be
+relinked with modified versions. The lifter reads x86 code with Capstone (https://github.com/capstone-engine/capstone, BSD-3-Clause,
+LICENSES/BSD-capstone.txt); the app uses SDL3 and sdl2-compat (https://github.com/libsdl-org, Zlib). Anyone reusing this
+project's code: keep this credit, and the links to their projects, with it.
 
-Ideas from cherepavel's nfsu1-android (https://github.com/cherepavel/nfsu1-android, GPL-3.0-or-later), which nfsu1-sw's notes
-say they were reconstructed from: the multimedia-timer watchdog, R3 = next song, reading the flip-retire index under the
-interrupt locks, resetting a KeSetTimer's old signal before it is re-armed (a lost one-shot froze the game clock), the NV2A
-interrupt-hold guard and PulseEvent waking its waiters (these three are runtime fixes in engine/xboxrecomp), and the 16:9
-racing HUD. Our hooks and the guest kernel were written from facts about the game and its runtime, not from their code.
-
-The installer, the kit builder and the build, copy and icon scripts are this project's own code (MIT).
-xboxrecomp by sp00nz is MIT (LICENSES/MIT-xboxrecomp.txt); its APU (and the type shim it compiles against) from xemu are LGPL-2.1-or-later
-(LICENSES/LGPL-2.1-xemu.txt, LICENSES/NOTICE-xboxrecomp.txt): the installer ships them as object files and links them on the
-player's Mac, so they can be relinked with modified versions. The disc check follows reUndr-ps5's by bystritskiy (MIT). The
-settings overlay is the porting kit's own code (MIT) and draws with Dear ImGui (MIT,
-LICENSES/MIT-imgui.txt) in Roboto Medium (Apache-2.0, LICENSES/Apache-2.0-Roboto.txt). Third-party libraries:
-THIRD_PARTY_NOTICES.md.
+The files listed in kit.lock come from the porting kit. Every file headed "SPDX-License-Identifier: MIT" is its own code under
+the MIT license (LICENSES/MIT.txt); vendored files keep their authors' licenses (THIRD_PARTY_NOTICES.md). The settings menu
+draws with Dear ImGui (MIT, LICENSES/MIT-imgui.txt) in Roboto Medium (Apache-2.0, LICENSES/Apache-2.0-Roboto.txt).
+Third-party libraries: THIRD_PARTY_NOTICES.md.
 
 No game code or data is part of this project or its releases: the game is built on the player's Mac from their own disc.
 Need for Speed and Underground are trademarks of Electronic Arts Inc. Xbox is a trademark of Microsoft. This is an unofficial fan

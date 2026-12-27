@@ -2,7 +2,7 @@
 /* Copyright (c) 2026 sanyokkua and contributors. MIT License (see LICENSES/MIT.txt).
  *
  * The game clock: the Xbox step lock (on by default) and its proof tools (off unless their variable is set).
- * docs/research/step-lock-30.md has the study; docs/PORTING.md "Game clock: Xbox step lock" the summary.
+ * docs/research/step-lock-30.md has the study; docs/PORTING-nfsu.md "Game clock: Xbox step lock" the summary.
  *
  * Modes (read at start; the settings menu can switch 30 <-> 61 later, see adopt_mode):
  *   30 (default)           every game step gets the Xbox's frame time: the title's flip interval in NTSC vblanks,

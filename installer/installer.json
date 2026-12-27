@@ -2,7 +2,7 @@
   "schema": 2,
   "title": "NFS Underground", "prefix": "NFSU1", "platform": "Xbox",
   "source": "https://github.com/sanyokkua/nfsu-xbox-port",
-  "version": "0.2.5", "bundle_id": "io.github.sanyokkua.nfsu1.installer",
+  "version": "0.2.6", "bundle_id": "io.github.sanyokkua.nfsu1.installer",
   "accepts": { "extensions": ["iso", "xiso", "bin", "cue"], "folders": true },
   "probe": "kit/bin/probe", "install": "kit/bin/install_steps.sh",
   "steps": [

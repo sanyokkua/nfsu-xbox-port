@@ -115,7 +115,7 @@ void nfsu1_r3_pad_state(uint32_t state)
 /* ---- the settings menu pauses a race ------------------------------------------------------------------------- */
 
 /* The race clock: [[0x273868]+0x14], 0 until the green light; it stops while the title's pause menu is up and after
- * the finish (docs/PORTING.md "Pause"). It is read at every title pad read, once per game step. */
+ * the finish (docs/PORTING-nfsu.md "Pause"). It is read at every title pad read, once per game step. */
 #define FLOW_STATE       0x00283434u
 #define RACE_CLOCK_OWNER 0x00273868u
 
